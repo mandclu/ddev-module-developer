@@ -58,7 +58,7 @@ This add-on provides the following DDEV commands, all running inside the web con
 - `ddev phpunit` — Run [PHPUnit](https://phpunit.de) tests.
 - `ddev stylelint` — Run [Stylelint](https://stylelint.io) on CSS/SCSS files.
 - `ddev eslint` — Run [ESLint](https://eslint.org) on JavaScript and YAML files, with Prettier formatting checks.
-- `ddev cspell` — Run [CSpell](https://cspell.org) spell-checking across project files.
+- `ddev cspell` — Run [CSpell](https://cspell.org) spell-checking across project files. When the module is its own git repository, files ignored by the module's own `.gitignore` are skipped (they never exist in a fresh CI clone). This does not apply to a module without a `.git` of its own, such as one installed by Composer: there, every file is checked and the site's `.gitignore` is never used.
 - `ddev core-js-install` — Run `yarn install` in `web/core` so `eslint` and `stylelint` use Drupal core's own configuration files instead of the bundled fallback. See step 4 of [Install](#install) above.
 
 Pass a path as the first argument to any command to target a specific file or directory:

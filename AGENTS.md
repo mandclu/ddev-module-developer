@@ -281,6 +281,44 @@ Because it can silently paper over real spelling mistakes, `--accept-words` is
 `stylelint --fix`, it doesn't fix anything, so it doesn't belong alongside tools
 that do.
 
+### `.gitignore` handling
+
+In CI the module is a fresh clone, so gitignored files never exist there. To
+match that, both cspell runs (the normal check and the `--accept-words`
+harvest) pass `--gitignore --gitignore-root <R>`, where R is the module's own
+git root. `--gitignore-root` stops cspell from reading any `.gitignore` above R.
+
+The trap is a Composer-installed module under `web/modules/contrib/` with no
+`.git` of its own, inside a site repo whose `.gitignore` ignores that
+directory. Naively applying `--gitignore` there skips every file. cspell 8 then
+prints `Files checked: 0` and exits 1, which looks the same as "issues found"
+by exit code, and it exits 0 if `mustFindFiles` is off. So the flags are added
+only when **all** of these hold:
+
+1. Every scanned path resolves (`git rev-parse --show-toplevel`) to the same
+   root R. Scanned paths are each existing positional argument (a file via its
+   directory), plus the current directory when there are no positional
+   arguments or when one doesn't exist on disk (a glob, which expands relative
+   to the current directory). This covers a bare `ddev cspell`, `checks`
+   calling `cspell "${TARGET}"` from the project root, and a single file.
+2. R is `${DDEV_APPROOT}` or below it.
+3. No scanned path is itself ignored by R (`git check-ignore`, which also
+   matches ignored ancestor directories). This rejects the site-repo case and
+   an explicitly named gitignored file.
+
+Otherwise the flags are left off, so behaviour is unchanged. This includes no
+`git`, no repo, differing roots, and any git error (e.g. "dubious ownership").
+When they are on and cspell reports `Files checked: 0`, the command prints a
+warning and exits non-zero. It captures cspell's stderr to find that summary,
+so stderr is shown after stdout in that mode.
+
+Known limitation: a file that is tracked but also matches a `.gitignore`
+pattern exists in a CI clone but is skipped locally. `--gitignore` matches
+patterns only and cspell cannot re-include an excluded file, so instead the
+command runs `git ls-files --cached --ignored --exclude-standard` over the
+scanned paths and prints a warning listing any such files (capped at 20) before
+cspell runs. The warning doesn't change the exit code.
+
 
 ## `core-js-install` specifics
 

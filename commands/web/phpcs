@@ -31,8 +31,18 @@ for config in phpcs.xml phpcs.xml.dist .phpcs.xml; do
   fi
 done
 
-# No project-level config found; download the Drupal GitLab Templates default
-# so local checks match what the Drupal CI pipeline enforces.
+# No config at the project root — check the current directory too, matching the
+# phpstan command's pattern. This matters when scanning a contrib module that
+# ships its own phpcs.xml but lives in a subdirectory of the Drupal site rather
+# than at ${DDEV_APPROOT}.
+for config in phpcs.xml phpcs.xml.dist .phpcs.xml; do
+  if [ -f "./${config}" ]; then
+    exec "${PHPCS}" -s --standard="./${config}" "$@"
+  fi
+done
+
+# No project-level or module-level config found; download the Drupal GitLab
+# Templates default so local checks match what the Drupal CI pipeline enforces.
 curl -fsSL -o "${DDEV_APPROOT}/phpcs.xml.dist" \
   https://git.drupalcode.org/project/gitlab_templates/-/raw/default-ref/assets/phpcs.xml.dist
 

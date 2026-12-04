@@ -40,11 +40,11 @@ done
 
 # No project-level config found. Provide DDEV-standard defaults so unit,
 # kernel, and functional tests can all run out of the box.
-BOOTSTRAP="${DDEV_APPROOT}/${DDEV_DOCROOT}/core/tests/bootstrap.php"
+BOOTSTRAP="${DDEV_APPROOT}/${DDEV_DOCROOT:-web}/core/tests/bootstrap.php"
 
 if [ ! -f "${BOOTSTRAP}" ]; then
   echo "Drupal core bootstrap not found at ${BOOTSTRAP}."
-  echo "Make sure Drupal is installed and ${DDEV_DOCROOT}/core exists."
+  echo "Make sure Drupal is installed and ${DDEV_DOCROOT:-web}/core exists."
   exit 1
 fi
 
@@ -61,7 +61,7 @@ fi
 # These DDEV defaults match the standard DDEV Drupal configuration.
 export SIMPLETEST_BASE_URL="${SIMPLETEST_BASE_URL:-${DDEV_PRIMARY_URL}}"
 export SIMPLETEST_DB="${SIMPLETEST_DB:-mysql://db:db@db/db}"
-export BROWSERTEST_OUTPUT_DIRECTORY="${BROWSERTEST_OUTPUT_DIRECTORY:-${DDEV_APPROOT}/${DDEV_DOCROOT}/sites/simpletest/browser_output}"
+export BROWSERTEST_OUTPUT_DIRECTORY="${BROWSERTEST_OUTPUT_DIRECTORY:-${DDEV_APPROOT}/${DDEV_DOCROOT:-web}/sites/simpletest/browser_output}"
 
 # Default to showing all issue details (deprecations, notices, warnings, etc.).
 # Set PHPUNIT_DISPLAY_ALL_ISSUES=0 in .ddev/config.yaml web_environment to suppress.

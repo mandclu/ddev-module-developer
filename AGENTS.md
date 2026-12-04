@@ -136,7 +136,12 @@ arguments (`phpmd`) handle their own argument defaulting separately.
 
 1. **Project config** — if a recognised config file exists at `$DDEV_APPROOT`
    (e.g. `phpcs.xml`, `phpstan.neon`, `.stylelintrc.json`), use it as-is and
-   exec immediately.
+   exec immediately. `phpcs` and `phpstan` additionally check the *current*
+   directory (i.e. `TARGET`) for the same config filenames before falling
+   through to bundled defaults — this matters when `TARGET` is a contrib
+   module that ships its own `phpcs.xml`/`phpstan.neon` but lives nested
+   inside a larger Drupal site, so its own config lives at `TARGET`, not
+   `$DDEV_APPROOT`.
 2. **Drupal core config** — for `eslint` and `stylelint` only: if
    `web/core/node_modules` is installed, use `core/.eslintrc.passing.json` /
    `core/.stylelintrc.json` — the exact files Drupal CI uses.
@@ -177,9 +182,12 @@ must be present.
 
 ### GitLab CI variable integration
 
-`checks` reads variables from `${DDEV_APPROOT}/.gitlab-ci.yml` (the project root) —
-not from the host working directory — because the project root is the only reliable
-location for the project's CI config regardless of where the developer ran the command.
+`checks` reads variables from `TARGET/.gitlab-ci.yml` when that file exists, falling
+back to `${DDEV_APPROOT}/.gitlab-ci.yml` (the project root) otherwise. This matters
+for a contrib module developed as its own repository (with its own `.gitlab-ci.yml`
+governing its actual CI pipeline) but checked out as a dependency inside a larger
+Drupal site: the module's own SKIP/ALLOW_FAILURE variables live at `TARGET`, not at
+`$DDEV_APPROOT`, and would otherwise be invisible to `checks`.
 
 **SKIP variables** — a job with its `SKIP_*` variable set to `"1"` is skipped entirely
 and shown as `-` in the summary. Does not affect the exit status.

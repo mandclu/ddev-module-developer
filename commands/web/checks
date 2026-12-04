@@ -10,10 +10,6 @@
 # Directory containing the individual tool command scripts.
 COMMANDS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-# .gitlab-ci.yml at the project root — read for SKIP_* and _*_ALLOW_FAILURE
-# variables that mirror what the Drupal GitLab CI pipeline respects.
-CI_YML="${DDEV_APPROOT}/.gitlab-ci.yml"
-
 # Normalize absolute host-path arguments before parsing, so an absolute host path
 # given as TARGET becomes a container path here. This matters because TARGET is
 # used to build derived arguments such as "${TARGET}/**/*.css" for stylelint — a
@@ -36,6 +32,18 @@ while [ "$#" -gt 0 ]; do
   esac
   shift
 done
+
+# .gitlab-ci.yml — read for SKIP_* and _*_ALLOW_FAILURE variables that mirror
+# what the Drupal GitLab CI pipeline respects. Prefer TARGET's own file (e.g. a
+# contrib module checked out with its own pipeline config) over the project
+# root's, since that's the file that actually governs TARGET's own CI run —
+# ${DDEV_APPROOT}/.gitlab-ci.yml may not exist, or may belong to an unrelated
+# top-level site that just happens to contain TARGET as a dependency.
+if [ -f "${TARGET}/.gitlab-ci.yml" ]; then
+  CI_YML="${TARGET}/.gitlab-ci.yml"
+else
+  CI_YML="${DDEV_APPROOT}/.gitlab-ci.yml"
+fi
 
 # ---------------------------------------------------------------------------
 # .gitlab-ci.yml helpers

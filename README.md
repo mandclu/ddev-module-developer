@@ -262,6 +262,31 @@ includes:
   - /usr/local/composer/vendor/mglaman/phpstan-drupal/rules.neon
 ```
 
+### PHPStan extensions your site has but CI doesn't
+
+If your site uses `phpstan/extension-installer`, every PHPStan extension in its `vendor/` directory loads automatically, whichever config file is used. The project that drupal.org CI builds for a module has only `drupal/core-dev`'s extensions, plus whatever the module's own `composer.json` requires. An extension your site installs for other work can therefore report errors that CI never reports. It can also fail `ddev checks`, which then skips PHPUnit.
+
+When the bundled config is used (no `phpstan.neon` in the project root or module), `ddev phpstan` switches off the rules of these extensions if your site has them installed:
+
+| Extension | What is switched off |
+| --- | --- |
+| `phpstan/phpstan-strict-rules` | Every rule (`strictRules.allRules` and each individual toggle). Also the core PHPStan settings it changes, such as `checkFunctionNameCase`, which go back to PHPStan's defaults. |
+| `shipmonk/dead-code-detector` | Every detector under `shipmonkDeadCode.detect` that the installed version has. Before 0.13 there is no `detect` setting, so its `shipmonk.deadMethod` and `shipmonk.deadConstant` errors are ignored instead. |
+
+Nothing changes when:
+
+- the extension isn't installed;
+- your site excludes it through `extra.phpstan/extension-installer.ignore`;
+- the module itself requires it in `composer.json` (`require` or `require-dev`), because CI installs it too in that case.
+
+Other extensions are left alone:
+
+- `phpstan-deprecation-rules` and `phpstan-phpunit` also run in CI.
+- `jangregor/phpstan-prophecy` only adds type information.
+- `phpat/phpat` does nothing until you configure architecture tests.
+
+If a `phpstan.neon` in your project or module is used, these extensions are not switched off. That config decides what runs.
+
 ### Ignoring files
 
 Most tools support an ignore file in the project root:

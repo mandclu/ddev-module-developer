@@ -62,25 +62,199 @@ MGLAMAN_RULES="/usr/local/composer/vendor/mglaman/phpstan-drupal/rules.neon"
 BUNDLED_CONFIG="/mnt/ddev_config/module-developer/config/phpstan.neon"
 
 TMPCONFIG=$(mktemp /tmp/phpstan-XXXXXX.neon)
+# Every temp neon created below is added here so the single rm at the end
+# removes all of them.
+TMPFILES=("${TMPCONFIG}")
+
+# ---------------------------------------------------------------------------
+# Neutralise extra rule sets that drupal.org CI does not run.
+#
+# phpstan/extension-installer registers every PHPStan extension in the site's
+# vendor/ through GeneratedConfig.php, whatever config file is passed, so the
+# temporary config built here gets them too. A site may need some of them for
+# other work (Canvas's own phpstan.neon uses strict-rules and the dead-code
+# detector), but the project CI builds for a module only contains drupal/core-dev
+# plus the module's own composer.json requirements. Rule sets present locally
+# but not in CI make `ddev phpstan` report errors CI never reports.
+#
+# Of the extensions extension-installer commonly registers:
+#   - phpstan-deprecation-rules (via mglaman/phpstan-drupal) and phpstan-phpunit
+#     (via drupal/core-dev) are in CI too, so they are left alone.
+#   - jangregor/phpstan-prophecy only adds type information, and phpat/phpat
+#     rules do nothing until test classes are registered, so both are harmless.
+#   - phpstan/phpstan-strict-rules and shipmonk/dead-code-detector add rules
+#     that fire on ordinary Drupal code, so they are switched off below.
+#
+# PHPStan rejects parameters that no loaded extension declares, so a package's
+# parameters are only written when GeneratedConfig.php registers it. Each block
+# goes in its own temp file because it is copied from the installed package's
+# neon (to match that version's schema) and keeps its indentation.
+#
+# A package the module itself requires (composer.json require or require-dev)
+# is also installed in CI, which merges those into its project, so it is left
+# active. Only the module's direct requirements are checked.
+#
+# Only the project-local binary reads the project's GeneratedConfig.php; the
+# global install has no extension-installer, so nothing needs neutralising.
+# ---------------------------------------------------------------------------
+VENDOR_DIR="${DDEV_APPROOT}/vendor"
+GENERATED_CONFIG="${VENDOR_DIR}/phpstan/extension-installer/src/GeneratedConfig.php"
+
+# Locate the module root (the local equivalent of CI's $CI_PROJECT_DIR) the same
+# way the phpunit command does: from the first existing path argument (or the
+# current directory), keep the topmost directory below ${DDEV_APPROOT} holding
+# a *.info.yml or recipe.yml. Empty when the path isn't inside a module.
+_module_root() {
+  local target="." arg dir root=""
+  for arg in "$@"; do
+    case "${arg}" in
+      -*|analyse|analyze) continue ;;
+    esac
+    if [ -e "${arg}" ]; then
+      target="${arg}"
+      break
+    fi
+  done
+  [ -d "${target}" ] || target="$(dirname "${target}")"
+  dir="$(cd "${target}" 2>/dev/null && pwd)" || return 0
+  while [ "${dir}" != "${DDEV_APPROOT}" ] && [ "${dir#"${DDEV_APPROOT}"/}" != "${dir}" ]; do
+    if compgen -G "${dir}/*.info.yml" >/dev/null || [ -f "${dir}/recipe.yml" ]; then
+      root="${dir}"
+    fi
+    dir="$(dirname "${dir}")"
+  done
+  echo "${root}"
+}
+MODULE_ROOT="$(_module_root "$@")"
+
+# True when extension-installer has registered the package. GeneratedConfig.php
+# lists only registered packages, so packages excluded through the site's
+# extra.phpstan/extension-installer.ignore are correctly treated as absent.
+_ext_registered() {
+  [ -f "${GENERATED_CONFIG}" ] && grep -qF "'$1' =>" "${GENERATED_CONFIG}"
+}
+
+# True when the module's own composer.json requires the package, so CI has it.
+_module_requires() {
+  [ -n "${MODULE_ROOT}" ] && [ -f "${MODULE_ROOT}/composer.json" ] || return 1
+  php -r '$j = json_decode(file_get_contents($argv[1]), TRUE);
+    exit(isset($j["require"][$argv[2]]) || isset($j["require-dev"][$argv[2]]) ? 0 : 1);' \
+    "${MODULE_ROOT}/composer.json" "$1" 2>/dev/null
+}
+
+_should_neutralise() {
+  [ "${PHPSTAN}" = "${VENDOR_DIR}/bin/phpstan" ] && _ext_registered "$1" && ! _module_requires "$1"
+}
+
+# Print a neon file that sets every leaf under parameters.<key1>[.<key2>] of the
+# given package neon to false, keeping the installed version's own structure.
+# Prints nothing when that block doesn't exist. Values that are themselves
+# blocks (e.g. shipmonk's nested deadProperties) are recursed into.
+_neon_block_all_false() {
+  awk -v k1="$2" -v k2="$3" '
+    function ind(s) { match(s, /^[ \t]*/); return RLENGTH }
+    # A non-indented line starts a new top-level section.
+    /^[^ \t#]/ { inparams = ($0 ~ /^parameters:[ \t]*$/); if (state == 2) state = 3; next }
+    !inparams || state == 3 { next }
+    /^[ \t]*(#.*)?$/ { next }
+    {
+      i = ind($0)
+      if (state == 0) {
+        if ($0 ~ "^[ \t]+" k1 ":[ \t]*$") { head = $0; limit = i; state = (k2 == "" ? 2 : 1) }
+        next
+      }
+      if (state == 1) {
+        if (i <= limit) { state = 3; next }
+        if ($0 ~ "^[ \t]+" k2 ":[ \t]*$") { head = head "\n" $0; limit = i; state = 2 }
+        next
+      }
+      # state 2: inside the target block.
+      if (i <= limit) { state = 3; next }
+      line = $0
+      if (line !~ /:[ \t]*$/) sub(/:[ \t].*$/, ": false", line)
+      body = body "\n" line
+      leaves++
+    }
+    END { if (leaves) print "parameters:\n" head body }
+  ' "$1"
+}
+
+# Write $1 to a new temp neon (skipped when empty) and remember it in TMPFILES.
+# Called directly, never in a pipeline, so the TMPFILES update isn't lost in a
+# subshell.
+_add_neon() {
+  local file
+  [ -n "$1" ] || return 0
+  file=$(mktemp /tmp/phpstan-XXXXXX.neon)
+  printf '%s\n' "$1" > "${file}"
+  TMPFILES+=("${file}")
+}
+
+if _should_neutralise phpstan/phpstan-strict-rules; then
+  STRICT_NEON="${VENDOR_DIR}/phpstan/phpstan-strict-rules/rules.neon"
+  # strictRules.allRules and every individual rule toggle off.
+  _add_neon "$(_neon_block_all_false "${STRICT_NEON}" strictRules)"
+  # strict-rules also flips core PHPStan parameters, which changes what core
+  # rules report even at level 0. Put back PHPStan's own defaults, but only for
+  # parameters the installed strict-rules sets (so they exist in this PHPStan).
+  STRICT_CORE_PARAMS=$(
+    awk '
+      function ind(s) { match(s, /^[ \t]*/); return RLENGTH }
+      /^[^ \t#]/ { p = ($0 ~ /^parameters:[ \t]*$/); next }
+      !p || /^[ \t]*(#.*)?$/ { next }
+      lvl == 0 { lvl = ind($0) }
+      ind($0) == lvl { k = $0; sub(/^[ \t]+/, "", k); sub(/:.*/, "", k); print k }
+    ' "${STRICT_NEON}"
+  )
+  STRICT_CORE_NEON=""
+  for param in ${STRICT_CORE_PARAMS}; do
+    case "${param}" in
+      polluteScopeWithLoopInitialAssignments|polluteScopeWithAlwaysIterableForeach|polluteScopeWithBlock)
+        STRICT_CORE_NEON+=$'\n'"  ${param}: true" ;;
+      checkDynamicProperties|checkExplicitMixedMissingReturn|checkFunctionNameCase|\
+      checkInternalClassCaseSensitivity|reportMaybesInMethodSignatures|\
+      reportStaticMethodSignatures|reportMaybesInPropertyPhpDocTypes|\
+      reportWrongPhpDocTypeInVarTag|checkStrictPrintfPlaceholderTypes|\
+      reportNonIntStringArrayKey)
+        STRICT_CORE_NEON+=$'\n'"  ${param}: false" ;;
+    esac
+  done
+  [ -z "${STRICT_CORE_NEON}" ] || _add_neon "parameters:${STRICT_CORE_NEON}"
+fi
+
+if _should_neutralise shipmonk/dead-code-detector; then
+  SHIPMONK_NEON="${VENDOR_DIR}/shipmonk/dead-code-detector/rules.neon"
+  SHIPMONK_DETECT="$(_neon_block_all_false "${SHIPMONK_NEON}" shipmonkDeadCode detect)"
+  if [ -n "${SHIPMONK_DETECT}" ]; then
+    # 0.13+: switch off every detector the installed version has (the shape of
+    # detect: changes between versions, e.g. deadProperties arrived nested in 1.0).
+    _add_neon "${SHIPMONK_DETECT}"
+  else
+    # Before 0.13 there was no detect: switch; ignore its errors instead.
+    _add_neon "parameters:
+  ignoreErrors:
+    - identifier: shipmonk.deadMethod
+    - identifier: shipmonk.deadConstant"
+  fi
+fi
 
 # If the project vendor already has mglaman/phpstan-drupal, phpstan/extension-installer
 # will auto-register it via GeneratedConfig.php. Including the global copy on top of
 # that produces duplicate ServiceMap services and a DI container error.
-if [ -f "${DDEV_APPROOT}/vendor/mglaman/phpstan-drupal/extension.neon" ]; then
-  cat > "${TMPCONFIG}" <<EOF
-includes:
-  - ${BUNDLED_CONFIG}
-EOF
-else
-  cat > "${TMPCONFIG}" <<EOF
-includes:
-  - ${MGLAMAN_EXT}
-  - ${MGLAMAN_RULES}
-  - ${BUNDLED_CONFIG}
-EOF
-fi
+{
+  echo "includes:"
+  if [ ! -f "${VENDOR_DIR}/mglaman/phpstan-drupal/extension.neon" ]; then
+    echo "  - ${MGLAMAN_EXT}"
+    echo "  - ${MGLAMAN_RULES}"
+  fi
+  echo "  - ${BUNDLED_CONFIG}"
+  # Neutralising files come last so their parameters win.
+  for file in "${TMPFILES[@]:1}"; do
+    echo "  - ${file}"
+  done
+} > "${TMPCONFIG}"
 
 "${PHPSTAN}" --configuration="${TMPCONFIG}" --autoload-file="${DDEV_APPROOT}/vendor/autoload.php" "$@"
 EXIT_CODE=$?
-rm -f "${TMPCONFIG}"
+rm -f "${TMPFILES[@]}"
 exit ${EXIT_CODE}

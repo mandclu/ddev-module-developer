@@ -248,6 +248,38 @@ TMPCONFIG       → includes: [BOOTSTRAP_NEON, extension.neon, rules.neon] + par
 
 Both temp files are deleted after PHPStan exits.
 
+### Extensions registered by the site but absent in CI
+
+`phpstan/extension-installer` registers every extension in the site's
+`vendor/` (via `GeneratedConfig.php`) whatever config is passed. The project
+CI builds is `drupal/core-dev` (which brings `mglaman/phpstan-drupal`,
+`phpstan-deprecation-rules` and `phpstan-phpunit`), merged with the module's own
+`require`/`require-dev` (`scripts/expand_composer_json.php` in GitLab
+Templates). In the no-config path the command therefore neutralises two
+extensions that change results on ordinary Drupal code:
+
+- **phpstan-strict-rules**: its `strictRules:` block is copied from the
+  installed `rules.neon` with every leaf set to `false`. The core parameters it
+  overrides (`checkFunctionNameCase`, `polluteScope…`, etc.) are reset to
+  PHPStan's defaults. `allRules: false` alone is not enough, because
+  `checkFunctionNameCase` makes core's level-0 rules report `staticMethod.nameCase`.
+- **shipmonk/dead-code-detector**: its `shipmonkDeadCode.detect:` block is
+  copied from the installed `rules.neon` with every leaf set to `false`, so the
+  version-specific shape (e.g. nested `deadProperties` from 1.0) always matches.
+  Pre-0.13 versions have no `detect:` and get identifier `ignoreErrors` instead.
+
+Each block goes in its own temp neon (so the copied indentation never mixes)
+included after the bundled config. A package is only neutralised when:
+
+- the project-local binary runs;
+- `GeneratedConfig.php` lists the package;
+- the module root's `composer.json` doesn't require it.
+
+PHPStan rejects parameters no loaded extension declares, so they can't be added
+unconditionally. `phpstan-prophecy` (type extension only) and `phpat` (inactive
+until tests are registered) are harmless and left alone. The project-config
+paths are never altered.
+
 
 ## phpcompat specifics
 

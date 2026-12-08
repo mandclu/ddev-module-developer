@@ -1,0 +1,772 @@
+# Plan: Drupal GitLab CI opt-in variants in `ddev checks`
+
+Branch: `opt-in-variants`. All work for this plan is implemented, tested and
+committed on this branch until it is ready to merge into `main`.
+
+Read `AGENTS.md` first. This plan assumes you know the command-script pattern,
+`init.sh`, the `checks` orchestrator and the contributor invariants described
+there.
+
+## How to use this file
+
+- Work through the steps in order. Each step is meant to be built, reviewed and
+  merged on its own, and leaves the add-on in a usable state.
+- Start each step by doing its **Verify first** items. If one turns out
+  differently from what the plan assumes, stop and report back before building
+  around it.
+- When a step is done, tick it in the progress list below and add a one-line
+  note (commit hash, anything that changed from the plan).
+- Every step updates README.md and AGENTS.md for whatever it changes, and adds
+  any new project file to `install.yaml`.
+- New command files carry the `#ddev-generated` marker, set
+  `HostWorkingDir: true`, and source `init.sh` after binary resolution and
+  before reading arguments.
+
+## Progress
+
+- [ ] Step 1: read the right `.gitlab-ci.yml`, with a proper YAML reader
+- [ ] Step 2: match CI's allow-failure defaults; add `--strict`
+- [ ] Step 3: resolve upstream versions; builds volume; read-only `ddev variants list`
+- [ ] Step 4: `checks` reports opted-in variants; honours `OPT_IN_TEST_CURRENT=0`
+- [ ] Step 5: environment-version warnings
+- [ ] Step 6: build machinery: `ddev variants build | clean | shell | copy`
+- [ ] Step 7: point parallel-lint, phpstan and phpunit at a build; `ddev variants run`
+- [ ] Step 8: `--fresh-current`
+- [ ] Step 9: variant phpstan in `checks`; `--variants[=list]`
+- [ ] Step 10: stale-build and missing-build prompt; age limit
+- [ ] Step 11: variant phpunit (Unit and Kernel)
+- [ ] Step 12: variant Functional tests
+- [ ] Step 13: the Drupal CMS job
+
+---
+
+## Background: what upstream does
+
+Source: `https://git.drupalcode.org/project/gitlab_templates`, ref `default-ref`,
+as read in December 2026. Line numbers will drift; search by anchor or job name.
+
+Files:
+- `includes/include.drupalci.main.yml`: jobs, rules and anchors
+- `includes/include.drupalci.variables.yml`: user-facing variables and their defaults
+- `includes/include.drupalci.hidden-variables.yml`: the `CORE_*` and PHP version labels
+- `scripts/expand_composer_json.php` and `scripts/symlink_project.php`: how CI
+  builds the codebase
+- `docs/info/variants.md` and `docs/info/customizations.md`
+
+### Version labels
+
+The `CORE_*` and PHP values are hard-coded literals in
+`hidden-variables.yml`, updated by hand by the maintainers.
+`scripts/check-versions.php` checks them against drupal.org. They are not
+computed. Values seen in December 2026:
+
+| Variable | Value |
+|---|---|
+| `CORE_STABLE` | `~11.0` |
+| `CORE_PREVIOUS_MINOR` | `~11.3.0` |
+| `CORE_NEXT_MINOR` | `11.5.x-dev` |
+| `CORE_PREVIOUS_STABLE` | `~10.0` |
+| `CORE_MAJOR_DEVELOPMENT` | `main-dev` |
+| `CORE_PHP_MIN` | `8.3` |
+| `CORE_PHP_MAX` | `8.5` |
+| `CORE_NEXT_PHP_MIN` | `8.5` |
+| `CORE_PREVIOUS_PHP_MIN` | `8.1` |
+| `DRUPAL_NEXT_MAJOR` | `12` |
+| `MYSQL_PERCONA_MARIADB` | `mysql` |
+| `CORE_MYSQL_TEST_DEFAULT` | `8` |
+
+Drupal 12 is about to go stable. When upstream switches, expect roughly:
+`CORE_STABLE ~12.0`, `CORE_PHP_MIN 8.5`, `CORE_PREVIOUS_STABLE ~11.0`,
+`CORE_PREVIOUS_PHP_MIN 8.3`, `CORE_PREVIOUS_MINOR` blank until 12.1. For
+Drupal 11, the switch came about nine weeks after release. **Never hard-code
+any of these values**; always resolve them (step 3).
+
+The global default is `PHP_VERSION: $_TARGET_PHP`, and `_TARGET_PHP` defaults
+to `$CORE_PHP_MIN`. So variants that don't set `PHP_VERSION` (current,
+previous minor, next minor) run on `CORE_PHP_MIN`, not on the DDEV project's
+PHP.
+
+### Variant matrix
+
+| Variant | Core | PHP | Stability | phpstan job | phpunit job | phpunit allow_failure |
+|---|---|---|---|---|---|---|
+| current | `CORE_STABLE` | `_TARGET_PHP` | – | ✓ | ✓ | false |
+| max PHP | `CORE_STABLE` | `CORE_PHP_MAX` | – | ✓ | ✓ | true |
+| previous minor | `CORE_PREVIOUS_MINOR` | `_TARGET_PHP` | – | **none** | ✓ | false |
+| previous major | `CORE_PREVIOUS_STABLE` | `CORE_PREVIOUS_PHP_MIN` | – | ✓ | ✓ | false |
+| next minor | `CORE_NEXT_MINOR` | `_TARGET_PHP` | dev | ✓ | ✓ | true |
+| next major | `CORE_MAJOR_DEVELOPMENT` | `CORE_NEXT_PHP_MIN` | dev | ✓ + amend | ✓ + amend ×2 | true |
+
+- Every `composer (…)` job sets `IGNORE_PROJECT_DRUPAL_CORE_VERSION: 1`,
+  including plain `composer` (current). CI's "current" is itself a fresh build,
+  not the developer's site.
+- Previous major also sets `PHP_IMAGE_VARIANT: apache` and `_NODE_VERSION: v20`.
+- phpstan variants use `.phpstan-allow-failure-rule`, so they follow
+  `_PHPSTAN_ALLOW_FAILURE` / `_ALL_VALIDATE_ALLOW_FAILURE` like current phpstan.
+- Nightwatch has all five variants. It is out of scope.
+- The `deprecation - composer*` jobs only warn about deprecated variable names.
+  Nothing to port.
+
+### Rules
+
+- `OPT_IN_TEST_CURRENT` defaults to `1`. Setting it to `0` turns off current
+  `phpstan`, `phpunit` and `nightwatch` (`*opt-in-current-rule`). The lint jobs
+  keep running.
+- All other `OPT_IN_TEST_*` default to `0`.
+- A variant is suppressed when its `CORE_*` value is blank. Max PHP is
+  suppressed when `CORE_PHP_MIN == CORE_PHP_MAX` (`.check-max-php-version-rule`).
+- `_AUTORUN_*` defaults to `none` for all variants, so each variant's
+  `composer (…)` job is `when: manual, allow_failure: true`. Opting in adds a ▶
+  button in CI. Locally, building a variant is the equivalent of pressing ▶.
+- A failed composer job leaves no `COMPOSER_END_CODE`, and dependent jobs exit 1
+  (`.check-composer-end-code`).
+
+### Allow-failure
+
+- Variables exist only for the validate jobs: `_ALL_VALIDATE_ALLOW_FAILURE`,
+  `_COMPOSER_LINT_ALLOW_FAILURE`, `_PHPCS_ALLOW_FAILURE`,
+  `_PHPSTAN_ALLOW_FAILURE`, `_ESLINT_ALLOW_FAILURE`,
+  `_STYLELINT_ALLOW_FAILURE`, `_CSPELL_ALLOW_FAILURE`,
+  `_TWIG_CS_FIXER_ALLOW_FAILURE`.
+- There is **no** `_PHPUNIT_ALLOW_FAILURE` upstream, although this add-on reads
+  one today.
+- phpcs, phpstan (`.phpstan-base`), stylelint, eslint and cspell all have
+  job-level `allow_failure: true`. Rules override it only when a variable is
+  `"1"` or `"0"`. So by default CI shows their failures as warnings
+  (`docs/info/customizations.md`: "Linting jobs are allowed to fail by
+  default"). composer-lint has no job-level `allow_failure` and fails hard.
+- Projects override per job in `.gitlab-ci.yml`, in either direction:
+  ```yaml
+  phpunit (previous minor):
+    allow_failure: true
+  ```
+  Variants `extends: phpunit`, so an override on plain `phpunit:` reaches the
+  previous minor and previous major variants, but not next minor, next major or
+  max PHP, which set their own value. When a phpstan rule sets allow_failure
+  (variable is `"1"` or `"0"`), the rule wins over a job-level key. These
+  GitLab precedence details are inferred from GitLab's docs; pin them with
+  tests.
+
+### Next major extras
+
+- `.amend-core-requirements-next-major` (phpstan and phpunit) runs `sed -i` on
+  the project's `*.info.yml`, replacing `core_version_requirement` with
+  `^$DRUPAL_NEXT_MAJOR` unless it already contains it.
+- `.amend-dependents-core-compatibility-next-major` (phpunit only) does the
+  same to the info.yml files of `_LENIENT_ALLOW_LIST` modules under the web
+  root, when `_PHPUNIT_LENIENT_COMPATIBILITY == "1"` (default `1`).
+- `.add-composer-drupal-lenient` installs `mglaman/composer-drupal-lenient`
+  globally in **every** composer job when `_LENIENT_ALLOW_LIST` is set.
+  `expand_composer_json.php` writes `extra.drupal-lenient.allowed-list`.
+
+### How CI builds the codebase
+
+1. The module root is the composer root.
+2. `expand_composer_json.php` merges the module's `composer.json` with
+   defaults: `drupal/core-recommended`, `core-dev` and `core-composer-scaffold`
+   at `DRUPAL_CORE`, `minimum-stability` override, lenient list, patches.
+3. `composer install` runs.
+4. `symlink_project.php` symlinks each top-level module entry into
+   `web/modules/custom/<name>` (`DRUPAL_PROJECT_FOLDER`).
+5. phpstan runs from `DRUPAL_PROJECT_FOLDER` as
+   `$COMPOSER_BIN_DIR/phpstan analyze . --autoload-file=$CI_PROJECT_DIR/vendor/autoload.php`.
+   `drupal/core-dev` brings phpstan, `mglaman/phpstan-drupal`,
+   `phpstan/extension-installer` and `phpstan-phpunit`.
+6. phpunit defaults to `run-tests.sh` (`_PHPUNIT_CONCURRENT: 1`).
+
+Core is installed from **source**: upstream work item #3572437 (templates
+1.17.1). Drupal core issue #3067979 removes test files from Composer dist
+packages, starting with main/12.x, so a dist install has no `KernelTestBase`
+and no `core/tests/bootstrap.php`.
+
+### Database
+
+Each phpunit job gets a fresh database service container. `_TARGET_DB_TYPE`
+defaults to `$MYSQL_PERCONA_MARIADB` = `mysql`, and the version to
+`CORE_MYSQL_TEST_DEFAULT` = `8`. So CI's default is **MySQL 8**, although the
+variable's description says MariaDB.
+`SIMPLETEST_DB=mysql://drupaltestbot:drupaltestbotpw@database/mysql`.
+
+### Drupal CMS
+
+This is not a composer variant. It is one standalone job, `Drupal CMS`, whose
+script comes from a remote include pinned in `main.yml` (currently
+`drupal_cms/-/raw/2.2.10/site-templates.ci.yml`). It:
+1. runs `composer create-project drupal/recommended-project`
+2. adds the module as a path repository
+3. requires the module and `$_DCMS_SITE_TEMPLATE_NAME:$_DCMS_SITE_TEMPLATE_VERSION`
+   (defaults `drupal/drupal_cms_starter`, `@stable`)
+4. runs `drush si` on SQLite
+5. enables or installs the module, theme or recipe
+6. runs `drush serve` and curls `/` and `/user/login`
+
+### Templates ref
+
+`gitlab-ci/template.gitlab-ci.yml` includes the templates with
+`ref: $_GITLAB_TEMPLATES_REF` (default `default-ref`). Some projects pin a ref
+in their `include:` instead.
+
+## Background: this add-on and the image
+
+- `ddev/ddev-webserver:v1.25.6` (both the base image and project `-built`
+  images) ships `php8.2` to `php8.6` and `php-fpm8.2` to `php-fpm8.6`. Each has
+  mysql, sqlite, gd, intl, xml and zip. The default is 8.4. There is **no
+  `php8.1`**. The image also has `yq`, `jq`, `python3` and `git`. "One PHP per
+  project" limits only what nginx/fpm serves; CLI work can call
+  `php8.5 /usr/local/bin/composer …` directly. Detect `php${V}` at runtime;
+  the set moves with DDEV releases.
+- This user's DDEV uses Mutagen (`performance_mode: mutagen`). The project's
+  `.ddev/mutagen/mutagen.yml` doesn't exclude `.ddev/`, and its symlink mode is
+  `posix-raw`.
+- Current state before this plan:
+  - `commands/web/checks` reads only `${DDEV_APPROOT}/.gitlab-ci.yml`, with grep
+    (`_ci_var`).
+  - `cspell`, `eslint`, `parallel-lint` and `stylelint` read `./.gitlab-ci.yml`
+    in the current directory only, each with its own grep. `checks` doesn't `cd`
+    into its target, so its sub-commands read the file in the directory
+    `ddev checks` was run from.
+  - The grep approach misses the `value:` form, matches job-scoped variables
+    first, mangles trailing comments, and can't see `$VAR` references or
+    variables set in the GitLab UI.
+  - `checks` treats every lint failure as ✗ unless an `_*_ALLOW_FAILURE`
+    variable is set.
+  - `phpunit` uses `mysql://db:db@db/db` (this user's site: MariaDB 11.8) and the
+    plain phpunit binary.
+  - `phpcompat` hard-codes `--runtime-set testVersion 8.2-`.
+  - No command warns when local PHP, core or database differ from CI.
+
+---
+
+## Decisions
+
+These were settled with the maintainer. Don't re-open them without asking.
+
+**Approach.** Opt-in builds with an explicit command. `checks` runs only built
+variants, so installing happens only on explicit request, extending the
+`core-js-install` pattern. The first visible deliverable is report-only.
+
+**Local site checks.** The standard checks keep using the site's own PHP, core
+and database, but `checks` warns when they differ from CI. A fresh CI-style
+"current" build can be requested instead (`--fresh-current`).
+
+**Which `.gitlab-ci.yml`.** Walk up from the target (or the current directory)
+to the first `.gitlab-ci.yml`, stopping at `${DDEV_APPROOT}`. Use that one file
+only; never merge it with the root's.
+
+**Build location.** A project-scoped Docker named volume mounted into the web
+container, with tools to look inside, reset and clear it. Not a host-visible
+`.ddev/` directory.
+
+**Build tooling.** One `ddev variants` command with subcommands `list`,
+`build [--force]`, `shell`, `copy`, `clean [<variant>|--all|--all --everything]`
+and `run`. There is one build per module and variant; switching branches
+rebuilds. `current` counts as a variant. Removing the add-on deletes the volume.
+
+**A variant can't be built or run.**
+- In `checks` it shows `-` with the reason (not built, stale, build failed,
+  PHP binary missing) and doesn't affect the exit code.
+- `ddev variants build` exits non-zero and marks the build failed.
+- With `--fresh-current`, a failed build makes parallel-lint, phpstan and
+  phpunit ✗.
+
+**A variant runs and reports errors.** Mirror CI's allow_failure per job (see
+the matrix), including job-level `allow_failure:` overrides in `.gitlab-ci.yml`.
+
+**Lint defaults (option c).** Mirror CI: phpcs, phpstan, eslint, stylelint and
+cspell default to ⚠. `--strict` turns only the template default into ✗
+(option i). Explicit project settings (`_X_ALLOW_FAILURE: "1"`, job-level
+`allow_failure: true`) still give ⚠, and variant results are unaffected. So
+`--strict` equals today's behaviour. `_PHPUNIT_ALLOW_FAILURE` keeps working as a
+deprecated alias.
+
+**Running variants.** By default, `checks` runs every variant the active
+`.gitlab-ci.yml` opts into that is built and fresh. `--no-variants` still lists
+them as `-`. `--variants=a,b` also runs named built variants that aren't opted
+in.
+
+**Stale and missing builds.**
+- One prompt before any checks run: `[R]ebuild and run (default) / [u]se stale /
+  [s]kip`.
+- Never-built opted-in variants appear in the same prompt, defaulting to No.
+- Rebuilds happen after the site checks, so lint results come first.
+- Results from stale builds are labelled `(stale build)`.
+- Without a TTY, `prompt` behaves as `skip`.
+- `-dev` builds go stale after `MODULE_DEVELOPER_DEV_BUILD_MAX_AGE` days
+  (default 7, `0` = off). Builds pinned to released versions go stale only when
+  their inputs change.
+- `--fresh-current` builds without prompting.
+
+**phpunit database for variants (option B).**
+- Each variant gets its own database in the DDEV db container (e.g.
+  `variant_next_minor`), created as root and dropped by `variants clean`.
+- SQLite is used when the active `.gitlab-ci.yml` sets `_TARGET_DB_TYPE: sqlite`.
+- A developer's `SIMPLETEST_DB` applies to site runs only, not to variants.
+
+**Environment warnings** cover PHP, Drupal core and the database. They print
+after the last check, just before the summary, in `ddev checks` only, and never
+change the exit code.
+
+**Core in builds.**
+1. Composer installs dist.
+2. Shallow-fetch the commit locked in `composer.lock`
+   (`drupal/core` `source.reference`) with `git init` and
+   `git fetch --depth 1 origin <sha>`. Fetching by commit matters for `-dev`
+   branches, which can move between resolving and cloning.
+3. Copy it into `web/core` with `rsync --ignore-existing`, so patched files are
+   kept and the missing test files are added.
+
+Known limits: patches to core test files don't apply, and a file a patch
+deletes comes back.
+
+**PHP 8.1** is not added to the Dockerfile. Previous major reports "PHP 8.1 not
+in image" until upstream moves `CORE_PREVIOUS_PHP_MIN` to 8.3.
+
+## Settings
+
+| Flag(s) | Variable | Default | Step |
+|---|---|---|---|
+| `--strict` / `--no-strict` | `MODULE_DEVELOPER_STRICT` | `0` | 2 |
+| `--env-warnings` / `--no-env-warnings` | `MODULE_DEVELOPER_ENV_WARNINGS` | `1` | 5 |
+| `--fresh-current` / `--no-fresh-current` | `MODULE_DEVELOPER_FRESH_CURRENT` | `0` | 8 |
+| `--variants[=a,b]` / `--no-variants` | `MODULE_DEVELOPER_VARIANTS` | `1` | 9 |
+| `--stale-builds=prompt\|rebuild\|use\|skip` | `MODULE_DEVELOPER_STALE_BUILDS` | `prompt` | 10 |
+| (none) | `MODULE_DEVELOPER_DEV_BUILD_MAX_AGE` | `7` | 10 |
+
+- A flag always beats its variable.
+- Variables are set under `web_environment`: in `.ddev/config.yaml` for the
+  team, `.ddev/config.local.yaml` for one developer and one project, or
+  `~/.ddev/global_config.yaml` for one developer and all projects. Confirm that
+  DDEV gitignores `config.local.yaml`.
+- They take effect after `ddev restart`.
+- Document every setting in the README.
+
+---
+
+## Steps
+
+### Step 1: read the right `.gitlab-ci.yml`, with a proper YAML reader
+
+**What.**
+- Add to `module-developer/lib/init.sh`:
+  - a lookup function that walks up from a starting path to the first
+    `.gitlab-ci.yml`, stopping at `${DDEV_APPROOT}`; a file argument starts from
+    its directory
+  - `yq`-based readers for top-level `variables:` (scalar form and the
+    `NAME: {value: …}` form, quoted values, trailing comments) and for job-level
+    keys (a job's `allow_failure`, a job's `variables`)
+- Switch `checks` (start from `TARGET`) and the grep copies in `cspell`,
+  `eslint`, `parallel-lint` and `stylelint` (start from their path argument or
+  the current directory) to the shared functions.
+- Keep the existing `SKIP_*` and `_*_EXTRA` behaviour otherwise unchanged.
+
+**Files.** `module-developer/lib/init.sh`,
+`commands/web/{checks,cspell,eslint,parallel-lint,stylelint}`, README (note the
+behaviour change), AGENTS.md (replace the "reads from the project root"
+paragraph in the `checks` section).
+
+**Ships.** A module's own CI settings are respected, including when
+`ddev checks` runs from the project root.
+
+**Verify first.**
+- The image's `yq` is mikefarah v4.
+- It parses files containing GitLab's `!reference [...]` tags and `include:`
+  blocks without erroring.
+
+**Tests.** New `tests/ci-yml-lookup.bats`:
+- the module file beats the root file
+- only the root file exists
+- a subdirectory or a single-file target walks up to the module
+- the walk stops at `${DDEV_APPROOT}`
+- the `value:` form
+- trailing comments
+- a job-scoped variable doesn't win over a top-level one
+- a file with `!reference` tags parses
+
+Existing tests must still pass.
+
+### Step 2: match CI's allow-failure defaults; add `--strict`
+
+**What.** In `checks`:
+- **Template defaults:** phpcs, phpstan, eslint, stylelint and cspell default to
+  allow-failure. composer-lint (PHP Lint) stays a hard failure.
+- **Precedence:** the per-tool variable; then `_ALL_VALIDATE_ALLOW_FAILURE`;
+  then the job-level `allow_failure:` in the active `.gitlab-ci.yml`; then the
+  template default.
+- **phpunit:** job-level `allow_failure:` on `phpunit:`. `_PHPUNIT_ALLOW_FAILURE`
+  still works and prints a deprecation notice pointing to the job-level form.
+- **`--strict` / `--no-strict` / `MODULE_DEVELOPER_STRICT`:** only the template
+  default becomes ✗.
+- **Flag parser:** replace the "ignore any `--*`" branch with a small flag
+  parser that later steps extend. Unknown flags should still be ignored, to
+  stay compatible.
+
+**Files.** `commands/web/checks`, README ("Warnings and allow_failure", plus a
+changelog-style note that default exit codes change), AGENTS.md (the `checks`
+section).
+
+**Ships.** Exit codes match CI by default; `MODULE_DEVELOPER_STRICT=1` keeps
+the old behaviour.
+
+**Tests.** New `tests/checks-allow-failure.bats`. Shim tools exit 1; assert
+⚠ or ✗ and the exit code for each precedence case:
+- the template default
+- the variable `"1"` and `"0"`
+- the global variable
+- a job-level key
+- strict with and without explicit settings
+- the deprecated alias
+
+### Step 3: resolve upstream versions; builds volume; read-only `ddev variants list`
+
+**What.**
+- **Resolver:** new `module-developer/lib/ci-versions.sh`.
+  - Resolve the templates ref: `_GITLAB_TEMPLATES_REF` from the active file,
+    else a pinned `include: ref:`, else `default-ref`.
+  - Download `hidden-variables.yml` and `variables.yml` for that ref.
+  - Apply the project's overrides: top-level `CORE_*`, `_TARGET_PHP`,
+    `_TARGET_DB_*`, `OPT_IN_*`, and job-level `DRUPAL_CORE` / `PHP_VERSION`
+    under `composer (…)`.
+  - Produce one row per variant: name, opted in, core constraint, PHP version,
+    stability, and skip reason (blank `CORE_*`, max = min PHP, `php${V}`
+    missing).
+- **Cache:** downloads are cached in the volume with a TTL. When offline, use
+  the cache and say so. With no cache either, show the variant as "unknown".
+  `MODULE_DEVELOPER_TEMPLATES_BASE_URL` (test-only, may be `file://`) overrides
+  the download base.
+- **Volume:** add `.ddev/docker-compose.module-developer.yaml` declaring a
+  project-scoped named volume mounted into web. In `web-build/Dockerfile`,
+  create the mount point with ownership and permissions usable by the web user.
+  Add a `removal_actions` entry in `install.yaml` that removes the volume.
+- **`commands/web/variants`:** only `list` for now, printing the table with
+  status "not built".
+
+**Files.** New `module-developer/lib/ci-versions.sh`,
+`commands/web/variants`, `.ddev/docker-compose.module-developer.yaml`
+(installed as a project file), `web-build/Dockerfile`, `install.yaml`, README,
+AGENTS.md (new commands and lib file, the volume, test-only URL override).
+
+**Ships.** Developers can see what CI would run, against which versions.
+
+**Verify first.**
+- The variable DDEV gives compose files for the project name, for a
+  project-scoped volume name.
+- Ownership of a new named volume when the web user isn't root.
+- Whether `ddev delete` leaves an add-on volume in place.
+
+**Tests.** New `tests/ci-versions.bats` with fixture
+`tests/testdata/upstream/{hidden-variables,variables}.yml`, covering:
+- each opt-in
+- `OPT_IN_TEST_CURRENT=0`
+- a blank `CORE_*`
+- max = min PHP
+- job-level overrides
+- a missing `php${V}` (PATH shim)
+- offline with a cache
+- offline without a cache
+- a pinned `include: ref:`
+
+### Step 4: `checks` reports opted-in variants; honours `OPT_IN_TEST_CURRENT=0`
+
+**What.**
+- For each opted-in variant, add `-` summary lines per job that exists for that
+  variant, e.g. `- PHPStan (next minor · 11.5.x-dev · PHP 8.3) — not built`.
+  Previous minor gets phpunit only. Show suppressed variants with their reason.
+- `OPT_IN_TEST_CURRENT=0` skips the site phpstan and phpunit (`-`, "opted out
+  of current"). Lint keeps running.
+- None of this changes the exit code.
+
+**Files.** `commands/web/checks`, README.
+
+**Ships.** Report-only variant support.
+
+**Tests.** New `tests/checks-variants.bats` using the step-3 fixtures: the
+summary lines per variant, the opt-out, and an unchanged exit code.
+
+### Step 5: environment-version warnings
+
+**What.**
+- **Comparisons:** compare local PHP (`php -r`), Drupal (`\Drupal::VERSION` via
+  `${DDEV_APPROOT}/vendor/autoload.php`) and the database (`DDEV_DATABASE`, with
+  a server-query fallback) against CI's `_TARGET_PHP`, `CORE_STABLE` and
+  `_TARGET_DB_TYPE` / `_TARGET_DB_VERSION`.
+  - **Core:** compare against the latest release matching the constraint where
+    that is available offline; otherwise compare the major and minor version
+    and say so.
+  - **Database:** compare engine and major version. MariaDB and MySQL are a
+    mismatch.
+- **Output:** ⚠ lines printed after the last check, before the summary.
+  `--env-warnings` / `--no-env-warnings` / `MODULE_DEVELOPER_ENV_WARNINGS`
+  control them. The exit code is unchanged.
+- **phpcompat:** take `testVersion` from the resolved minimum PHP, not `8.2-`.
+- **Missing core tests:** `phpunit` and `checks` explain when
+  `web/core/tests` is missing because core was installed from dist (Drupal 12+),
+  instead of the generic "bootstrap not installed".
+
+**Files.** `commands/web/{checks,phpcompat,phpunit}`,
+`module-developer/lib/ci-versions.sh`, README.
+
+**Ships.** Developers know when local results may differ from CI.
+
+**Verify first.** The `DDEV_DATABASE` format inside the web container.
+
+**Tests.** New `tests/env-warnings.bats` with a shim `php` and a fake
+`DDEV_DATABASE`:
+- match and mismatch for each of the three comparisons
+- both flags and the variable, with the flag winning
+- warnings positioned before the summary
+- the phpcompat `testVersion`
+- the missing-core-tests message
+
+### Step 6: build machinery: `ddev variants build | clean | shell | copy`
+
+**What.** New `module-developer/lib/variants.sh`, building into
+`<volume>/<module>/<variant>/`:
+1. Copy the module's `composer.json` (or `{}` when there is none), plus its
+   `_COMPOSER_PATCHES_FILE` when set.
+2. Download `expand_composer_json.php` and `symlink_project.php` from the
+   resolved ref.
+3. Run them with `DRUPAL_CORE`, `IGNORE_PROJECT_DRUPAL_CORE_VERSION=1`,
+   `MINIMUM_STABILITY_OVERRIDE`, `_LENIENT_ALLOW_LIST` and `_WEB_ROOT=web`.
+4. When the lenient list is set, add the Lenient plugin the way CI does.
+5. Run `php${V} /usr/local/bin/composer install`. Override
+   `preferred-install` to dist for the install step only.
+6. Shallow-fetch the locked `drupal/core` commit and
+   `rsync --ignore-existing` it into `web/core`.
+7. Create **relative** symlinks from `web/modules/custom/<name>/<entry>` back to
+   the live module source.
+8. Write a stamp: input hash (module `composer.json`, patches file, resolved
+   core, PHP, stability, lenient list, templates ref, hash of
+   `expand_composer_json.php`), build time, installed core version, status.
+
+Subcommands:
+- **`build <variant> [--force]`:** failure exits non-zero and records the
+  status `failed`.
+- **`clean <variant> | --all | --all --everything`:** `--everything` empties the
+  whole volume, including the upstream cache.
+- **`shell <variant>`:** opens a shell in the build.
+- **`copy <variant> <path>`:** copies into a gitignored folder in the project,
+  e.g. `.ddev/module-developer/variant-copies/`, which the command creates with
+  its own `.gitignore`.
+- **`list`:** shows status (fresh, stale with the reason, failed), size, age and
+  installed core.
+
+Builds are always explicit. Nothing else calls `build` yet.
+
+**Files.** New `module-developer/lib/variants.sh`, `commands/web/variants`,
+`install.yaml`, README (a new "Variants" section), AGENTS.md (document that
+building on explicit request is the intended exception to "No per-start
+installation", like `core-js-install`).
+
+**Ships.** A variant codebase can be built and inspected by hand.
+
+**Verify first.**
+- `git fetch --depth 1 origin <sha>` works against `github.com/drupal/core`.
+  The fallback for released versions is `--branch <tag>`.
+- Composer inside the build uses DDEV's global Composer cache.
+
+**Tests.** New `tests/variants-build.bats`. Use a shim `composer` that writes a
+fake `vendor/`, `web/core` and `composer.lock`, and a shim `git`. Cover:
+- the environment and arguments passed
+- the PHP binary chosen
+- stamp contents
+- going stale when `composer.json` changes
+- a failed build
+- each clean scope
+- `copy` output and its `.gitignore`
+- relative symlinks
+
+Add a nightly real build of `current` (tag `release`).
+
+### Step 7: point parallel-lint, phpstan and phpunit at a build; `ddev variants run`
+
+**What.**
+- `MODULE_DEVELOPER_DRUPAL_ROOT` (default `${DDEV_APPROOT}`) and
+  `MODULE_DEVELOPER_PHP` are read by `parallel-lint`, `phpstan` and `phpunit`.
+- With the root set to a build, a command:
+  - runs from the module's folder inside the build
+  - uses the build's `vendor/bin` tool, run with the given PHP
+  - passes `--autoload-file=<build>/vendor/autoload.php` (phpstan)
+  - skips the project-root config shortcut, the global mglaman injection and
+    the site-extension neutralising
+  - uses the build's bootstrap and phpunit config logic (phpunit)
+- Translate the target path into the build's symlinked module folder (in
+  `init.sh`).
+- **`ddev variants run <variant> <tool> [args]`:** sets these for you.
+
+**Files.** `commands/web/{parallel-lint,phpstan,phpunit,variants}`,
+`module-developer/lib/init.sh`, README.
+
+**Ships.** Any of the three tools can be run against a build by hand.
+
+**Tests.** Extend `tests/binary-precedence.bats` and
+`tests/host-path-args.bats` with shims inside a fake build root. Assert the
+working directory, binary, autoload path, PHP binary and translated path.
+
+### Step 8: `--fresh-current`
+
+**What.**
+- With `--fresh-current` (or `MODULE_DEVELOPER_FRESH_CURRENT=1`; undo it with
+  `--no-fresh-current`), `checks` builds `current` if it's missing or stale,
+  without prompting.
+- parallel-lint (on CI's PHP), phpstan and phpunit then run against the build.
+  The other checks stay on the site.
+- A failed build gives ✗ for those three.
+- Environment warnings for those three are left out, because they now match CI.
+
+**Files.** `commands/web/checks`, README.
+
+**Ships.** A run that matches CI's current pipeline for the version-sensitive
+checks.
+
+**Tests.** Extend `tests/checks-variants.bats` with the build shim: the build is
+triggered when needed, results are routed to the build, a failed build gives ✗,
+and flag/variable precedence.
+
+**Manual check before merging.** Compare one real module's
+`ddev checks --fresh-current` against its actual pipeline.
+
+### Step 9: variant phpstan in `checks`; `--variants[=list]`
+
+**What.**
+- Run phpstan for opted-in variants that are built and fresh: max PHP, next
+  minor, next major, and previous major when its PHP binary exists. Use the
+  step-2 phpstan allow-failure precedence.
+- **Next major:** apply CI's core-requirement rewrite at run time. In the build,
+  replace each `*.info.yml` symlink with a patched copy, run, then restore the
+  symlinks in a trap on every exit path. Never modify the developer's source.
+- **Flags:** `--variants` / `--no-variants` / `MODULE_DEVELOPER_VARIANTS`.
+  `--variants=a,b` runs named built variants even if they aren't opted in.
+
+**Files.** `commands/web/checks`, `module-developer/lib/variants.sh`, README.
+
+**Ships.** CI's variant phpstan jobs run locally.
+
+**Tests.** Extend `tests/checks-variants.bats`:
+- which variants run
+- the flags and their list form
+- allow-failure mapping
+- next major: info.yml copies are patched, the source is unchanged, and
+  symlinks are restored even when phpstan fails
+
+### Step 10: stale-build and missing-build prompt; age limit
+
+**What.**
+- **Prompt:** one prompt before any checks, listing stale and never-built
+  opted-in variants with reasons: `[R]ebuild and run (default) / [u]se stale /
+  [s]kip`. Never-built variants default to No.
+- **Timing:** rebuilds run after the site checks.
+- **Labelling:** stale results are labelled `(stale build)`.
+- **Settings:** `--stale-builds=` and `MODULE_DEVELOPER_STALE_BUILDS`. Without a
+  TTY, `prompt` acts as `skip`.
+- **Age limit:** `-dev` builds older than `MODULE_DEVELOPER_DEV_BUILD_MAX_AGE`
+  days are stale.
+
+**Files.** `commands/web/checks`, `module-developer/lib/variants.sh`, README.
+
+**Ships.** Nobody silently checks against an outdated build.
+
+**Verify first.** Whether DDEV custom web commands get a TTY when run from an
+interactive terminal. If they don't, report back before choosing a workaround.
+
+**Tests.** Use a pseudo-TTY via `script -q` for each answer, plus:
+- the non-TTY default
+- a backdated stamp past the age limit
+- age limit `0`
+- flag/variable precedence
+
+### Step 11: variant phpunit (Unit and Kernel)
+
+**What.**
+- Run phpunit for opted-in built variants, including previous minor. Use CI's
+  per-job allow-failure, including job-level overrides.
+- **Database:** create a per-variant database
+  (`CREATE DATABASE IF NOT EXISTS variant_<name>` as root on the `db` host).
+  `variants clean` drops it. Use SQLite when `_TARGET_DB_TYPE: sqlite`. Ignore
+  the developer's `SIMPLETEST_DB` for variants.
+- **Next major:** add the dependency rewrite for `_LENIENT_ALLOW_LIST` modules
+  inside the build when `_PHPUNIT_LENIENT_COMPATIBILITY == "1"`.
+- **Functional suites:** excluded in this step and reported as
+  "not run (Functional tests need step 12)".
+
+**Files.** `commands/web/{checks,phpunit}`, `module-developer/lib/variants.sh`,
+README.
+
+**Ships.** CI's variant test jobs run locally, apart from browser tests.
+
+**Verify first.** Root database access from the web container in DDEV.
+
+**Tests.**
+- Shim-level: the database URL per variant, SQLite selection, `clean` dropping
+  the database, the allow-failure table, the dependency rewrite scope.
+- Nightly: real Unit and Kernel runs on the clean and dirty fixtures.
+
+### Step 12: variant Functional tests
+
+**What.**
+- Start a per-variant `php${V} -S 127.0.0.1:<free port>` serving the build's
+  docroot through `.ht.router.php`, with `PHP_CLI_SERVER_WORKERS`.
+- Set `SIMPLETEST_BASE_URL` and `BROWSERTEST_OUTPUT_DIRECTORY` for the run.
+- Kill the server in a trap on every exit path.
+- FunctionalJavascript stays out of scope.
+
+**Files.** `commands/web/phpunit`, `module-developer/lib/variants.sh`, README.
+
+**Ships.** Full Unit, Kernel and Functional coverage for variants.
+
+**Verify first.** Drupal Functional tests are stable on the built-in server
+with workers.
+
+**Tests.** Shim tests that the server starts, gets the right PHP, and is always
+cleaned up. Nightly: one Functional fixture against a real build.
+
+### Step 13: the Drupal CMS job
+
+**What.**
+- A separate build type, `ddev variants build drupal-cms`, mirroring
+  `site-templates.ci.yml`.
+- Read the drupal_cms ref from the remote include in the resolved `main.yml`,
+  so it tracks upstream.
+- Honour `_DCMS_SITE_TEMPLATE_NAME` / `_DCMS_SITE_TEMPLATE_VERSION`.
+- Use the default (`_TARGET_PHP`) PHP.
+- Show it in `checks` as one `Drupal CMS` line when `OPT_IN_TEST_DRUPAL_CMS=1`.
+
+**Files.** `module-developer/lib/variants.sh`, `commands/web/{variants,checks}`,
+README.
+
+**Ships.** The remaining practical opt-in.
+
+**Tests.** A shim test for the command sequence. Nightly: one real run.
+
+---
+
+## Testing tiers
+
+1. **Every push, no network:** resolver and `checks` logic against fixture
+   upstream files (`MODULE_DEVELOPER_TEMPLATES_BASE_URL=file://…`). Tools,
+   `composer` and `git` are replaced with PATH shims via the `make_shim` helper
+   in `tests/helpers.bash`.
+2. **Every push:** build logic and cleanup using shims, checked through stamp
+   files and volume contents.
+3. **Nightly only:** real builds and real phpstan/phpunit runs, tagged
+   `release`. `.github/workflows/tests.yml` already runs `release`-tagged tests
+   only on the schedule. Cache Composer's directory between runs.
+
+Run tests with:
+
+```bash
+git submodule update --init
+./tests/bats/bin/bats ./tests
+```
+
+## Later: investigate, not scheduled
+
+- Environment warnings in `checks-fixes` and the standalone commands. Versions
+  affect what phpcbf and rector rewrite.
+- The drupal/coder version difference between the site and CI.
+- CI variables that `phpcs` and `phpstan` ignore today (e.g. `_PHPSTAN_LEVEL`,
+  `_PHPCS_EXTRA`).
+- `run-tests.sh` (CI's default) versus the plain phpunit binary.
+- A MySQL 8 sidecar for exact database parity.
+- Previous major's PHP 8.1, expected to resolve itself when upstream moves to
+  Drupal 12.
+- Nightwatch variants.

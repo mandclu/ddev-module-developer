@@ -145,6 +145,17 @@ Result: passed  (1 skipped, 6 passed)
 `ddev checks` exits 0 when all checks pass and 1 when any check fails.
 
 
+### Which `.gitlab-ci.yml` is used
+
+The commands read CI settings (`SKIP_*`, `_*_ALLOW_FAILURE`, `_*_EXTRA`, `_CSPELL_*`) from one `.gitlab-ci.yml`: the first one found walking up from the path you check, stopping at the project root. With no path, the walk starts from the directory you ran the command in.
+
+So `ddev checks web/modules/custom/mymodule`, run from the project root, uses `web/modules/custom/mymodule/.gitlab-ci.yml` when the module has one, and the project root's `.gitlab-ci.yml` only when it doesn't. The two files are never combined. `ddev checks` prints the file it used (`CI settings from: …`) before the first check.
+
+The file is read as YAML, so quoted values, trailing comments, the `NAME: {value: …, description: …}` form and GitLab's `!reference [...]` tags all work. Only the top-level `variables:` block counts; a variable set under a job doesn't. `$VAR` references aren't expanded, and variables set in the GitLab UI aren't visible locally. A file that isn't valid YAML is reported and ignored.
+
+> **Behaviour change.** Earlier versions of `ddev checks` read only the project root's `.gitlab-ci.yml`. `cspell`, `eslint`, `parallel-lint` and `stylelint` read only the one in the current directory. Both now use the lookup above. If you relied on the root file while checking a module that has its own `.gitlab-ci.yml`, move those settings into the module's file.
+
+
 ### Bonus checks
 
 Pass `--bonus` to also run checks that are not part of the Drupal GitLab CI pipeline but are available in this add-on:

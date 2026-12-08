@@ -101,8 +101,9 @@ by stripping leading components until the remainder resolves under `${DDEV_APPRO
 This lets IDE external tools and agents pass full host paths. It is a no-op for
 relative paths, flags, already-in-container paths, and unresolvable paths. `init.sh`
 must be sourced **before** the no-path default so the default and config-resolution
-logic see container paths. `init.sh` is also the designated home for any future
-shared global utilities the commands need.
+logic see container paths. `init.sh` also defines the shared `.gitlab-ci.yml`
+lookup and readers (see "Reading `.gitlab-ci.yml`" below), and is the designated
+home for any future shared global utilities the commands need.
 
 **Known limitation — glob wildcards:** arguments containing `*` or `?` are left
 untouched. Pass glob patterns as relative paths (e.g. `"**/*.css"`) rather than
@@ -152,6 +153,41 @@ from inside the container). Both resolve to the same files. Prefer the
 `${DDEV_APPROOT}/.ddev/` form in new command scripts for consistency with how other
 paths in the scripts are expressed.
 
+### Reading `.gitlab-ci.yml`
+
+Commands never grep `.gitlab-ci.yml`. They use the shared functions in `init.sh`:
+
+| Function | Prints |
+| -------- | ------ |
+| `ddev_module_developer_find_ci_yml [<path>]` | the active file's path for `<path>` (default `.`), or nothing |
+| `ddev_module_developer_find_ci_yml_for_args "$@"` | the same, starting from the first argument that isn't a flag, else `.` |
+| `ddev_module_developer_ci_var <file> <NAME>` | a top-level `variables:` value |
+| `ddev_module_developer_ci_job_var <file> <job> <NAME>` | a job's `variables:` value |
+| `ddev_module_developer_ci_job_allow_failure <file> <job>` | a job's `allow_failure:` (`true` / `false`) |
+
+**Lookup.** The active file is the first `.gitlab-ci.yml` found walking up from the
+starting path, stopping at `${DDEV_APPROOT}`. Only that one file is read; it is never
+merged with one further up. A file starts from its directory. A path that doesn't
+exist (a glob such as `web/modules/custom/foo/**/*.css`) starts from its longest
+existing leading directory. A start outside `${DDEV_APPROOT}` finds nothing. A file
+yq can't parse is reported on stderr and treated as absent, and the walk doesn't
+continue past it.
+
+**Readers.** Values are read with `yq` (mikefarah v4, shipped in the ddev-webserver
+image), so quoting and trailing comments behave as YAML says. The
+`NAME: {value: …, description: …}` form is unwrapped. GitLab's `!reference [...]`
+tags parse. A variable set under a job is never returned as a top-level one. Each
+reader prints nothing for an absent file, job or key, and for non-scalar values (such
+as `allow_failure: {exit_codes: …}`). `<file>` may be empty, so
+`ddev_module_developer_ci_var "$(ddev_module_developer_find_ci_yml …)" NAME` is safe.
+`$VAR` references in values aren't expanded, and variables set in the GitLab UI
+aren't visible.
+
+**Which commands read it.** `checks` (from `TARGET`), and `cspell`, `eslint`,
+`parallel-lint` and `stylelint` (via `…_for_args "$@"`) for their `_*_EXTRA` /
+`_CSPELL_*` variables. A value in the file overrides the same variable in the
+environment, as before.
+
 
 ## `checks` command
 
@@ -177,9 +213,14 @@ must be present.
 
 ### GitLab CI variable integration
 
-`checks` reads variables from `${DDEV_APPROOT}/.gitlab-ci.yml` (the project root) —
-not from the host working directory — because the project root is the only reliable
-location for the project's CI config regardless of where the developer ran the command.
+`checks` reads variables from the **active** `.gitlab-ci.yml` for its target: the
+first one found walking up from `TARGET` (default `.`), stopping at `${DDEV_APPROOT}`.
+So `ddev checks web/modules/custom/foo` run from the project root uses the module's
+own `.gitlab-ci.yml` when it has one, and the project root's only when it doesn't.
+The two files are never merged. `checks` prints the file it used
+(`CI settings from: …`) before the first check. The sub-commands it calls are passed
+`TARGET` (stylelint gets `TARGET/**/*.css`), so they find the same file. See
+"Reading `.gitlab-ci.yml`" below.
 
 **SKIP variables** — a job with its `SKIP_*` variable set to `"1"` is skipped entirely
 and shown as `-` in the summary. Does not affect the exit status.
@@ -394,6 +435,9 @@ corresponding file here.
   resolution but before the command reads `"$@"`, applies defaults, or parses
   arguments, normalizes absolute host-path arguments (and is the hook for any future
   shared utilities). New commands must follow the same pattern.
+- **Read `.gitlab-ci.yml` only through the `init.sh` readers.** Don't grep it, and
+  don't assume it's in the current directory or the project root (see "Reading
+  `.gitlab-ci.yml`").
 - **Temp files must always be cleaned up.** Commands that create temp neon/config
   files must remove them in all exit paths (capture exit code, then `rm -f`, then
   `exit`).

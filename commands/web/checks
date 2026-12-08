@@ -10,10 +10,6 @@
 # Directory containing the individual tool command scripts.
 COMMANDS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-# .gitlab-ci.yml at the project root — read for SKIP_* and _*_ALLOW_FAILURE
-# variables that mirror what the Drupal GitLab CI pipeline respects.
-CI_YML="${DDEV_APPROOT}/.gitlab-ci.yml"
-
 # Normalize absolute host-path arguments before parsing, so an absolute host path
 # given as TARGET becomes a container path here. This matters because TARGET is
 # used to build derived arguments such as "${TARGET}/**/*.css" for stylelint — a
@@ -41,18 +37,16 @@ done
 # .gitlab-ci.yml helpers
 # ---------------------------------------------------------------------------
 
-# Return the raw string value of a top-level variable from .gitlab-ci.yml, or
+# The active .gitlab-ci.yml for the target: the first one found walking up from
+# TARGET, stopping at the project root (see init.sh). Read for SKIP_* and
+# _*_ALLOW_FAILURE variables that mirror what the Drupal GitLab CI pipeline
+# respects. Empty when there is none.
+CI_YML="$(ddev_module_developer_find_ci_yml "${TARGET}")"
+
+# Return the value of a top-level variable from the active .gitlab-ci.yml, or
 # an empty string when the file or variable is absent.
 _ci_var() {
-  local name="${1}"
-  if [ -f "${CI_YML}" ]; then
-    local val
-    val=$(grep -m1 "^\s*${name}:" "${CI_YML}" \
-          | sed -E "s/^\s*${name}:\s*//" | tr -d "'\"" | tr -d ' ')
-    echo "${val}"
-    return
-  fi
-  echo ""
+  ddev_module_developer_ci_var "${CI_YML}" "${1}"
 }
 
 # Echo "1" when the SKIP_* variable for a job is set to a truthy value.
@@ -127,6 +121,11 @@ ci_check() {
 # ---------------------------------------------------------------------------
 
 printf "Running Drupal GitLab CI checks on: %s\n" "${TARGET}"
+if [ -n "${CI_YML}" ]; then
+  printf "CI settings from: %s\n" "${CI_YML#"${DDEV_APPROOT}"/}"
+else
+  printf "CI settings from: (no .gitlab-ci.yml found)\n"
+fi
 
 # PHP Lint — skip gracefully when parallel-lint is not installed. The binary
 # is installed at container build time; an older image may not have it yet.

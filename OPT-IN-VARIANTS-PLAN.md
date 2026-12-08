@@ -24,7 +24,8 @@ there.
 
 ## Progress
 
-- [ ] Step 1: read the right `.gitlab-ci.yml`, with a proper YAML reader
+- [x] Step 1: read the right `.gitlab-ci.yml`, with a proper YAML reader
+  — commit "Read the active .gitlab-ci.yml with yq, walking up from the target"; yq v4.54.3 verified; additions: `checks` prints `CI settings from: …`, unparseable files warn and are ignored, starts outside `${DDEV_APPROOT}` find nothing.
 - [ ] Step 2: match CI's allow-failure defaults; add `--strict`
 - [ ] Step 3: resolve upstream versions; builds volume; read-only `ddev variants list`
 - [ ] Step 4: `checks` reports opted-in variants; honours `OPT_IN_TEST_CURRENT=0`

@@ -28,11 +28,12 @@ if [ "$#" -eq 0 ]; then
   set -- .
 fi
 
-# Parse _PARALLEL_LINT_EXTRA from .gitlab-ci.yml if present, replicating CI's
-# automatic variable injection.
-if [ -f ".gitlab-ci.yml" ]; then
-  value=$(grep -m1 "^\s*_PARALLEL_LINT_EXTRA:" ".gitlab-ci.yml" \
-          | sed -E "s/^\s*_PARALLEL_LINT_EXTRA:\s*//" | tr -d "'\"")
+# Read _PARALLEL_LINT_EXTRA from the active .gitlab-ci.yml (the first one found
+# walking up from the path argument), replicating CI's automatic variable
+# injection.
+CI_YML="$(ddev_module_developer_find_ci_yml_for_args "$@")"
+if [ -n "${CI_YML}" ]; then
+  value="$(ddev_module_developer_ci_var "${CI_YML}" _PARALLEL_LINT_EXTRA)"
   if [ -n "${value}" ]; then
     export _PARALLEL_LINT_EXTRA="${value}"
   fi

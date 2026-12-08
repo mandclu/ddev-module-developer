@@ -12,8 +12,9 @@
 # "$@" in place. A command therefore gets host-path normalization for free with a
 # single source line, with no per-command boilerplate.
 #
-# init.sh currently normalizes absolute host-path arguments (see below) and is the
-# designated home for any future shared global utilities the commands need.
+# init.sh normalizes absolute host-path arguments (see below), defines the shared
+# .gitlab-ci.yml lookup and readers, and is the designated home for any future
+# shared global utilities the commands need.
 
 # Locations of the add-on's bundled files inside the container. Provided as a
 # convenience for commands and future helpers; overridable for testing.
@@ -72,6 +73,121 @@ ddev_module_developer_normalize_host_paths() {
 
     DDEV_MODULE_DEVELOPER_NORMALIZED_ARGS+=("${arg}")
   done
+}
+
+# ---------------------------------------------------------------------------
+# .gitlab-ci.yml lookup and readers
+# ---------------------------------------------------------------------------
+#
+# The "active" .gitlab-ci.yml for a path is the first one found walking up from
+# that path, stopping at ${DDEV_APPROOT}. Only that one file is read; it is
+# never merged with a .gitlab-ci.yml further up (e.g. the project root's). So a
+# module's own CI settings win, and the project root's file applies only when
+# the module has none.
+#
+# Values are read with yq (mikefarah v4, shipped in the ddev-webserver image),
+# so quoting, trailing comments, the `NAME: {value: ..., description: ...}`
+# form and GitLab's `!reference [...]` tags are all handled like YAML, and a
+# variable set under a job is never mistaken for a top-level one.
+
+# Print the path of the active .gitlab-ci.yml for a starting path, or nothing.
+#
+# Usage: ddev_module_developer_find_ci_yml [<path>]   (default: .)
+#
+# - A file starts from its directory.
+# - A path that doesn't exist (a glob such as web/modules/foo/**/*.css) starts
+#   from its longest existing leading directory.
+# - A start outside ${DDEV_APPROOT} finds nothing.
+# - A file yq can't parse is reported on stderr and treated as absent; the walk
+#   does not continue past it.
+ddev_module_developer_find_ci_yml() {
+  local start="${1:-.}" dir root
+
+  while [ ! -e "${start}" ]; do
+    case "${start}" in
+      */*) start="${start%/*}"; [ -n "${start}" ] || start="/" ;;
+      *)   start="." ;;
+    esac
+  done
+  [ -d "${start}" ] || start="$(dirname "${start}")"
+
+  dir="$(cd "${start}" 2>/dev/null && pwd)" || return 0
+  root="$(cd "${DDEV_APPROOT}" 2>/dev/null && pwd)" || return 0
+  case "${dir}/" in
+    "${root}/"*) ;;
+    *) return 0 ;;
+  esac
+
+  while :; do
+    if [ -f "${dir}/.gitlab-ci.yml" ]; then
+      if ! command -v yq >/dev/null 2>&1; then
+        echo "Warning: yq is not installed; ignoring ${dir}/.gitlab-ci.yml. Run 'ddev restart'." >&2
+      elif ! yq 'true' "${dir}/.gitlab-ci.yml" >/dev/null 2>&1; then
+        echo "Warning: ${dir}/.gitlab-ci.yml could not be parsed as YAML; its CI settings are ignored." >&2
+      else
+        printf '%s\n' "${dir}/.gitlab-ci.yml"
+      fi
+      return 0
+    fi
+    [ "${dir}" = "${root}" ] && return 0
+    dir="${dir%/*}"
+  done
+}
+
+# Print the active .gitlab-ci.yml for a command's arguments: the first argument
+# that isn't a flag is the starting path, else the current directory.
+#
+# Usage: ddev_module_developer_find_ci_yml_for_args "$@"
+ddev_module_developer_find_ci_yml_for_args() {
+  local arg
+  for arg in "$@"; do
+    case "${arg}" in
+      -*) ;;
+      *) ddev_module_developer_find_ci_yml "${arg}"; return ;;
+    esac
+  done
+  ddev_module_developer_find_ci_yml .
+}
+
+# yq filter shared by the variable readers: unwrap the `{value: ...}` form and
+# print only scalars (nothing for absent, null, maps or sequences).
+_DDEV_MODULE_DEVELOPER_YQ_VALUE='if tag == "!!map" then .value else . end | select(. != null and tag != "!!map" and tag != "!!seq")'
+
+# Print a top-level variable's value from a .gitlab-ci.yml, or nothing.
+#
+# Usage: ddev_module_developer_ci_var <file> <NAME>
+# <file> may be empty (no active file), which prints nothing.
+ddev_module_developer_ci_var() {
+  local file="${1}" name="${2}"
+  [ -n "${file}" ] && [ -f "${file}" ] || return 0
+  MD_YQ_NAME="${name}" yq \
+    ".variables[strenv(MD_YQ_NAME)] | ${_DDEV_MODULE_DEVELOPER_YQ_VALUE}" \
+    "${file}" 2>/dev/null
+}
+
+# Print a job-scoped variable's value, or nothing.
+#
+# Usage: ddev_module_developer_ci_job_var <file> <job> <NAME>
+# <job> is the job key exactly as written, e.g. "phpunit (previous minor)".
+ddev_module_developer_ci_job_var() {
+  local file="${1}" job="${2}" name="${3}"
+  [ -n "${file}" ] && [ -f "${file}" ] || return 0
+  MD_YQ_JOB="${job}" MD_YQ_NAME="${name}" yq \
+    ".[strenv(MD_YQ_JOB)].variables[strenv(MD_YQ_NAME)] | ${_DDEV_MODULE_DEVELOPER_YQ_VALUE}" \
+    "${file}" 2>/dev/null
+}
+
+# Print a job's `allow_failure:` value (`true` / `false`), or nothing when the
+# job or key is absent. The `allow_failure: {exit_codes: ...}` form is not a
+# scalar and prints nothing.
+#
+# Usage: ddev_module_developer_ci_job_allow_failure <file> <job>
+ddev_module_developer_ci_job_allow_failure() {
+  local file="${1}" job="${2}"
+  [ -n "${file}" ] && [ -f "${file}" ] || return 0
+  MD_YQ_JOB="${job}" yq \
+    '.[strenv(MD_YQ_JOB)].allow_failure | select(. != null and tag != "!!map" and tag != "!!seq")' \
+    "${file}" 2>/dev/null
 }
 
 # Normalize the caller's positional arguments in place. Sourced with no arguments,

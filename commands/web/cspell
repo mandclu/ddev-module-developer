@@ -211,11 +211,13 @@ else
     https://git.drupalcode.org/project/gitlab_templates/-/raw/default-ref/assets/.cspell.json
 fi
 
-# Parse _CSPELL_* variables from .gitlab-ci.yml if present, replicating what
-# CI sets automatically from the pipeline variables block.
-if [ -f ".gitlab-ci.yml" ]; then
+# Read _CSPELL_* variables from the active .gitlab-ci.yml (the first one found
+# walking up from the path argument, or the current directory), replicating
+# what CI sets automatically from the pipeline variables block.
+CI_YML="$(ddev_module_developer_find_ci_yml_for_args "$@")"
+if [ -n "${CI_YML}" ]; then
   for var in _CSPELL_WORDS _CSPELL_FLAGWORDS _CSPELL_IGNORE_PATHS _CSPELL_IGNORE_STANDARD_FILES _CSPELL_DICTIONARY; do
-    value=$(grep -m1 "^\s*${var}:" ".gitlab-ci.yml" | sed -E "s/^\s*${var}:\s*//" | tr -d "'\"")
+    value="$(ddev_module_developer_ci_var "${CI_YML}" "${var}")"
     if [ -n "${value}" ]; then
       export "${var}=${value}"
     fi

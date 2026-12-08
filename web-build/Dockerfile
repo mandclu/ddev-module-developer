@@ -67,3 +67,12 @@ RUN npm install -g \
       @babel/eslint-parser \
       @babel/core \
       cspell@^8.6.0
+
+# Mount point for the project-scoped module-developer volume
+# (docker-compose.module-developer.yaml). A new named volume takes the owner and
+# mode of the image directory it is mounted on, and is otherwise root:root 0755,
+# which the web user (not root) can't write to. $uid/$gid are the build args
+# DDEV declares for the web user.
+RUN mkdir -p /var/lib/module-developer \
+    && if [ -n "${uid:-}" ]; then chown "${uid}:${gid:-${uid}}" /var/lib/module-developer && chmod 0775 /var/lib/module-developer; \
+       else chmod 1777 /var/lib/module-developer; fi

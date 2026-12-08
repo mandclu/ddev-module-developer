@@ -28,7 +28,8 @@ there.
   — commit "Read the active .gitlab-ci.yml with yq, walking up from the target"; yq v4.54.3 verified; additions: `checks` prints `CI settings from: …`, unparseable files warn and are ignored, starts outside `${DDEV_APPROOT}` find nothing.
 - [x] Step 2: match CI's allow-failure defaults; add `--strict`
   — commit "Match Drupal CI's allow-failure defaults in checks; add --strict"; job names checked against upstream `default-ref` (36d594cc); additions: `_ALL_VALIDATE_ALLOW_FAILURE` no longer applies to phpunit (as upstream), only `"1"`/`"0"` are decisive, `{exit_codes: …}` falls through to the default.
-- [ ] Step 3: resolve upstream versions; builds volume; read-only `ddev variants list`
+- [x] Step 3: resolve upstream versions; builds volume; read-only `ddev variants list`
+  — commit "Resolve upstream CI variant versions; add the module-developer volume and ddev variants list"; upstream read at `default-ref` (36d594cc); changes: volume `${DDEV_SITENAME}-module-developer` at `/var/lib/module-developer`, removal can't delete it while the web container exists (prints the command instead), cache TTL `MODULE_DEVELOPER_UPSTREAM_CACHE_TTL` hours (default 24), bulk/include readers added to init.sh, repo and `remote:` URLs resolved too.
 - [ ] Step 4: `checks` reports opted-in variants; honours `OPT_IN_TEST_CURRENT=0`
 - [ ] Step 5: environment-version warnings
 - [ ] Step 6: build machinery: `ddev variants build | clean | shell | copy`

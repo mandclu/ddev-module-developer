@@ -49,6 +49,36 @@ teardown() {
   assert_output --partial "parallel-lint"
 }
 
+@test "remove: the module-developer volume is removed, or explained while in use" {
+  set -eu -o pipefail
+  local volume="${PROJNAME}-module-developer"
+  run ddev add-on get "${DIR}"
+  assert_success
+  run ddev restart -y
+  assert_success
+  run docker volume inspect "${volume}"
+  assert_success
+
+  # While the web container exists the volume can't be removed; say so.
+  run ddev add-on remove module-developer
+  assert_success
+  assert_output --partial "Docker volume ${volume} is still in use"
+  assert_output --partial "docker volume rm ${volume}"
+  run docker volume inspect "${volume}"
+  assert_success
+
+  # With the project stopped, removal deletes it.
+  run ddev add-on get "${DIR}"
+  assert_success
+  run ddev stop
+  assert_success
+  run ddev add-on remove module-developer
+  assert_success
+  assert_output --partial "Removed Docker volume ${volume}."
+  run docker volume inspect "${volume}"
+  assert_failure
+}
+
 # bats test_tags=release
 @test "install from release" {
   set -eu -o pipefail

@@ -153,6 +153,19 @@ ddev_module_developer_find_ci_yml_for_args() {
 # print only scalars (nothing for absent, null, maps or sequences).
 _DDEV_MODULE_DEVELOPER_YQ_VALUE='if tag == "!!map" then .value else . end | select(. != null and tag != "!!map" and tag != "!!seq")'
 
+# yq filter shared by the bulk readers: "NAME<TAB>value" per entry of a
+# `variables:` map, plain scalars only.
+_DDEV_MODULE_DEVELOPER_YQ_ENTRIES='
+  (. // {}) | select(tag == "!!map") | to_entries | .[]
+  | .key as $k
+  | (.value | (if tag == "!!map" then .value else . end)) as $v
+  | select(
+      ($v | tag) == "!!str" or ($v | tag) == "!!int" or ($v | tag) == "!!float"
+      or ($v | tag) == "!!bool" or ($v | tag) == "!!null")
+  | (if $v == null then "" else ($v | tostring) end) as $s
+  | select(($s | test("\n")) | not)
+  | $k + "\t" + $s'
+
 # Print a top-level variable's value from a .gitlab-ci.yml, or nothing.
 #
 # Usage: ddev_module_developer_ci_var <file> <NAME>
@@ -188,6 +201,45 @@ ddev_module_developer_ci_job_allow_failure() {
   MD_YQ_JOB="${job}" yq \
     '.[strenv(MD_YQ_JOB)].allow_failure | select(. != null and tag != "!!map" and tag != "!!seq")' \
     "${file}" 2>/dev/null
+}
+
+# Print "NAME<TAB>value" for every top-level variable, one per line.
+# Same unwrapping as ddev_module_developer_ci_var; only plain scalars
+# (string, number, bool, null as empty) are printed, so `!reference` values,
+# maps, sequences and multi-line values are skipped.
+#
+# Usage: ddev_module_developer_ci_vars <file>
+ddev_module_developer_ci_vars() {
+  local file="${1}"
+  [ -n "${file}" ] && [ -f "${file}" ] || return 0
+  yq -r ".variables | ${_DDEV_MODULE_DEVELOPER_YQ_ENTRIES}" "${file}" 2>/dev/null
+}
+
+# Print "NAME<TAB>value" for every variable set under a job, as
+# ddev_module_developer_ci_vars does for the top level.
+#
+# Usage: ddev_module_developer_ci_job_vars <file> <job>
+ddev_module_developer_ci_job_vars() {
+  local file="${1}" job="${2}"
+  [ -n "${file}" ] && [ -f "${file}" ] || return 0
+  MD_YQ_JOB="${job}" yq -r ".[strenv(MD_YQ_JOB)].variables | ${_DDEV_MODULE_DEVELOPER_YQ_ENTRIES}" "${file}" 2>/dev/null
+}
+
+# Print "project|ref|remote" for each `include:` entry (the list, single-map
+# and string forms; a string is a `remote:`). Absent keys print as empty. "|"
+# rather than a tab, because `read` collapses empty tab-separated fields.
+#
+# Usage: ddev_module_developer_ci_includes <file>
+ddev_module_developer_ci_includes() {
+  local file="${1}"
+  [ -n "${file}" ] && [ -f "${file}" ] || return 0
+  yq -r '
+    .include | select(. != null)
+    | (if tag == "!!seq" then .[] else . end)
+    | (if tag == "!!str" then {"remote": .} else . end)
+    | select(tag == "!!map")
+    | ((.project // "") | tostring) + "|" + ((.ref // "") | tostring) + "|" + ((.remote // "") | tostring)
+  ' "${file}" 2>/dev/null
 }
 
 # Normalize the caller's positional arguments in place. Sourced with no arguments,

@@ -60,6 +60,7 @@ This add-on provides the following DDEV commands, all running inside the web con
 - `ddev eslint` — Run [ESLint](https://eslint.org) on JavaScript and YAML files, with Prettier formatting checks.
 - `ddev cspell` — Run [CSpell](https://cspell.org) spell-checking across project files. When the module is its own git repository, files ignored by the module's own `.gitignore` are skipped (they never exist in a fresh CI clone). This does not apply to a module without a `.git` of its own, such as one installed by Composer: there, every file is checked and the site's `.gitignore` is never used.
 - `ddev core-js-install` — Run `yarn install` in `web/core` so `eslint` and `stylelint` use Drupal core's own configuration files instead of the bundled fallback. See step 4 of [Install](#install) above.
+- `ddev variants list` — Show the Drupal GitLab CI variants (current, max PHP, previous and next minor, previous and next major), whether your `.gitlab-ci.yml` opts into each, and the Drupal core and PHP versions CI would use. Read-only. See [CI variants](#ci-variants) below.
 
 Pass a path as the first argument to any command to target a specific file or directory:
 
@@ -276,6 +277,68 @@ By default, `ddev phpunit` passes `--display-all-issues` to PHPUnit so that depr
 web_environment:
   - PHPUNIT_DISPLAY_ALL_ISSUES=0
 ```
+
+
+## CI variants
+
+Besides the "current" run, the Drupal GitLab Templates can test a module against other Drupal core and PHP versions, called variants. Each is switched on with an `OPT_IN_TEST_*` variable in `.gitlab-ci.yml`:
+
+| Variant | Opt-in variable | Core | PHP |
+| --- | --- | --- | --- |
+| `current` | `OPT_IN_TEST_CURRENT` (on by default) | `CORE_STABLE` | `_TARGET_PHP` (`CORE_PHP_MIN`) |
+| `max-php` | `OPT_IN_TEST_MAX_PHP` | `CORE_STABLE` | `CORE_PHP_MAX` |
+| `previous-minor` | `OPT_IN_TEST_PREVIOUS_MINOR` | `CORE_PREVIOUS_MINOR` | `_TARGET_PHP` |
+| `previous-major` | `OPT_IN_TEST_PREVIOUS_MAJOR` | `CORE_PREVIOUS_STABLE` | `CORE_PREVIOUS_PHP_MIN` |
+| `next-minor` | `OPT_IN_TEST_NEXT_MINOR` | `CORE_NEXT_MINOR` (dev stability) | `_TARGET_PHP` |
+| `next-major` | `OPT_IN_TEST_NEXT_MAJOR` | `CORE_MAJOR_DEVELOPMENT` (dev stability) | `CORE_NEXT_PHP_MIN` |
+
+`ddev variants list` shows what CI would do with them for your module:
+
+```sh
+ddev variants list                              # the module in the current directory
+ddev variants list web/modules/custom/mymodule  # or a given path
+```
+
+```
+CI settings from: web/modules/custom/mymodule/.gitlab-ci.yml
+Templates:        project/gitlab_templates @ default-ref (default)
+Upstream files:   cached, downloaded 2026-12-08 14:02 UTC (3h ago)
+
+VARIANT          OPTED IN  CORE           PHP   STABILITY  STATUS     NOTE
+current          yes       ~11.0          8.3   -          not built
+max-php          no        ~11.0          8.5   -          not built
+previous-minor   no        ~11.3.0        8.3   -          not built
+previous-major   no        ~10.0          8.1   -          not built  PHP 8.1 not in image
+next-minor       yes       11.5.x-dev     8.3   dev        not built
+next-major       no        main-dev       8.5   dev        not built
+```
+
+- **Versions are never built into the add-on.** The `CORE_*` and PHP values are edited by hand upstream, in the templates' `include.drupalci.hidden-variables.yml`, and move with every Drupal release. `ddev variants list` downloads that file and `include.drupalci.variables.yml` from [git.drupalcode.org](https://git.drupalcode.org/project/gitlab_templates) for the templates ref your project uses, then applies your `.gitlab-ci.yml` on top.
+- **Templates ref.** `_GITLAB_TEMPLATES_REF` in your `.gitlab-ci.yml` if set, else a ref pinned on the templates `include:` (`ref: '1.17.1'`, or the ref in a `remote:` URL), else `default-ref`.
+- **Your overrides.** Top-level variables (for example `CORE_NEXT_MINOR`, `_TARGET_PHP`, `OPT_IN_TEST_*`) and `variables:` on a `composer (…)` job (for example `DRUPAL_CORE` or `PHP_VERSION` under `composer (next minor):`) are applied the way GitLab does: `$VAR` references are expanded, and a job's own variables beat top-level ones. That means a top-level `DRUPAL_CORE` doesn't change any variant, because every `composer` job sets its own; set it on the job instead.
+- **NOTE column.** Why CI wouldn't run the variant even when you opt in (`CORE_PREVIOUS_MINOR is blank`, `CORE_PHP_MAX equals CORE_PHP_MIN`), or why it can't run here (`PHP 8.1 not in image`: the web container has no `php8.1`. Which PHP versions it has depends on your DDEV version).
+- **STATUS** is always `not built` for now. Building and running variants locally comes in a later release.
+
+### Upstream cache and offline use
+
+The downloaded files are cached for 24 hours. Set `MODULE_DEVELOPER_UPSTREAM_CACHE_TTL` (in hours) under `web_environment` to change that, then `ddev restart`. `0` downloads on every run.
+
+```yaml
+web_environment:
+  - MODULE_DEVELOPER_UPSTREAM_CACHE_TTL=6
+```
+
+When the download fails (no network, or git.drupalcode.org is down), the cache is used whatever its age, and the `Upstream files:` line says `OFFLINE, using the cache from …`. With nothing cached, the versions show as `?` and every status as `unknown`. A ref that doesn't exist is reported as `DOWNLOAD FAILED` rather than offline.
+
+### The module-developer volume
+
+The cache, and later the variant builds, live in a Docker volume named `<project>-module-developer`, mounted in the web container at `/var/lib/module-developer`. It isn't in your project directory, so nothing in it is synced to the host (no Mutagen traffic) or seen by git, and it survives `ddev restart`.
+
+- `ddev delete` removes it along with the project.
+- `ddev add-on remove module-developer` removes it when the project is stopped. While the project is running, the web container still holds the volume, so removal prints the command to finish the job after `ddev restart`:
+  ```sh
+  docker volume rm <project>-module-developer
+  ```
 
 
 ## Configuration

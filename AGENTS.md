@@ -18,8 +18,10 @@ commands/web/       # DDEV web-container commands (one file per tool)
 module-developer/
   config/           # Bundled default configs for each tool
   lib/              # init.sh — sourced by every command before it reads "$@"
+                    # ci-versions.sh — resolves CI variant versions (sourced by `variants`)
 web-build/
   Dockerfile        # Installs all tools at container-build time
+docker-compose.module-developer.yaml  # The project-scoped module-developer volume
 install.yaml        # DDEV add-on manifest
 tests/test.bats     # Bats integration tests
 ```
@@ -45,6 +47,7 @@ command running inside the web container.
 | `eslint`       | ESLint + Prettier + yml plugin           | JS/YAML   |
 | `cspell`       | CSpell                                   | all       |
 | `core-js-install` | Runs `yarn install` in `web/core` for eslint/stylelint CI parity | JS |
+| `variants`     | `list`: the CI opt-in variants and the versions CI would use (read-only) | all |
 
 All PHP tools are installed globally via Composer into `/usr/local/composer/` and
 symlinked into `/usr/local/bin/`. Node.js tools are installed globally via npm.
@@ -164,6 +167,9 @@ Commands never grep `.gitlab-ci.yml`. They use the shared functions in `init.sh`
 | `ddev_module_developer_ci_var <file> <NAME>` | a top-level `variables:` value |
 | `ddev_module_developer_ci_job_var <file> <job> <NAME>` | a job's `variables:` value |
 | `ddev_module_developer_ci_job_allow_failure <file> <job>` | a job's `allow_failure:` (`true` / `false`) |
+| `ddev_module_developer_ci_vars <file>` | every top-level variable, as `NAME<TAB>value` lines (plain scalars only) |
+| `ddev_module_developer_ci_job_vars <file> <job>` | every variable under a job, likewise |
+| `ddev_module_developer_ci_includes <file>` | each `include:` entry as `project\|ref\|remote` |
 
 **Lookup.** The active file is the first `.gitlab-ci.yml` found walking up from the
 starting path, stopping at `${DDEV_APPROOT}`. Only that one file is read; it is never
@@ -183,7 +189,9 @@ as `allow_failure: {exit_codes: …}`). `<file>` may be empty, so
 `$VAR` references in values aren't expanded, and variables set in the GitLab UI
 aren't visible.
 
-**Which commands read it.** `checks` (from `TARGET`), and `cspell`, `eslint`,
+**Which commands read it.** `checks` (from `TARGET`), `variants` (from its
+path argument, via `ci-versions.sh`, which also expands `$VAR` references the
+way GitLab does), and `cspell`, `eslint`,
 `parallel-lint` and `stylelint` (via `…_for_args "$@"`) for their `_*_EXTRA` /
 `_CSPELL_*` variables. A value in the file overrides the same variable in the
 environment, as before.
@@ -421,6 +429,78 @@ scanned paths and prints a warning listing any such files (capped at 20) before
 cspell runs. The warning doesn't change the exit code.
 
 
+## `variants` and `ci-versions.sh` specifics
+
+`ddev variants list [path]` prints one row per Drupal GitLab CI composer
+variant (`current`, `max-php`, `previous-minor`, `previous-major`,
+`next-minor`, `next-major`): opted in or not, core constraint, PHP version,
+stability, a status (always `not built` for now; `unknown` when upstream is
+unavailable) and a note saying why CI would skip the variant or why it can't
+run here. It is read-only; other subcommands come in later steps of
+`OPT-IN-VARIANTS-PLAN.md`. `checks` doesn't use it yet.
+
+The logic lives in `module-developer/lib/ci-versions.sh`, sourced after
+`init.sh`. `ddev_module_developer_ci_versions_load <ci_yml>` loads everything;
+`ddev_module_developer_ci_versions_rows` prints tab-separated rows
+(`name job opted_in core php stability skip_reason`; only the last field can
+be empty); `ddev_module_developer_ci_versions_var <variant|""> <NAME>` returns
+any variable expanded as a variant's composer job (or the globals) sees it.
+
+- **No hard-coded versions.** Never write a `CORE_*` or PHP value into the
+  code. They are literals in upstream's `include.drupalci.hidden-variables.yml`,
+  edited by hand on each Drupal release. The resolver downloads that file and
+  `include.drupalci.variables.yml` for the resolved ref. What *is* written down
+  is the shape of the `composer (…)` jobs in `include.drupalci.main.yml` (job
+  names, the variable *references* each job sets, the `.opt-in-*-rule` and
+  `.check-max-php-version-rule` conditions), as read at `default-ref` commit
+  `36d594cc`. Re-check it when upstream changes those jobs.
+- **Templates ref:** `_GITLAB_TEMPLATES_REF` (top-level, literal), else a
+  literal `ref:` on the gitlab_templates `include:` (or the ref in a `remote:`
+  URL), else `default-ref`. The repo resolves the same way
+  (`_GITLAB_TEMPLATES_REPO`, the include's `project:`, `project/gitlab_templates`).
+- **Precedence, as GitLab:** upstream files < `main.yml` globals
+  (`PHP_VERSION: $_TARGET_PHP`, `DRUPAL_CORE: $CORE_STABLE`) < project top-level
+  `variables:` < the template job's `variables:` < the project's `variables:` for
+  the same job. `$VAR` / `${VAR}` references are expanded recursively, `$$` is a
+  literal `$`. So a top-level `DRUPAL_CORE` reaches no variant.
+- **PHP binaries:** `php${V}` is looked up on `PATH` at run time (the set in
+  the ddev-webserver image moves with DDEV releases). Never list versions.
+- **Cache:** `${DDEV_MODULE_DEVELOPER_DATA_DIR}/cache/upstream/<repo>@<ref>/`
+  (`/` becomes `--`), with a `fetched-at` epoch stamp. Fresh for
+  `MODULE_DEVELOPER_UPSTREAM_CACHE_TTL` hours (default 24; `0` = always
+  download). A failed download falls back to the cache whatever its age and
+  says `OFFLINE` (or `DOWNLOAD FAILED` for an HTTP error); with no cache, rows
+  show `?` and `unknown`. Downloads go to a `mktemp -d` that is removed on every
+  path. If the volume isn't mounted or writable, results are still shown and
+  the note says they weren't cached.
+- **Test-only override:** `MODULE_DEVELOPER_TEMPLATES_BASE_URL` replaces
+  `https://git.drupalcode.org` in
+  `<base>/<repo>/-/raw/<ref>/includes/include.drupalci.<name>.yml`, and may be
+  `file://`. `tests/ci-versions.bats` uses it with the fixtures in
+  `tests/testdata/upstream/` so tier-1 tests need no network. Don't document it
+  for users.
+
+
+## The module-developer volume
+
+`docker-compose.module-developer.yaml` (installed into `.ddev/`) mounts a named
+volume, `${DDEV_SITENAME}-module-developer`, at `/var/lib/module-developer`
+in the web container. It holds the upstream cache now and variant builds
+later. It is a Docker volume, not a `.ddev/` directory, so Mutagen never syncs
+it and git never sees it.
+
+- **Ownership.** A new named volume copies the owner and mode of the image
+  directory it is mounted on; without one it is `root:root 0755`, which the web
+  user can't write. `web-build/Dockerfile` therefore creates
+  `/var/lib/module-developer` owned by DDEV's `$uid:$gid` build args (mode
+  0775). This only applies when the volume is first created.
+- **Removal.** `ddev delete` removes the volume (it removes every volume with
+  the project's compose label). `ddev add-on remove` runs a `removal_actions`
+  entry that `docker volume rm`s it. That fails while the web container exists
+  ("volume is in use"), so the action then prints the command to run after
+  `ddev restart`; it doesn't stop the project itself.
+
+
 ## `core-js-install` specifics
 
 `ddev core-js-install` is a thin wrapper around `cd web/core && yarn install`.
@@ -463,6 +543,8 @@ corresponding file here.
   resolution but before the command reads `"$@"`, applies defaults, or parses
   arguments, normalizes absolute host-path arguments (and is the hook for any future
   shared utilities). New commands must follow the same pattern.
+- **Never hard-code Drupal core or PHP versions.** Resolve them from upstream
+  with `module-developer/lib/ci-versions.sh`, and detect `php${V}` at run time.
 - **Read `.gitlab-ci.yml` only through the `init.sh` readers.** Don't grep it, and
   don't assume it's in the current directory or the project root (see "Reading
   `.gitlab-ci.yml`").

@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+#ddev-generated
+
+## Description: List the Drupal GitLab CI variants (current, previous/next minor and major, max PHP) and the versions CI would use
+## Usage: variants list [path]
+## Example: "ddev variants list" or "ddev variants list web/modules/custom/mymodule"
+## ExecRaw: true
+## HostWorkingDir: true
+
+# Binary resolution: nothing to resolve. `list` only reads YAML, with the yq
+# that ships in the ddev-webserver image, and downloads with curl.
+
+# shellcheck source=../../module-developer/lib/init.sh
+source /mnt/ddev_config/module-developer/lib/init.sh
+# shellcheck source=../../module-developer/lib/ci-versions.sh
+source "${DDEV_MODULE_DEVELOPER_DIR}/lib/ci-versions.sh"
+
+usage() {
+  cat <<'USAGE'
+Usage: ddev variants list [path]
+
+  list [path]   Show each Drupal GitLab CI variant for the module at [path]
+                (default: the current directory): whether the active
+                .gitlab-ci.yml opts into it, the Drupal core constraint, PHP
+                version and stability CI would use, and why it would be
+                skipped. Read-only.
+
+Building variants comes in a later release.
+USAGE
+}
+
+SUBCOMMAND="${1:-list}"
+[ "$#" -gt 0 ] && shift
+
+case "${SUBCOMMAND}" in
+  list) ;;
+  -h | --help | help) usage; exit 0 ;;
+  *)
+    echo "Unknown subcommand: ${SUBCOMMAND}" >&2
+    usage >&2
+    exit 2
+    ;;
+esac
+
+TARGET="."
+for arg in "$@"; do
+  case "${arg}" in
+    -*) ;; # Ignore unrecognised flags.
+    *)  TARGET="${arg}" ;;
+  esac
+done
+
+if [ ! -e "${TARGET}" ]; then
+  echo "Path not found: ${TARGET}" >&2
+  exit 2
+fi
+
+if ! command -v yq >/dev/null 2>&1; then
+  echo "yq is not installed in the web container. Run 'ddev restart'." >&2
+  exit 1
+fi
+
+CI_YML="$(ddev_module_developer_find_ci_yml "${TARGET}")"
+ddev_module_developer_ci_versions_load "${CI_YML}"
+
+if [ -n "${CI_YML}" ]; then
+  printf 'CI settings from: %s\n' "${CI_YML#"${DDEV_APPROOT}"/}"
+else
+  printf 'CI settings from: (no .gitlab-ci.yml found; upstream defaults)\n'
+fi
+printf 'Templates:        %s @ %s' "${DDEV_MODULE_DEVELOPER_TEMPLATES_REPO}" "${DDEV_MODULE_DEVELOPER_TEMPLATES_REF}"
+case "${DDEV_MODULE_DEVELOPER_TEMPLATES_REF_SOURCE}" in
+  default) printf ' (default)\n' ;;
+  *)       printf ' (from %s)\n' "${DDEV_MODULE_DEVELOPER_TEMPLATES_REF_SOURCE}" ;;
+esac
+printf 'Upstream files:   %s\n' "$(ddev_module_developer_ci_versions_source)"
+echo ""
+
+FORMAT='%-16s %-9s %-14s %-5s %-10s %-10s %s\n'
+# shellcheck disable=SC2059
+printf "${FORMAT}" VARIANT "OPTED IN" CORE PHP STABILITY STATUS NOTE
+while IFS=$'\t' read -r variant _job opted core php stability reason; do
+  case "${opted}" in
+    1) opted="yes" ;;
+    0) opted="no" ;;
+    *) opted="?" ;;
+  esac
+  status="not built"
+  if [ "${DDEV_MODULE_DEVELOPER_UPSTREAM_STATUS}" = "unavailable" ]; then
+    status="unknown"
+  fi
+  # shellcheck disable=SC2059
+  printf "${FORMAT}" "${variant}" "${opted}" "${core}" "${php}" "${stability}" "${status}" "${reason}"
+done < <(ddev_module_developer_ci_versions_rows)
+
+exit 0

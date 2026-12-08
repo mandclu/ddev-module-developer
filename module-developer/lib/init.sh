@@ -261,6 +261,119 @@ ddev_module_developer_core_tests_from_dist() {
     "${installed}" 2>/dev/null)" = "dist" ]
 }
 
+# ---------------------------------------------------------------------------
+# The Drupal root: the site, or a variant build
+# ---------------------------------------------------------------------------
+#
+# parallel-lint, phpstan and phpunit read two settings:
+#   MODULE_DEVELOPER_DRUPAL_ROOT  the codebase to run against: unset, empty or
+#                                 ${DDEV_APPROOT} for the site; otherwise a
+#                                 variant build (`ddev variants run` sets it)
+#   MODULE_DEVELOPER_PHP          the PHP to run the tool with: a version
+#                                 (8.3 → php8.3) or a command or path. For a
+#                                 build, it defaults to the build's PHP; for
+#                                 the site, to the tool's own shebang.
+
+# Print the full path of the PHP command for a MODULE_DEVELOPER_PHP value, or
+# say on stderr that it isn't in the container and return 1.
+#
+# Usage: ddev_module_developer_php_cmd <8.3 | php8.3 | /path/to/php>
+ddev_module_developer_php_cmd() {
+  local cmd="$1"
+  case "${cmd}" in
+    [0-9]*) cmd="php${cmd}" ;;
+  esac
+  if ! command -v "${cmd}" 2>/dev/null; then
+    echo "MODULE_DEVELOPER_PHP is ${1}, and ${cmd} isn't in the web container." >&2
+    return 1
+  fi
+}
+
+# Resolve MODULE_DEVELOPER_DRUPAL_ROOT and MODULE_DEVELOPER_PHP. For the
+# site, DDEV_MODULE_DEVELOPER_BUILD is empty and DDEV_MODULE_DEVELOPER_PHP_CMD
+# is the MODULE_DEVELOPER_PHP command, or empty. For a build, see
+# ddev_module_developer_variant_use in variants.sh, which this sources.
+# Returns 1 (having said why) when the build can't be used.
+#
+# Usage: ddev_module_developer_drupal_root || exit 1
+ddev_module_developer_drupal_root() {
+  local root="${MODULE_DEVELOPER_DRUPAL_ROOT:-}"
+  DDEV_MODULE_DEVELOPER_BUILD=""
+  DDEV_MODULE_DEVELOPER_PHP_CMD=""
+  if [ -z "${root}" ] || [ "$(realpath -m "${root}")" = "$(realpath -m "${DDEV_APPROOT}")" ]; then
+    if [ -n "${MODULE_DEVELOPER_PHP:-}" ]; then
+      DDEV_MODULE_DEVELOPER_PHP_CMD="$(ddev_module_developer_php_cmd "${MODULE_DEVELOPER_PHP}")" || return 1
+    fi
+    return 0
+  fi
+  # shellcheck source=ci-versions.sh
+  source "${DDEV_MODULE_DEVELOPER_DIR}/lib/ci-versions.sh"
+  # shellcheck source=variants.sh
+  source "${DDEV_MODULE_DEVELOPER_DIR}/lib/variants.sh"
+  ddev_module_developer_variant_use "${root}"
+}
+
+# Translate path arguments into the build (after ddev_module_developer_drupal_root
+# found one). An existing path inside the live module root becomes the same
+# path in the build's module folder, whose entries link back to the live
+# source, when it exists there. Another existing path becomes absolute, so it
+# still resolves after the command changes directory. Flags and paths that
+# don't exist (globs, phpstan subcommands) are left alone. The result is in
+# DDEV_MODULE_DEVELOPER_BUILD_ARGS.
+#
+# Usage: ddev_module_developer_build_paths "$@"
+ddev_module_developer_build_paths() {
+  local arg abs src new
+  DDEV_MODULE_DEVELOPER_BUILD_ARGS=()
+  src="$(realpath -m "${DDEV_MODULE_DEVELOPER_BUILD_SOURCE}")"
+  for arg in "$@"; do
+    new="${arg}"
+    case "${arg}" in
+      -*) ;;
+      *)
+        if [ -e "${arg}" ] || [ -L "${arg}" ]; then
+          abs="$(realpath -m "${arg}")"
+          new="$(realpath -s -m "${arg}")"
+          if [ "${abs}" = "${src}" ]; then
+            new="${DDEV_MODULE_DEVELOPER_BUILD_PROJECT}"
+          elif [ "${abs#"${src}"/}" != "${abs}" ]; then
+            if [ -e "${DDEV_MODULE_DEVELOPER_BUILD_PROJECT}/${abs#"${src}"/}" ]; then
+              new="${DDEV_MODULE_DEVELOPER_BUILD_PROJECT}/${abs#"${src}"/}"
+            fi
+          fi
+        fi
+        ;;
+    esac
+    DDEV_MODULE_DEVELOPER_BUILD_ARGS+=("${new}")
+  done
+}
+
+# Return 0 when an argument (not a flag) is an existing path.
+#
+# Usage: ddev_module_developer_has_path_arg "$@"
+ddev_module_developer_has_path_arg() {
+  local arg
+  for arg in "$@"; do
+    case "${arg}" in
+      -*) ;;
+      *) { [ -e "${arg}" ] || [ -L "${arg}" ]; } && return 0 ;;
+    esac
+  done
+  return 1
+}
+
+# Print the path a build run uses when none is given: the current directory
+# translated into the build when it is inside the module, else the module's
+# folder in the build (CI's $DRUPAL_PROJECT_FOLDER).
+ddev_module_developer_build_default_path() {
+  ddev_module_developer_build_paths .
+  case "${DDEV_MODULE_DEVELOPER_BUILD_ARGS[0]}" in
+    "${DDEV_MODULE_DEVELOPER_BUILD_PROJECT}" | "${DDEV_MODULE_DEVELOPER_BUILD_PROJECT}"/*)
+      printf '%s\n' "${DDEV_MODULE_DEVELOPER_BUILD_ARGS[0]}" ;;
+    *) printf '%s\n' "${DDEV_MODULE_DEVELOPER_BUILD_PROJECT}" ;;
+  esac
+}
+
 # Normalize the caller's positional arguments in place. Sourced with no arguments,
 # so "$@" is the command's own argument list.
 ddev_module_developer_normalize_host_paths "$@"

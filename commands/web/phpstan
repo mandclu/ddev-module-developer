@@ -19,7 +19,9 @@ source /mnt/ddev_config/module-developer/lib/init.sh
 # phpstan requires an explicit subcommand (analyse, clear-result-cache, etc.).
 # When none is given, default to 'analyse .' so that `ddev phpstan` and
 # `ddev phpstan .` both work without the user spelling out the subcommand.
+NO_ARGS=0
 if [ "$#" -eq 0 ]; then
+  NO_ARGS=1
   set -- analyse .
 else
   case "$1" in
@@ -31,10 +33,59 @@ else
   esac
 fi
 
+# MODULE_DEVELOPER_DRUPAL_ROOT / MODULE_DEVELOPER_PHP (see init.sh).
+ddev_module_developer_drupal_root || exit 1
+BUNDLED_CONFIG="/mnt/ddev_config/module-developer/config/phpstan.neon"
+
+# Against a variant build, run as CI's phpstan job does: from the module's
+# folder in the build ($DRUPAL_PROJECT_FOLDER), with the build's phpstan on
+# the build's PHP and --autoload-file=<build>/vendor/autoload.php. The module's
+# own phpstan.neon / .neon.dist / .dist.neon (linked into that folder) is
+# found by PHPStan itself; without one, the bundled config (CI's
+# assets/phpstan.neon) is used. The build's vendor has mglaman/phpstan-drupal
+# and only the extensions CI has, so nothing is injected or neutralised, and
+# the site root's phpstan config doesn't apply.
+if [ -n "${DDEV_MODULE_DEVELOPER_BUILD}" ]; then
+  PHPSTAN="${DDEV_MODULE_DEVELOPER_BUILD}/vendor/bin/phpstan"
+  if [ ! -f "${PHPSTAN}" ]; then
+    echo "phpstan isn't installed in the ${DDEV_MODULE_DEVELOPER_BUILD_VARIANT} build (${PHPSTAN})." >&2
+    exit 1
+  fi
+  # Like CI, always analyse a path: with none given, the module's folder in
+  # the build (or the current directory's place in it).
+  DEFAULT_PATH=""
+  [ "${NO_ARGS}" = "0" ] || set -- analyse
+  case "$1" in
+    analyse | analyze)
+      ddev_module_developer_has_path_arg "${@:2}" || DEFAULT_PATH="$(ddev_module_developer_build_default_path)"
+      ;;
+  esac
+  ddev_module_developer_build_paths "$@"
+  set -- "${DDEV_MODULE_DEVELOPER_BUILD_ARGS[@]}"
+  cd "${DDEV_MODULE_DEVELOPER_BUILD_PROJECT}" || exit 1
+  case "$1" in
+    analyse | analyze)
+      SUBCOMMAND="$1"
+      shift
+      [ -z "${DEFAULT_PATH}" ] || set -- "$@" "${DEFAULT_PATH}"
+      OPTIONS=(--autoload-file="${DDEV_MODULE_DEVELOPER_BUILD}/vendor/autoload.php")
+      if [ ! -e phpstan.neon ] && [ ! -e phpstan.neon.dist ] && [ ! -e phpstan.dist.neon ]; then
+        OPTIONS+=(--configuration="${BUNDLED_CONFIG}")
+      fi
+      exec "${DDEV_MODULE_DEVELOPER_PHP_CMD}" "${PHPSTAN}" "${SUBCOMMAND}" "${OPTIONS[@]}" "$@"
+      ;;
+  esac
+  exec "${DDEV_MODULE_DEVELOPER_PHP_CMD}" "${PHPSTAN}" "$@"
+fi
+
+# With MODULE_DEVELOPER_PHP set, the site's phpstan runs on that PHP.
+RUN=("${PHPSTAN}")
+[ -z "${DDEV_MODULE_DEVELOPER_PHP_CMD}" ] || RUN=("${DDEV_MODULE_DEVELOPER_PHP_CMD}" "$(command -v "${PHPSTAN}")")
+
 # If the project root provides its own phpstan config, use it as-is.
 for config in phpstan.neon phpstan.neon.dist phpstan.dist.neon; do
   if [ -f "${DDEV_APPROOT}/${config}" ]; then
-    exec "${PHPSTAN}" "$@"
+    exec "${RUN[@]}" "$@"
   fi
 done
 
@@ -46,7 +97,7 @@ done
 # root by walking up from the autoload path, which is required for class stubs.
 for config in phpstan.neon phpstan.neon.dist phpstan.dist.neon; do
   if [ -f "./${config}" ]; then
-    exec "${PHPSTAN}" --configuration="./${config}" --autoload-file="${DDEV_APPROOT}/vendor/autoload.php" "$@"
+    exec "${RUN[@]}" --configuration="./${config}" --autoload-file="${DDEV_APPROOT}/vendor/autoload.php" "$@"
   fi
 done
 
@@ -59,7 +110,6 @@ done
 # drupal/core, and it gives mglaman the path it needs to detect the Drupal root.
 MGLAMAN_EXT="/usr/local/composer/vendor/mglaman/phpstan-drupal/extension.neon"
 MGLAMAN_RULES="/usr/local/composer/vendor/mglaman/phpstan-drupal/rules.neon"
-BUNDLED_CONFIG="/mnt/ddev_config/module-developer/config/phpstan.neon"
 
 TMPCONFIG=$(mktemp /tmp/phpstan-XXXXXX.neon)
 # Every temp neon created below is added here so the single rm at the end
@@ -254,7 +304,7 @@ fi
   done
 } > "${TMPCONFIG}"
 
-"${PHPSTAN}" --configuration="${TMPCONFIG}" --autoload-file="${DDEV_APPROOT}/vendor/autoload.php" "$@"
+"${RUN[@]}" --configuration="${TMPCONFIG}" --autoload-file="${DDEV_APPROOT}/vendor/autoload.php" "$@"
 EXIT_CODE=$?
 rm -f "${TMPFILES[@]}"
 exit ${EXIT_CODE}

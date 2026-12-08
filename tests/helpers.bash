@@ -79,3 +79,121 @@ health_checks() {
   [ "${status}" -le 1 ]
   ddev exec "rm -f /tmp/smoke.php"
 }
+
+# ---------------------------------------------------------------------------
+# A fake variant build (tier 2, no network)
+# ---------------------------------------------------------------------------
+#
+# fake_build_setup publishes the fixture upstream files (served through the
+# test-only MODULE_DEVELOPER_TEMPLATES_BASE_URL=file://…) and writes php8.3 /
+# php8.5 shims that print "PHPBIN:<name>" and run their arguments.
+# fake_build <variant> [<status>] then makes a build of clean_module in the
+# module-developer volume by hand: vendor/bin/{phpstan,phpunit,parallel-lint}
+# shims that print a BUILD_* label, their working directory, arguments and
+# test environment, a bootstrap and behat/mink, the module folder and build
+# root linked back to the live module as `variants build` links them, and a
+# stamp whose inputs come from the add-on's own _mdv_inputs, so the build is
+# fresh. SHIM_EXIT sets the shims' exit code.
+#
+# in_container_run "<dir>" "<VAR=value …>" <command> [<args>…] runs a command
+# script in the container from <dir> (relative to /var/www/html), with the
+# shims first on PATH and BASH_ENV cleared (DDEV's
+# /etc/bash.nointeractive.bashrc rebuilds PATH in every non-interactive bash).
+# Calling the script with bash keeps its exact exit code.
+
+FAKE_SHIMS="/var/www/html/.md-shims"
+FAKE_BASE_URL="file:///var/www/html/.md-upstream"
+FAKE_DATA="/var/lib/module-developer"
+FAKE_BUILD="${FAKE_DATA}/clean_module"
+FAKE_MODULE="web/modules/custom/clean_module"
+
+fake_build_setup() {
+  local name base="${TESTDIR}/.md-upstream/project/gitlab_templates/-/raw/default-ref" v
+  mkdir -p "${base}/includes" "${base}/scripts" "${TESTDIR}/.md-shims"
+  for name in hidden-variables variables; do
+    cp "${DIR}/tests/testdata/upstream/${name}.yml" "${base}/includes/include.drupalci.${name}.yml"
+  done
+  cp "${DIR}/tests/testdata/upstream/scripts/"*.php "${base}/scripts/"
+  for v in 8.3 8.5; do
+    cat > "${TESTDIR}/.md-shims/php${v}" <<'SHIM'
+#!/usr/bin/env bash
+echo "PHPBIN:$(basename "$0")"
+exec "$@"
+SHIM
+  done
+  chmod +x "${TESTDIR}/.md-shims/"php*
+
+  cat > "${TESTDIR}/.md-shims/fake-build.sh" <<'SCRIPT'
+#!/usr/bin/env bash
+set -eu
+variant="$1" status="${2:-built}"
+M="/var/www/html/web/modules/custom/clean_module"
+B="/var/lib/module-developer/clean_module/${variant}"
+F="${B}/web/modules/custom/clean_module"
+rm -rf "${B}"
+mkdir -p "${B}/.module-developer" "${B}/vendor/bin" "${B}/vendor/behat/mink" "${B}/web/core/tests" "${F}"
+echo '<?php' > "${B}/vendor/autoload.php"
+echo '<?php' > "${B}/web/core/tests/bootstrap.php"
+for tool in phpstan phpunit parallel-lint; do
+  label="BUILD_$(printf '%s' "${tool}" | tr 'a-z-' 'A-Z_')"
+  cat > "${B}/vendor/bin/${tool}" <<SHIM
+#!/usr/bin/env bash
+echo "${label}"
+echo "PWD:\$(pwd)"
+echo "ARGS:\$*"
+echo "SIMPLETEST_DB:\${SIMPLETEST_DB-unset}"
+echo "SIMPLETEST_BASE_URL:\${SIMPLETEST_BASE_URL-unset}"
+echo "BROWSERTEST_OUTPUT_DIRECTORY:\${BROWSERTEST_OUTPUT_DIRECTORY-unset}"
+for a in "\$@"; do
+  case "\$a" in
+    --configuration=*)
+      f="\${a#--configuration=}"
+      if [ -L "\$f" ]; then echo "CONFIG:link"; else echo "CONFIG:file \$(tr -d '\n' < "\$f")"; fi
+      ;;
+  esac
+done
+exit \${SHIM_EXIT:-0}
+SHIM
+  chmod +x "${B}/vendor/bin/${tool}"
+done
+for e in $(ls -A "${M}"); do
+  ln -s "$(realpath -s -m --relative-to="${F}" "${M}/${e}")" "${F}/${e}"
+  ln -s "$(realpath -s -m --relative-to="${B}" "${M}/${e}")" "${B}/${e}"
+done
+
+# The add-on's libraries aren't written for `set -eu`.
+set +eu
+cd "${M}"
+source /mnt/ddev_config/module-developer/lib/init.sh
+source /mnt/ddev_config/module-developer/lib/ci-versions.sh
+source /mnt/ddev_config/module-developer/lib/variants.sh
+ddev_module_developer_ci_versions_load "$(ddev_module_developer_find_ci_yml "${M}")"
+ddev_module_developer_variants_project "${M}"
+scripts="$(ddev_module_developer_ci_versions_scripts_cache_dir)"
+[ -s "${scripts}/expand_composer_json.php" ] && DDEV_MODULE_DEVELOPER_SCRIPTS_DIR="${scripts}"
+jq -n --arg status "${status}" --arg variant "${variant}" --argjson inputs "$(_mdv_inputs "${M}" "${variant}")" \
+  --argjson now "$(date +%s)" \
+  '{format: 1, status: $status, variant: $variant, module: "clean_module", project_type: "module",
+    inputs: $inputs, input_hash: "x", started_at: $now, built_at: $now, installed_core: "11.9.1",
+    error: (if $status == "failed" then "composer install failed" else null end)}' \
+  > "${B}/.module-developer/stamp.json"
+SCRIPT
+  chmod +x "${TESTDIR}/.md-shims/fake-build.sh"
+  ddev mutagen sync >/dev/null 2>&1 || true
+}
+
+fake_build_cleanup() {
+  cd "${TESTDIR}"
+  rm -rf .md-upstream .md-shims
+  ddev exec "find ${FAKE_DATA} -mindepth 1 -maxdepth 1 -exec rm -rf {} +" >/dev/null 2>&1 || true
+}
+
+fake_build() {
+  ddev exec "BASH_ENV= PATH=${FAKE_SHIMS}:\$PATH MODULE_DEVELOPER_TEMPLATES_BASE_URL=${FAKE_BASE_URL} bash ${FAKE_SHIMS}/fake-build.sh $*"
+}
+
+in_container_run() {
+  local dir="$1" env="$2" cmd="$3"
+  shift 3
+  ddev exec "cd /var/www/html/${dir} && BASH_ENV= PATH=${FAKE_SHIMS}:\$PATH MODULE_DEVELOPER_TEMPLATES_BASE_URL=${FAKE_BASE_URL} ${env} bash /var/www/html/.ddev/commands/web/${cmd} $*"
+}

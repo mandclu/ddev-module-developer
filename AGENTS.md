@@ -49,7 +49,7 @@ command running inside the web container.
 | `eslint`       | ESLint + Prettier + yml plugin           | JS/YAML   |
 | `cspell`       | CSpell                                   | all       |
 | `core-js-install` | Runs `yarn install` in `web/core` for eslint/stylelint CI parity | JS |
-| `variants`     | `list` the CI opt-in variants, the versions CI would use and the local builds; `build`, `clean`, `shell`, `copy` a variant build | all |
+| `variants`     | `list` the CI opt-in variants, the versions CI would use and the local builds; `build`, `clean`, `shell`, `copy` a variant build; `run` parallel-lint, phpstan or phpunit against one | all |
 
 All PHP tools are installed globally via Composer into `/usr/local/composer/` and
 symlinked into `/usr/local/bin/`. Node.js tools are installed globally via npm.
@@ -107,8 +107,9 @@ This lets IDE external tools and agents pass full host paths. It is a no-op for
 relative paths, flags, already-in-container paths, and unresolvable paths. `init.sh`
 must be sourced **before** the no-path default so the default and config-resolution
 logic see container paths. `init.sh` also defines the shared `.gitlab-ci.yml`
-lookup and readers (see "Reading `.gitlab-ci.yml`" below), and is the designated
-home for any future shared global utilities the commands need.
+lookup and readers (see "Reading `.gitlab-ci.yml`" below), the Drupal-root and
+build-path helpers (see "Running against a variant build" below), and is the
+designated home for any future shared global utilities the commands need.
 
 **Known limitation — glob wildcards:** arguments containing `*` or `?` are left
 untouched. Pass glob patterns as relative paths (e.g. `"**/*.css"`) rather than
@@ -738,6 +739,73 @@ files are offline it uses the cached scripts rather than trying again.
 `tests/testdata/upstream/scripts/` (verbatim from `36d594cc`) and shims
 `composer`, `git`, `php8.3` and `php8.5`; its `release` test builds `current`
 for real.
+
+## Running against a variant build (`variants run`)
+
+`parallel-lint`, `phpstan` and `phpunit` read `MODULE_DEVELOPER_DRUPAL_ROOT`
+(unset, empty or `${DDEV_APPROOT}` = the site, unchanged) and
+`MODULE_DEVELOPER_PHP` (`8.3` → `php8.3`, or a command/path; for the site it
+prefixes the tool, otherwise the shebang runs it). `ddev variants run <variant>
+<tool> [args]` finds the module from the first existing non-flag argument
+(else `.`), refuses a never-built variant, and execs `bash <commands>/<tool>`
+with the root set to the build and `MODULE_DEVELOPER_PHP` cleared. The tool's
+exit code passes straight through. Nothing here builds.
+
+- **init.sh.** Each of the three calls `ddev_module_developer_drupal_root ||
+  exit 1` after its own argument defaulting. For a root other than the site,
+  that sources `ci-versions.sh` and `variants.sh` and calls
+  `ddev_module_developer_variant_use <dir>`. Everything about the build comes
+  from its stamp (`variant`, `inputs.source`, `inputs.project_folder`,
+  `inputs.web_root`, `inputs.php`). The module's `.gitlab-ci.yml` is loaded
+  only for `ddev_module_developer_variant_status <root> <variant> <dir>`,
+  with timeouts of 2s and 10s, and the script hashes come from the cache
+  only. No stamp, a failed stamp, or `building` with the lock held: exit 1
+  with the reason. Stale: a warning on stderr, then it runs. A missing
+  `php${V}`: exit 1. It sets `DDEV_MODULE_DEVELOPER_BUILD`, `_BUILD_VARIANT`,
+  `_BUILD_SOURCE` (live module root), `_BUILD_PROJECT` (CI's
+  `$DRUPAL_PROJECT_FOLDER`), `_BUILD_WEB` and `DDEV_MODULE_DEVELOPER_PHP_CMD`
+  (a full path).
+- **Paths.** `ddev_module_developer_build_paths "$@"` (after host-path
+  normalization) turns an existing path inside the live module (compared
+  physically) into the same path under `_BUILD_PROJECT`, when that exists.
+  Any other existing path becomes absolute, because the command `cd`s. Flags
+  and non-existent arguments are left alone. When no argument is an existing
+  path (`ddev_module_developer_has_path_arg`), phpstan's `analyse` and phpunit
+  get `ddev_module_developer_build_default_path`: the current directory's
+  place in the build when it's inside the module, else `_BUILD_PROJECT`. CI
+  always passes a path.
+- **phpstan** (`.phpstan-base`): `cd _BUILD_PROJECT`, then `php${V}
+  <build>/vendor/bin/phpstan analyse --autoload-file=<build>/vendor/autoload.php
+  [--configuration=<bundled phpstan.neon>] <args>`. `--configuration` is added
+  only when the folder has no `phpstan.neon` / `.neon.dist` / `.dist.neon`
+  (PHPStan finds those itself, as in CI). The project-root config shortcut,
+  the global mglaman injection and the extension neutralising are skipped.
+  Other subcommands run as given.
+- **phpunit** (`.phpunit-base-script`, `_PHPUNIT_CONCURRENT: 0`): `cd <build>`
+  (CI's `$CI_PROJECT_DIR`, not the module folder, so a root `phpunit.xml` is
+  found), `php${V} <build>/vendor/bin/phpunit`. A module
+  `phpunit.xml(.dist)` is linked at the build root, and PHPUnit `realpath()`s
+  its config, which would resolve its relative paths against the live module.
+  So a `cp -L` copy, `<build>/.module-developer-phpunit-XXXXXX.xml`, is passed
+  with `--configuration` and removed by an EXIT trap (INT and TERM exit
+  through it). Otherwise `--bootstrap=<build>/<web>/core/tests/bootstrap.php`
+  with the usual display flags. `SIMPLETEST_DB` is
+  `sqlite://localhost//<build>/<web>/sites/default/files/db.sqlite` (two
+  slashes = absolute; a relative SQLite path would resolve from the working
+  directory) until the per-variant databases of Step 11.
+  `SIMPLETEST_BASE_URL` is unset and `BROWSERTEST_OUTPUT_DIRECTORY` is the
+  build's (CI's value). The site's are never used. `phpunit` runs with
+  `set -eu`, so the call is wrapped in `set +eu`.
+- **parallel-lint** (`composer-lint`) runs `php${V}
+  <build>/vendor/bin/parallel-lint` (it lints with `PHP_BINARY`) with the
+  site's arguments, on the **live** files, untranslated. parallel-lint doesn't
+  follow symlinked directories at `.` (verified: it silently skipped a
+  symlinked `src/`), and the build's module folder is made of them. CI runs
+  it in `$CI_PROJECT_DIR` for the same reason.
+- **Tests.** `tests/binary-precedence.bats` and `tests/host-path-args.bats`
+  use `fake_build` from `tests/helpers.bash`: a hand-made build in the
+  volume, with `vendor/bin` shims, links back to the module, and a stamp from
+  the add-on's own `_mdv_inputs` (fresh, with the file:// upstream fixtures).
 
 ## `core-js-install` specifics
 

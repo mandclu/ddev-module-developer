@@ -278,10 +278,12 @@ _mdv_stale_reasons() {
 #   MDV_INSTALLED    installed drupal/core version, or blank
 #   MDV_TIME         epoch of the build (or of the failed attempt), or blank
 #
-# Usage: ddev_module_developer_variant_status <root> <variant>
+# <dir> defaults to the variant's build directory for the current module.
+#
+# Usage: ddev_module_developer_variant_status <root> <variant> [<dir>]
 ddev_module_developer_variant_status() {
-  local root="$1" variant="$2" dir stamp status inputs lock
-  dir="$(ddev_module_developer_variant_dir "${variant}")"
+  local root="$1" variant="$2" dir="${3:-}" stamp status inputs lock
+  [ -n "${dir}" ] || dir="$(ddev_module_developer_variant_dir "${variant}")"
   stamp="${dir}/.module-developer/stamp.json"
   MDV_STATUS="not-built"
   MDV_REASON=""
@@ -859,4 +861,99 @@ RC
     exec bash --rcfile "${meta}/shellrc" -i
   fi
   BASH_ENV="${meta}/shellrc" exec bash -s
+}
+
+# ---------------------------------------------------------------------------
+# Running tools against a build
+# ---------------------------------------------------------------------------
+
+# Prepare to run a tool against the build at <dir> (MODULE_DEVELOPER_DRUPAL_ROOT),
+# as parallel-lint, phpstan and phpunit do through
+# ddev_module_developer_drupal_root in init.sh. Everything about the build
+# comes from its stamp; the module's CI settings are loaded only to tell
+# whether the build is still fresh. Never builds anything.
+#
+# A build that is missing, failed or being built is refused (prints why on
+# stderr, returns 1). A stale one is used, after a warning on stderr. Sets:
+#   DDEV_MODULE_DEVELOPER_BUILD           the build root (CI's $CI_PROJECT_DIR)
+#   DDEV_MODULE_DEVELOPER_BUILD_VARIANT   the variant
+#   DDEV_MODULE_DEVELOPER_BUILD_SOURCE    the live module root it was built from
+#   DDEV_MODULE_DEVELOPER_BUILD_PROJECT   the module's folder in the build
+#                                         (CI's $DRUPAL_PROJECT_FOLDER)
+#   DDEV_MODULE_DEVELOPER_BUILD_WEB       the build's web root
+#   DDEV_MODULE_DEVELOPER_PHP_CMD         MODULE_DEVELOPER_PHP, else the
+#                                         build's php${V}, as a full path
+#
+# Usage: ddev_module_developer_variant_use <dir>
+ddev_module_developer_variant_use() {
+  local given="$1" dir stamp variant module source folder web php ci_yml scripts reason
+  dir="$(realpath -m "${given}")"
+  stamp="${dir}/.module-developer/stamp.json"
+  if [ ! -d "${dir}" ]; then
+    echo "MODULE_DEVELOPER_DRUPAL_ROOT is ${given}, which doesn't exist. Set it to a build ('ddev variants list' shows them), or use 'ddev variants run'." >&2
+    return 1
+  fi
+  if [ ! -f "${stamp}" ]; then
+    echo "MODULE_DEVELOPER_DRUPAL_ROOT is ${given}, which isn't a variant build (it has no .module-developer/stamp.json). Set it to a build ('ddev variants list' shows them), or use 'ddev variants run'." >&2
+    return 1
+  fi
+  variant="$(jq -r '.variant // ""' "${stamp}" 2>/dev/null)"
+  module="$(jq -r '.module // ""' "${stamp}" 2>/dev/null)"
+  source="$(jq -r '.inputs.source // ""' "${stamp}" 2>/dev/null)"
+  folder="$(jq -r '.inputs.project_folder // ""' "${stamp}" 2>/dev/null)"
+  web="$(jq -r '.inputs.web_root // ""' "${stamp}" 2>/dev/null)"
+  php="$(jq -r '.inputs.php // ""' "${stamp}" 2>/dev/null)"
+  if [ -z "${variant}" ] || [ -z "${source}" ] || [ -z "${folder}" ]; then
+    echo "${stamp} is incomplete. Rebuild with 'ddev variants build <variant> --force'." >&2
+    return 1
+  fi
+  [ -n "${web}" ] || web="web"
+  case "${source}" in
+    /*) ;;
+    *) source="${DDEV_APPROOT}/${source}" ;;
+  esac
+  if [ ! -d "${source}" ]; then
+    echo "The ${variant} build of ${module} was built from ${source#"${DDEV_APPROOT}"/}, which no longer exists. Remove it with 'ddev variants clean --everywhere' or rebuild from the module." >&2
+    return 1
+  fi
+
+  # Whether it's fresh: the same comparison `ddev variants list` makes. The
+  # upstream scripts' hashes come from the cache only (no download here).
+  ci_yml="$(ddev_module_developer_find_ci_yml "${source}")"
+  : "${DDEV_MODULE_DEVELOPER_CONNECT_TIMEOUT:=2}" "${DDEV_MODULE_DEVELOPER_MAX_TIME:=10}"
+  ddev_module_developer_ci_versions_load "${ci_yml}"
+  ddev_module_developer_variants_project "${source}"
+  scripts="$(ddev_module_developer_ci_versions_scripts_cache_dir)"
+  [ -s "${scripts}/expand_composer_json.php" ] && DDEV_MODULE_DEVELOPER_SCRIPTS_DIR="${scripts}"
+  ddev_module_developer_variant_status "${source}" "${variant}" "${dir}"
+  case "${MDV_STATUS}" in
+    fresh) ;;
+    stale)
+      echo "Warning: the ${variant} build of ${module} is stale (${MDV_REASON}). Results may differ from CI; rebuild it with 'ddev variants build ${variant}'." >&2
+      ;;
+    building)
+      echo "The ${variant} build of ${module} is being built right now. Run this again when 'ddev variants build ${variant}' has finished." >&2
+      return 1
+      ;;
+    *)
+      reason="${MDV_REASON:+ (${MDV_REASON})}"
+      echo "The ${variant} build of ${module} failed${reason}, so it can't be used. Fix the problem and run 'ddev variants build ${variant}'; the log is ${dir}/.module-developer/build.log." >&2
+      return 1
+      ;;
+  esac
+
+  if [ -n "${MODULE_DEVELOPER_PHP:-}" ]; then
+    DDEV_MODULE_DEVELOPER_PHP_CMD="$(ddev_module_developer_php_cmd "${MODULE_DEVELOPER_PHP}")" || return 1
+  elif [ -n "${php}" ] && DDEV_MODULE_DEVELOPER_PHP_CMD="$(command -v "php${php}" 2>/dev/null)"; then
+    :
+  else
+    echo "The ${variant} build of ${module} needs PHP ${php:-?}, and php${php} isn't in the web container." >&2
+    return 1
+  fi
+
+  DDEV_MODULE_DEVELOPER_BUILD="${dir}"
+  DDEV_MODULE_DEVELOPER_BUILD_VARIANT="${variant}"
+  DDEV_MODULE_DEVELOPER_BUILD_SOURCE="${source}"
+  DDEV_MODULE_DEVELOPER_BUILD_PROJECT="${dir}/${folder}"
+  DDEV_MODULE_DEVELOPER_BUILD_WEB="${dir}/${web}"
 }

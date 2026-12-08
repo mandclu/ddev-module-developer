@@ -2,8 +2,8 @@
 #ddev-generated
 
 ## Description: Build and inspect Drupal GitLab CI variants (current, max PHP, previous/next minor and major) for a module
-## Usage: variants list|build|clean|shell|copy [args]
-## Example: "ddev variants list" or "ddev variants build next-minor" or "ddev variants clean --all"
+## Usage: variants list|build|run|clean|shell|copy [args]
+## Example: "ddev variants list" or "ddev variants build next-minor" or "ddev variants run next-minor phpstan"
 ## ExecRaw: true
 ## HostWorkingDir: true
 
@@ -22,6 +22,7 @@ usage() {
   cat <<'USAGE'
 Usage: ddev variants list [path]
        ddev variants build <variant> [--force] [path]
+       ddev variants run <variant> parallel-lint|phpstan|phpunit [args]
        ddev variants clean <variant> [path]
        ddev variants clean --all [path]
        ddev variants clean --everywhere [--everything]
@@ -39,6 +40,12 @@ next-major. [path] is the module (default: the current directory).
   build    Build the variant's codebase the way CI's composer job does, in
            the module-developer volume. Needs the network. Does nothing when
            the build is fresh, unless --force is given.
+  run      Run parallel-lint, phpstan or phpunit against the variant's
+           build, the way CI's job for that tool does, with the build's
+           own tool and PHP. [args] go to the tool, as with 'ddev <tool>';
+           the module is the first path in them, else the current
+           directory. Never builds: a missing, failed or running build is
+           refused, and a stale one is used with a warning.
   clean    Remove the variant's build for the module. --all removes every
            variant's build for the module; --everywhere removes every
            build of every module in the volume; --everywhere --everything
@@ -55,7 +62,7 @@ SUBCOMMAND="${1:-list}"
 [ "$#" -gt 0 ] && shift
 
 case "${SUBCOMMAND}" in
-  list | build | clean | shell | copy) ;;
+  list | build | run | clean | shell | copy) ;;
   -h | --help | help) usage; exit 0 ;;
   *)
     echo "Unknown subcommand: ${SUBCOMMAND}" >&2
@@ -117,6 +124,49 @@ _load_module() {
 }
 
 case "${SUBCOMMAND}" in
+  # -------------------------------------------------------------------------
+  run)
+    # Unlike the other subcommands, every argument after <tool> goes to the
+    # tool unchanged, flags included.
+    _require_variant "${1:-}"
+    RUN_VARIANT="$1"
+    RUN_TOOL="${2:-}"
+    case "${RUN_TOOL}" in
+      parallel-lint | phpstan | phpunit) ;;
+      "")
+        echo "Missing <tool> for 'ddev variants run': one of parallel-lint, phpstan, phpunit." >&2
+        exit 2
+        ;;
+      *)
+        echo "'ddev variants run' runs parallel-lint, phpstan or phpunit, not ${RUN_TOOL}." >&2
+        exit 2
+        ;;
+    esac
+    shift 2
+    RUN_TARGET="."
+    for arg in "$@"; do
+      case "${arg}" in
+        -*) continue ;;
+      esac
+      if [ -e "${arg}" ]; then
+        RUN_TARGET="${arg}"
+        break
+      fi
+    done
+    DDEV_MODULE_DEVELOPER_CONNECT_TIMEOUT=2 DDEV_MODULE_DEVELOPER_MAX_TIME=10
+    _load_module "${RUN_TARGET}"
+    ddev_module_developer_variant_status "${MODULE_ROOT}" "${RUN_VARIANT}"
+    if [ "${MDV_STATUS}" = "not-built" ]; then
+      echo "${RUN_VARIANT} isn't built for ${MDV_PROJECT_NAME}. Run 'ddev variants build ${RUN_VARIANT}' first." >&2
+      exit 1
+    fi
+    # The tool checks the build again (failed, building, stale) and picks
+    # the build's PHP, so MODULE_DEVELOPER_PHP is cleared.
+    COMMANDS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    MODULE_DEVELOPER_DRUPAL_ROOT="$(ddev_module_developer_variant_dir "${RUN_VARIANT}")" MODULE_DEVELOPER_PHP="" \
+      exec bash "${COMMANDS_DIR}/${RUN_TOOL}" "$@"
+    ;;
+
   # -------------------------------------------------------------------------
   build)
     _require_variant "${POSITIONAL[0]:-}"

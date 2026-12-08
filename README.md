@@ -62,6 +62,7 @@ This add-on provides the following DDEV commands, all running inside the web con
 - `ddev core-js-install` — Run `yarn install` in `web/core` so `eslint` and `stylelint` use Drupal core's own configuration files instead of the bundled fallback. See step 4 of [Install](#install) above.
 - `ddev variants list` — Show the Drupal GitLab CI variants (current, max PHP, previous and next minor, previous and next major), whether your `.gitlab-ci.yml` opts into each, the Drupal core and PHP versions CI would use, and the state of each local build. See [CI variants](#ci-variants) below.
 - `ddev variants build | clean | shell | copy` — Build a variant's codebase the way CI's composer job does, then remove it, open a shell in it, or copy parts of it into the project. See [Building variants](#building-variants) below.
+- `ddev variants run <variant> parallel-lint | phpstan | phpunit [args]` — Run one of those tools against a variant's build, the way CI's job for it does. See [Running tools against a build](#running-tools-against-a-build) below.
 
 Pass a path as the first argument to any command to target a specific file or directory:
 
@@ -367,7 +368,7 @@ next-major       no        main-dev       8.5   dev        not built  -         
 
 ### Building variants
 
-`ddev variants build <variant>` builds a variant's codebase the way CI's `composer` job does, so you can inspect it and run tools against it by hand. Building is always explicit: no other command builds anything, and `ddev checks` doesn't use builds yet.
+`ddev variants build <variant>` builds a variant's codebase the way CI's `composer` job does, so you can inspect it and run parallel-lint, phpstan and phpunit against it (see [Running tools against a build](#running-tools-against-a-build)). Building is always explicit: no other command builds anything, and `ddev checks` doesn't use builds yet.
 
 ```sh
 cd web/modules/custom/mymodule
@@ -416,6 +417,42 @@ next-major       no        main-dev       8.5   dev        not built  -         
 **Copy.** The build lives in the volume, which your IDE on the host can't see. `ddev variants copy <variant> <path>` copies `<path>` (relative to the build root, for example `web/core/lib` or `vendor/drupal`, or `.` for everything) into `.ddev/module-developer/variant-copies/<module>/<variant>/<path>`. The command creates that folder with a `.gitignore` that ignores everything in it. Links back to your module are rewritten so they resolve from the copy, on the host too. Copies are synced to the host like the rest of the project (by Mutagen, if you use it), so copying a whole build (several hundred MB) takes a while. Delete the folder when you're done.
 
 **Where builds live.** `/var/lib/module-developer/<module>/<variant>/` in the module-developer volume (see below). There is one build per module and variant; switching branches makes it stale, and rebuilding replaces it.
+
+### Running tools against a build
+
+`ddev variants run <variant> <tool> [args]` runs `parallel-lint`, `phpstan` or `phpunit` against a variant's build: the build's own copy of the tool (the version CI's `composer.lock` would resolve), on the variant's PHP. `[args]` are what you would pass to `ddev <tool>`. The module is the first path in them, else the current directory.
+
+```sh
+cd web/modules/custom/mymodule
+ddev variants run next-minor phpstan                   # analyse the module, as CI's "phpstan (next minor)" job does
+ddev variants run next-minor phpstan analyse src       # a path in your module
+ddev variants run max-php phpunit tests/src/Unit       # tests on CI's max PHP
+ddev variants run current parallel-lint                # PHP syntax on CI's PHP
+```
+
+The exit code is the tool's. `run` never builds anything:
+
+- A build that is **missing**, **failed** or **being built** is refused (exit 1), with the `ddev variants build` command to run.
+- A **stale** build is used, after a warning that says why it's stale.
+
+Paths you pass are translated into the build. A file or directory in your module, given relative, absolute, or as an absolute host path, becomes the same path in the build's `web/modules/custom/<name>`, whose entries link back to your files. With no path, the tool gets the module (or, from a subdirectory of it, that subdirectory). An entry you added at the top of your module since the build isn't linked into it until you rebuild.
+
+How each tool runs:
+
+- **phpstan** runs as CI's phpstan jobs do: from the module's folder in the build, as `php8.x vendor/bin/phpstan analyse <path> --autoload-file=<build>/vendor/autoload.php`. PHPStan finds your module's own `phpstan.neon`, `phpstan.neon.dist` or `phpstan.dist.neon` there. Without one, the add-on's copy of CI's default config is used. The site's root `phpstan.neon` doesn't apply, and nothing is added or switched off (see [PHPStan extensions your site has but CI doesn't](#phpstan-extensions-your-site-has-but-ci-doesnt)), because the build has only the extensions CI has.
+- **phpunit** runs as CI's phpunit jobs do with the phpunit binary: from the build root, with `--bootstrap <build>/web/core/tests/bootstrap.php` and the module as the path. If your module has its own `phpunit.xml` or `phpunit.xml.dist`, a copy of it at the build root is used instead, so its relative paths resolve from there, as in CI. The copy is removed afterwards. Your site's `phpunit.xml`, `SIMPLETEST_DB` and `SIMPLETEST_BASE_URL` don't apply. For now, Kernel tests use an SQLite database inside the build (`web/sites/default/files/db.sqlite`). Functional tests can't run against a build yet, because nothing serves it over HTTP.
+- **parallel-lint** runs the build's parallel-lint on the variant's PHP, with the same arguments as `ddev parallel-lint`. It checks your live files, not the build: parallel-lint doesn't follow symlinks, and the build's module folder is made of them. CI likewise runs it in a real clone of the module.
+
+**Doing it by hand.** `run` sets two variables that `ddev parallel-lint`, `ddev phpstan` and `ddev phpunit` read. You can also set them yourself, for example under `web_environment` or with `ddev exec`:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MODULE_DEVELOPER_DRUPAL_ROOT` | the project root | The codebase to run against: a build directory, `/var/lib/module-developer/<module>/<variant>` (shown by `ddev variants list`). Unset, empty or the project root means the site, as before. Anything else must be a build; the same build states are refused, and the same warning given, as with `run`. |
+| `MODULE_DEVELOPER_PHP` | the build's PHP; for the site, the tool's own | The PHP to run the tool with: a version (`8.3` runs `php8.3`), or a command or path. It isn't in the image: exit 1. `run` always uses the build's PHP. |
+
+```sh
+ddev exec 'cd web/modules/custom/mymodule && MODULE_DEVELOPER_DRUPAL_ROOT=/var/lib/module-developer/mymodule/next-minor bash /var/www/html/.ddev/commands/web/phpstan'
+```
 
 ### Variants in `ddev checks`
 

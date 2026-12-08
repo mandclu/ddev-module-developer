@@ -36,7 +36,8 @@ there.
   — commit "Warn when the local PHP, core or database differ from CI; resolve phpcompat's testVersion"; upstream re-read at `default-ref` (36d594cc), `DDEV_DATABASE` is `<engine>:<version>` (mariadb, mysql, postgres); additions: core is compared with the latest matching release in Composer's per-project Packagist cache (major.minor), falling back to the constraint by X.Y; phpcompat's testVersion is the lowest PHP of current plus opted-in variants CI runs; the database isn't compared when CI doesn't run the site's phpunit, and a SQLite `SIMPLETEST_DB` counts; with upstream unavailable one `-` line names what wasn't compared.
 - [x] Step 6: build machinery: `ddev variants build | clean | shell | copy`
   — commit "Build Drupal GitLab CI variants locally: ddev variants build, clean, shell and copy"; upstream read at `default-ref` (36d594cc); git fetch by commit verified for a release, a -dev tip and a non-tip commit; Composer's cache is DDEV's per-project `/mnt/ddev-project-cache/composer` (not global, not in the volume); changes agreed with the maintainer: the build root gets relative links to every top-level module entry, with Composer's write targets (`composer.json`/`.lock`, `.editorconfig`, `.gitattributes`, `recipes/`, `drush/`) copied and `vendor/` and gitignored entries left out; upstream `symlink_project.php` runs from the live module and its links are made relative; per-build `COMPOSER_HOME` (the image's isn't writable); all of `.composer-base` is mirrored (`PROJECT_NAME`/`PROJECT_TYPE`, `COMPOSER_EXTRA`, every `COMPOSER_*` variable, require-drush, the `_WEB_ROOT` clash check, `core/.env`); `clean --all` is this module's builds, `clean --everywhere` every module's and `--everywhere --everything` the whole volume (changed with the maintainer after implementation); `list` gains INSTALLED, SIZE and AGE columns. `checks` still says `(not built)` for built variants (Steps 9–10).
-- [ ] Step 7: point parallel-lint, phpstan and phpunit at a build; `ddev variants run`
+- [x] Step 7: point parallel-lint, phpstan and phpunit at a build; `ddev variants run`
+  — commit "Run parallel-lint, phpstan and phpunit against a variant build; add ddev variants run"; upstream read at `default-ref` (36d594cc); changes agreed with the maintainer: phpunit runs from the build root (CI's `$CI_PROJECT_DIR`), not the module folder, using a temporary real copy of a linked module `phpunit.xml(.dist)` (PHPUnit realpaths its config); parallel-lint runs the build's binary on the variant's PHP over the live files with today's arguments, because it doesn't follow the build's symlinks (CI runs it in a real clone for the same reason); phpunit uses SQLite inside the build until Step 11, and unsets the site's base URL; missing, failed and building builds are refused (exit 1), stale ones run after a warning; with no path argument, phpstan and phpunit get the module's folder in the build, as CI always passes one; `MODULE_DEVELOPER_PHP` also applies to site runs.
 - [ ] Step 8: `--fresh-current`
 - [ ] Step 9: variant phpstan in `checks`; `--variants[=list]`
 - [ ] Step 10: stale-build and missing-build prompt; age limit
@@ -782,6 +783,18 @@ git submodule update --init
 - Previous major's PHP 8.1, expected to resolve itself when upstream moves to
   Drupal 12.
 - Nightwatch variants.
+- `ddev parallel-lint` lints `php,module,install,theme,inc,profile`; CI's
+  `DRUPAL_PHP_FILE_TYPES` (`hidden-variables.yml`) is
+  `engine,inc,info,install,module,php,profile,test,theme`, so `.engine`,
+  `.info` and `.test` files are skipped locally. Found in Step 7 and kept
+  as is, for site and build runs alike, at the maintainer's choice. CI also
+  passes `--exclude $_WEB_ROOT` and `--no-progress`.
+- The phpstan job's default config includes `$_PHPSTAN_BASELINE_FILENAME`
+  (`phpstan-baseline.neon`) when the module has no `phpstan.neon`; neither
+  site nor build runs include it. Found in Step 7.
+- Site-mode `ddev phpstan --no-progress` (flags only) and
+  `ddev phpunit --stop-on-failure` pass no path, unlike CI; build runs add
+  one since Step 7.
 - **Follow up: stylelint can't find `stylelint-order` in the bats test
   projects.** Found while doing Step 1 (December 2026); it was already failing
   before Step 1 (reproduced at `9453abc`). Five tests fail with

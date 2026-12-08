@@ -26,15 +26,99 @@ source /mnt/ddev_config/module-developer/lib/init.sh
 
 # Default to the current directory when no path is given. With HostWorkingDir: true
 # this runs tests for whichever module the developer cd'd into on the host.
+NO_ARGS=0
 if [ "$#" -eq 0 ]; then
+  NO_ARGS=1
   set -- .
 fi
+
+# Default to showing all issue details (deprecations, notices, warnings, etc.).
+# Set PHPUNIT_DISPLAY_ALL_ISSUES=0 in .ddev/config.yaml web_environment to suppress.
+DISPLAY_FLAGS="--display-all-issues"
+if [ "${PHPUNIT_DISPLAY_ALL_ISSUES:-1}" = "0" ]; then
+  DISPLAY_FLAGS=""
+fi
+
+# MODULE_DEVELOPER_DRUPAL_ROOT / MODULE_DEVELOPER_PHP (see init.sh). The
+# shared libraries aren't written for `set -eu`.
+set +eu
+ddev_module_developer_drupal_root || exit 1
+set -eu
+
+# Against a variant build, run as CI's phpunit job does with the phpunit
+# binary: from the build root ($CI_PROJECT_DIR), with the build's phpunit on
+# the build's PHP, the module's folder in the build ($DRUPAL_PROJECT_FOLDER)
+# as the default path, and the module's own phpunit.xml(.dist) when it has
+# one, else --bootstrap <build>/<web>/core/tests/bootstrap.php. The site's
+# phpunit.xml, SIMPLETEST_DB and SIMPLETEST_BASE_URL don't apply.
+if [ -n "${DDEV_MODULE_DEVELOPER_BUILD}" ]; then
+  BUILD="${DDEV_MODULE_DEVELOPER_BUILD}"
+  BUILD_WEB="${DDEV_MODULE_DEVELOPER_BUILD_WEB}"
+  PHPUNIT="${BUILD}/vendor/bin/phpunit"
+  if [ ! -f "${PHPUNIT}" ]; then
+    echo "phpunit isn't installed in the ${DDEV_MODULE_DEVELOPER_BUILD_VARIANT} build (${PHPUNIT})." >&2
+    exit 1
+  fi
+  # Like CI, always pass a path: with none given, the module's folder in the
+  # build (or the current directory's place in it).
+  DEFAULT_PATH=""
+  [ "${NO_ARGS}" = "0" ] || set --
+  ddev_module_developer_has_path_arg "$@" || DEFAULT_PATH="$(ddev_module_developer_build_default_path)"
+  ddev_module_developer_build_paths "$@"
+  set -- "${DDEV_MODULE_DEVELOPER_BUILD_ARGS[@]}"
+  [ -z "${DEFAULT_PATH}" ] || set -- "$@" "${DEFAULT_PATH}"
+  cd "${BUILD}"
+
+  # A database of the build's own: SQLite in its files directory (CI's
+  # SQLite location, as an absolute path) until variants get their own
+  # MySQL/MariaDB databases. No web server serves the build, so Functional
+  # tests can't run against it yet.
+  mkdir -p "${BUILD_WEB}/sites/default/files" "${BUILD_WEB}/sites/simpletest/browser_output"
+  export SIMPLETEST_DB="sqlite://localhost/${BUILD_WEB}/sites/default/files/db.sqlite"
+  export BROWSERTEST_OUTPUT_DIRECTORY="${BUILD_WEB}/sites/simpletest/browser_output"
+  unset SIMPLETEST_BASE_URL
+  echo "Testing the ${DDEV_MODULE_DEVELOPER_BUILD_VARIANT} build with SQLite (${SIMPLETEST_DB}). Functional tests need a web server and can't run against a build yet." >&2
+
+  for config in phpunit.xml phpunit.xml.dist; do
+    if [ -L "${config}" ]; then
+      # The module's config is linked at the build root. PHPUnit resolves a
+      # config file's relative paths from its real location, which would be
+      # the live module, so a copy at the build root is used, as CI has.
+      TMP_CONFIG="$(mktemp "${BUILD}/.module-developer-phpunit-XXXXXX.xml")"
+      trap 'rm -f "${TMP_CONFIG}"' EXIT
+      trap 'exit 130' INT
+      trap 'exit 143' TERM
+      cp -L "${config}" "${TMP_CONFIG}"
+      EXIT_CODE=0
+      "${DDEV_MODULE_DEVELOPER_PHP_CMD}" "${PHPUNIT}" --configuration="${TMP_CONFIG}" "$@" || EXIT_CODE=$?
+      exit "${EXIT_CODE}"
+    elif [ -f "${config}" ]; then
+      exec "${DDEV_MODULE_DEVELOPER_PHP_CMD}" "${PHPUNIT}" "$@"
+    fi
+  done
+
+  BOOTSTRAP="${BUILD_WEB}/core/tests/bootstrap.php"
+  if [ ! -f "${BOOTSTRAP}" ]; then
+    echo "Drupal core bootstrap not found at ${BOOTSTRAP}. Rebuild with 'ddev variants build ${DDEV_MODULE_DEVELOPER_BUILD_VARIANT} --force'." >&2
+    exit 1
+  fi
+  if [ ! -d "${BUILD}/vendor/behat/mink" ]; then
+    echo "The ${DDEV_MODULE_DEVELOPER_BUILD_VARIANT} build has no behat/mink (from drupal/core-dev), which Drupal's test bootstrap needs." >&2
+    exit 1
+  fi
+  # shellcheck disable=SC2086
+  exec "${DDEV_MODULE_DEVELOPER_PHP_CMD}" "${PHPUNIT}" --bootstrap="${BOOTSTRAP}" ${DISPLAY_FLAGS} "$@"
+fi
+
+# With MODULE_DEVELOPER_PHP set, the site's phpunit runs on that PHP.
+RUN=("${PHPUNIT}")
+[ -z "${DDEV_MODULE_DEVELOPER_PHP_CMD}" ] || RUN=("${DDEV_MODULE_DEVELOPER_PHP_CMD}" "$(command -v "${PHPUNIT}")")
 
 # Use project-level phpunit.xml if present — it already has all the
 # Drupal-specific bootstrap and environment settings configured.
 for config in phpunit.xml phpunit.xml.dist; do
   if [ -f "${DDEV_APPROOT}/${config}" ]; then
-    exec "${PHPUNIT}" "$@"
+    exec "${RUN[@]}" "$@"
   fi
 done
 
@@ -72,11 +156,5 @@ export SIMPLETEST_BASE_URL="${SIMPLETEST_BASE_URL:-${DDEV_PRIMARY_URL}}"
 export SIMPLETEST_DB="${SIMPLETEST_DB:-mysql://db:db@db/db}"
 export BROWSERTEST_OUTPUT_DIRECTORY="${BROWSERTEST_OUTPUT_DIRECTORY:-${DDEV_APPROOT}/${DDEV_DOCROOT}/sites/simpletest/browser_output}"
 
-# Default to showing all issue details (deprecations, notices, warnings, etc.).
-# Set PHPUNIT_DISPLAY_ALL_ISSUES=0 in .ddev/config.yaml web_environment to suppress.
-DISPLAY_FLAGS="--display-all-issues"
-if [ "${PHPUNIT_DISPLAY_ALL_ISSUES:-1}" = "0" ]; then
-  DISPLAY_FLAGS=""
-fi
-
-exec "${PHPUNIT}" --bootstrap="${BOOTSTRAP}" ${DISPLAY_FLAGS} "$@"
+# shellcheck disable=SC2086
+exec "${RUN[@]}" --bootstrap="${BOOTSTRAP}" ${DISPLAY_FLAGS} "$@"

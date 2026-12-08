@@ -19,6 +19,7 @@ module-developer/
   config/           # Bundled default configs for each tool
   lib/              # init.sh — sourced by every command before it reads "$@"
                     # ci-versions.sh — resolves CI variant versions (sourced by `variants`)
+                  # variants.sh — builds variant codebases in the volume (sourced by `variants`)
   scripts/          # remove-volume.sh — run on the host by removal_actions
 web-build/
   Dockerfile        # Installs all tools at container-build time
@@ -48,7 +49,7 @@ command running inside the web container.
 | `eslint`       | ESLint + Prettier + yml plugin           | JS/YAML   |
 | `cspell`       | CSpell                                   | all       |
 | `core-js-install` | Runs `yarn install` in `web/core` for eslint/stylelint CI parity | JS |
-| `variants`     | `list`: the CI opt-in variants and the versions CI would use (read-only) | all |
+| `variants`     | `list` the CI opt-in variants, the versions CI would use and the local builds; `build`, `clean`, `shell`, `copy` a variant build | all |
 
 All PHP tools are installed globally via Composer into `/usr/local/composer/` and
 symlinked into `/usr/local/bin/`. Node.js tools are installed globally via npm.
@@ -532,9 +533,9 @@ variant (`current`, `max-php`, `previous-minor`, `previous-major`,
 `next-minor`, `next-major`): opted in or not, core constraint, PHP version,
 stability, a status (always `not built` for now; `unknown` when upstream is
 unavailable) and a note saying why CI would skip the variant or why it can't
-run here. It is read-only; other subcommands come in later steps of
-`OPT-IN-VARIANTS-PLAN.md`. `checks` reports the same rows (see "CI variants
-(report only)" under `checks`).
+run here. `checks` reports the same rows (see "CI variants (report only)" under
+`checks`); it never reads or makes builds yet. The build subcommands are
+described under "Variant builds" below.
 
 The logic lives in `module-developer/lib/ci-versions.sh`, sourced after
 `init.sh`. `ddev_module_developer_ci_versions_load <ci_yml>` loads everything;
@@ -546,7 +547,14 @@ any variable expanded as a variant's composer job (or the globals) sees it;
 phpstan/phpunit jobs as `tool<TAB>job name` (e.g. `phpstan (next minor)`);
 `ddev_module_developer_ci_versions_min_php` prints the lowest PHP CI uses (see
 "phpcompat specifics"); `ddev_module_developer_env_warnings [<with_db>]` prints
-the environment lines (see "Environment warnings" under `checks`).
+the environment lines (see "Environment warnings" under `checks`);
+`ddev_module_developer_ci_versions_names <variant>` lists every variable name a
+variant's composer job can see; `ddev_module_developer_ci_versions_scripts`
+fetches `scripts/expand_composer_json.php` and `scripts/symlink_project.php`
+for the resolved ref into `<cache>/scripts/` (same TTL and offline fallback,
+`DDEV_MODULE_DEVELOPER_SCRIPTS_DIR` / `_STATUS` / `_NOTE`). The template job
+variables include `.composer-base`'s `COMPOSER_NO_INTERACTION` and each job's
+`IGNORE_PROJECT_DRUPAL_CORE_VERSION: 1`.
 `DDEV_MODULE_DEVELOPER_CONNECT_TIMEOUT` / `DDEV_MODULE_DEVELOPER_MAX_TIME`
 (seconds, defaults 5 / 30) set the curl timeouts; they're internal, set by
 callers, not user settings.
@@ -596,8 +604,7 @@ callers, not user settings.
 
 `docker-compose.module-developer.yaml` (installed into `.ddev/`) mounts a named
 volume, `${DDEV_SITENAME}-module-developer`, at `/var/lib/module-developer`
-in the web container. It holds the upstream cache now and variant builds
-later. It is a Docker volume, not a `.ddev/` directory, so Mutagen never syncs
+in the web container. It holds the upstream cache and the variant builds. It is a Docker volume, not a `.ddev/` directory, so Mutagen never syncs
 it and git never sees it.
 
 - **Ownership.** A new named volume copies the owner and mode of the image
@@ -620,6 +627,114 @@ it and git never sees it.
   `post_install_actions` as templates, so `{{…}}` (e.g. a docker `--format`)
   turns into `<no value>`. Put such commands in a script file.
 
+
+## Variant builds (`variants build | clean | shell | copy`)
+
+The logic lives in `module-developer/lib/variants.sh`, sourced after
+`ci-versions.sh` and `ddev_module_developer_ci_versions_load`. A build is
+CI's `$CI_PROJECT_DIR` for one module and variant, at
+`<volume>/<module>/<variant>/`, with its metadata in
+`<build>/.module-developer/` (`stamp.json`, `build.log`, `composer-home/`) and
+`<volume>/<module>/.<variant>.lock` held (`flock`) while building. `<module>`
+is the `PROJECT_NAME` CI derives (`ddev_module_developer_variants_project`
+mirrors `.create-environment-variables`: `PROJECT_NAME`/`PROJECT_TYPE`
+variables, `recipe.yml`, the `*.info.yml` rules, the directory name; the
+project folder is `<_WEB_ROOT>/<type>s/custom/<name>` or
+`recipes/<name>`). The module root is its git top level when that is below
+`${DDEV_APPROOT}`, else the outermost directory with a `*.info.yml` or
+`recipe.yml` (`ddev_module_developer_variants_module_root`).
+
+**Explicit builds are the intended exception to "No per-start
+installation"**, like `core-js-install`: only `ddev variants build` installs
+anything, and nothing calls it. `checks` must not build.
+
+`ddev_module_developer_variant_build` follows `.composer-base` in `main.yml`
+(read at `default-ref` commit `36d594cc`), in order:
+
+1. Preflight: a variant whose row says `upstream versions unavailable`, a
+   blank `CORE_*`/`DRUPAL_CORE`/`PHP_VERSION`, or `PHP X not in image` isn't
+   built; nor is one whose scripts can't be fetched. It exits 1 and records
+   `failed`, unless a `built` stamp exists, which is left alone. A fresh build
+   is skipped without `--force`; a stale one is rebuilt.
+2. The module's top-level entries (`ls -A`, gitignored ones left out when the
+   module root is its own repository's top level) become relative symlinks at
+   the build root. `_MDV_ROOT_COPIES` (`composer.lock`, `.editorconfig`,
+   `.gitattributes`, `recipes`, `drush`) are copied, because Composer writes
+   to them there (the scaffold's `[project-root]` files, installer-paths), and
+   `_MDV_ROOT_SKIP` (`.git`, `.idea`, `build.env`, `get-file-via-curl.sh`,
+   `vendor`) is left out. `composer.json` is copied, or `{}`. A top-level
+   `<_WEB_ROOT>` directory fails, with CI's message.
+3. With `_LENIENT_ALLOW_LIST` (or the deprecated `LENIENT_ALLOW_LIST`), CI's
+   `composer global config`/`global require mglaman/composer-drupal-lenient`.
+4. `expand_composer_json.php` with `PROJECT_NAME`, `DRUPAL_CORE`,
+   `IGNORE_PROJECT_DRUPAL_CORE_VERSION`, `MINIMUM_STABILITY_OVERRIDE`,
+   `_LENIENT_ALLOW_LIST`, `_COMPOSER_PATCHES_FILE` (or `COMPOSER_PATCHES_FILE`)
+   and `_WEB_ROOT`; `SCRIPT_VERBOSE: "1"` adds `--verbose`.
+5. `composer install --prefer-dist $COMPOSER_EXTRA` (`--prefer-dist` beats the
+   expanded `preferred-install: {drupal/core: source}`; verified), then CI's
+   require-drush step (`show -- drush/drush`, else
+   `require --dev --update-with-all-dependencies --prefer-dist drush/drush`,
+   reverting and reinstalling on failure; a warning only).
+6. Unless core was installed from source: `git init`, `remote add origin
+   <source.url>`, `git fetch --depth 1 origin <source.reference>` from
+   `composer.lock` (for a non-dev version, `refs/tags/<version>` on failure),
+   `checkout FETCH_HEAD`, `rsync -a --ignore-existing --exclude=/.git` into
+   `<_WEB_ROOT>/core`.
+7. `INSTALLED_DRUPAL_VERSION` as CI computes it.
+8. `symlink_project.php` run from the **live module directory** (it links
+   from its working directory and loads `<script dir>/vendor/autoload.php`,
+   so the script is copied into the build root) with `DRUPAL_PROJECT_FOLDER`
+   and `PROJECT_FILES`; `--copy` when `_COMPOSER_SYMLINK: "0"`. Its absolute
+   links are then made relative. Then `touch <_WEB_ROOT>/core/.env`.
+9. The stamp.
+
+Every command runs as `php${V} $(command -v composer)` (or `php${V}
+<script>`) from the variant's row. Composer's environment
+(`_mdv_composer_env`) is every `COMPOSER_*` CI variable as the job sees it
+(`COMPOSER_NO_INTERACTION`, `COMPOSER_NO_BLOCKING`, …; not `COMPOSER_EXTRA`
+or `COMPOSER_PLUGIN_CONSTRAINT`), `COMPOSER_HOME=<build>/.module-developer/composer-home`
+(the container's `/usr/local/composer` isn't writable by the web user, and a
+global plugin there would affect the site), and `COMPOSER_AUTH` from the
+container's `auth.json` when unset, so no secret is written to the volume.
+`COMPOSER_CACHE_DIR` is inherited: DDEV's per-project
+`/mnt/ddev-project-cache/composer`, shared with the site's Composer, not in
+the volume. Output goes to the terminal and `build.log`; temp files
+(`.module-developer/tmp`, the copied scripts, a `mktemp` scripts directory)
+are removed on every path, including INT/TERM, which records `failed`
+(`interrupted`).
+
+**The stamp** (`stamp.json`): `status` (`building`, `built`, `failed`),
+`variant`, `module`, `inputs` (`source`, sha256 of `composer.json`,
+`composer.lock` and the patches file, `core`, `php`, `stability`, `lenient`,
+`composer_extra`, `web_root`, `project_folder`, `templates`, sha256 of both
+upstream scripts), `input_hash`, `started_at`, and for `built`
+`installed_core`, `core_ref`, `drush`, `php_binary`, `built_at`; for `failed`
+`failed_step` and `error`. `ddev_module_developer_variant_status` compares
+the stamp's inputs with the current ones: `fresh`, `stale` with
+`_mdv_stale_reasons`, `failed`, or `building` (a `building` stamp whose lock
+isn't held reads as `failed`, `interrupted`). The script hashes are compared
+only when the scripts are known (cache or download). Age limits for `-dev`
+builds are Step 10.
+
+**Other subcommands.** `clean <variant>` removes one build (refused while it
+builds); `clean --all` removes every `<module>/<variant>` in the volume and
+keeps `cache/`; `--all --everything` empties the volume (`--everything` alone
+exits 2). `shell` `cd`s into the build with `php` → `php${V}` (a link in
+`.module-developer/bin`), `vendor/bin` on `PATH` and the build's
+`COMPOSER_HOME`; interactive with a terminal, else it runs stdin. `copy
+<variant> <path>` copies a path inside the build to
+`.ddev/module-developer/variant-copies/<module>/<variant>/<path>` (the folder
+gets a `.gitignore` of `*`), then rewrites every symlink that points into the
+build or the project to a relative one for the copy's location, because
+Mutagen (posix-raw) syncs links as they are and absolute container paths
+don't resolve on the host. `list` adds `INSTALLED`, `SIZE` (`du -sh`) and
+`AGE` columns, and puts the build's reason first in `NOTE`; when the upstream
+files are offline it uses the cached scripts rather than trying again.
+
+**Tests.** `tests/variants-build.bats` (tier 2) serves the fixture scripts in
+`tests/testdata/upstream/scripts/` (verbatim from `36d594cc`) and shims
+`composer`, `git`, `php8.3` and `php8.5`; its `release` test builds `current`
+for real.
 
 ## `core-js-install` specifics
 
@@ -653,7 +768,10 @@ corresponding file here.
 - **Parity with CI is the north star.** Any behaviour difference between a local
   `ddev phpcs` run and the CI `phpcs` job is a bug.
 - **No per-start installation.** All tools must be installed in `web-build/Dockerfile`.
-  Commands must not `composer require` or `npm install` at runtime.
+  Commands must not `composer require` or `npm install` at runtime. The intended
+  exceptions are commands whose whole job is installing, run only on explicit
+  request: `core-js-install` and `variants build`. Nothing may call them as a
+  side effect.
 - **Project-local binary wins.** When the project vendors a tool (e.g. phpcs via
   `drupal/coder`), that binary takes precedence over the globally installed one.
 - **`HostWorkingDir: true` is set on every command** so the container's working

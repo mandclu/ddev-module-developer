@@ -1,31 +1,51 @@
 #!/usr/bin/env bash
 #ddev-generated
 
-## Description: List the Drupal GitLab CI variants (current, previous/next minor and major, max PHP) and the versions CI would use
-## Usage: variants list [path]
-## Example: "ddev variants list" or "ddev variants list web/modules/custom/mymodule"
+## Description: Build and inspect Drupal GitLab CI variants (current, max PHP, previous/next minor and major) for a module
+## Usage: variants list|build|clean|shell|copy [args]
+## Example: "ddev variants list" or "ddev variants build next-minor" or "ddev variants clean --all"
 ## ExecRaw: true
 ## HostWorkingDir: true
 
-# Binary resolution: nothing to resolve. `list` only reads YAML, with the yq
-# that ships in the ddev-webserver image, and downloads with curl.
+# Binary resolution: nothing to resolve. `list` reads YAML with the yq that
+# ships in the ddev-webserver image and downloads with curl; `build` runs
+# php${V} with the image's composer (detected at run time).
 
 # shellcheck source=../../module-developer/lib/init.sh
 source /mnt/ddev_config/module-developer/lib/init.sh
 # shellcheck source=../../module-developer/lib/ci-versions.sh
 source "${DDEV_MODULE_DEVELOPER_DIR}/lib/ci-versions.sh"
+# shellcheck source=../../module-developer/lib/variants.sh
+source "${DDEV_MODULE_DEVELOPER_DIR}/lib/variants.sh"
 
 usage() {
   cat <<'USAGE'
 Usage: ddev variants list [path]
+       ddev variants build <variant> [--force] [path]
+       ddev variants clean <variant> [path]
+       ddev variants clean --all [--everything]
+       ddev variants shell <variant> [path]
+       ddev variants copy <variant> <path-in-build> [module path]
 
-  list [path]   Show each Drupal GitLab CI variant for the module at [path]
-                (default: the current directory): whether the active
-                .gitlab-ci.yml opts into it, the Drupal core constraint, PHP
-                version and stability CI would use, and why it would be
-                skipped. Read-only.
+Variants: current, max-php, previous-minor, previous-major, next-minor,
+next-major. [path] is the module (default: the current directory).
 
-Building variants comes in a later release.
+  list     Show each Drupal GitLab CI variant for the module: whether the
+           active .gitlab-ci.yml opts into it, the Drupal core constraint,
+           PHP version and stability CI would use, why CI would skip it, and
+           the state of its local build (fresh, stale and why, failed),
+           with the installed core version, size and age.
+  build    Build the variant's codebase the way CI's composer job does, in
+           the module-developer volume. Needs the network. Does nothing when
+           the build is fresh, unless --force is given.
+  clean    Remove the variant's build for the module. --all removes every
+           build in the volume; --all --everything also empties the
+           upstream cache.
+  shell    Open a shell in the build, with the variant's PHP as `php` and
+           vendor/bin on PATH.
+  copy     Copy a path from the build (e.g. web/core/lib, or . for all of it)
+           into .ddev/module-developer/variant-copies/, which is gitignored
+           and visible on the host.
 USAGE
 }
 
@@ -33,7 +53,7 @@ SUBCOMMAND="${1:-list}"
 [ "$#" -gt 0 ] && shift
 
 case "${SUBCOMMAND}" in
-  list) ;;
+  list | build | clean | shell | copy) ;;
   -h | --help | help) usage; exit 0 ;;
   *)
     echo "Unknown subcommand: ${SUBCOMMAND}" >&2
@@ -42,26 +62,139 @@ case "${SUBCOMMAND}" in
     ;;
 esac
 
-TARGET="."
+# Arguments: positionals in order, plus the flags each subcommand takes.
+FORCE=0
+ALL=0
+EVERYTHING=0
+POSITIONAL=()
 for arg in "$@"; do
   case "${arg}" in
+    --force)      FORCE=1 ;;
+    --all)        ALL=1 ;;
+    --everything) EVERYTHING=1 ;;
     -*) ;; # Ignore unrecognised flags.
-    *)  TARGET="${arg}" ;;
+    *)  POSITIONAL+=("${arg}") ;;
   esac
 done
-
-if [ ! -e "${TARGET}" ]; then
-  echo "Path not found: ${TARGET}" >&2
-  exit 2
-fi
 
 if ! command -v yq >/dev/null 2>&1; then
   echo "yq is not installed in the web container. Run 'ddev restart'." >&2
   exit 1
 fi
 
+# Check a variant name argument; exit 2 when it's missing or unknown.
+_require_variant() {
+  if [ -z "${1:-}" ]; then
+    echo "Missing <variant> for 'ddev variants ${SUBCOMMAND}'." >&2
+    usage >&2
+    exit 2
+  fi
+  if ! ddev_module_developer_is_variant "$1"; then
+    echo "Unknown variant: $1 (one of: ${DDEV_MODULE_DEVELOPER_VARIANTS[*]})" >&2
+    exit 2
+  fi
+}
+
+# Find the module for <path>, load its CI settings and set MDV_PROJECT_*.
+# Exits 2 when <path> doesn't exist and 1 when no module is found.
+_load_module() {
+  local target="$1"
+  if [ ! -e "${target}" ]; then
+    echo "Path not found: ${target}" >&2
+    exit 2
+  fi
+  if ! MODULE_ROOT="$(ddev_module_developer_variants_module_root "${target}")"; then
+    echo "No module found at ${target}: run this from a module directory (one with a *.info.yml or recipe.yml), or pass its path." >&2
+    exit 1
+  fi
+  CI_YML="$(ddev_module_developer_find_ci_yml "${MODULE_ROOT}")"
+  ddev_module_developer_ci_versions_load "${CI_YML}"
+  ddev_module_developer_variants_project "${MODULE_ROOT}"
+}
+
+case "${SUBCOMMAND}" in
+  # -------------------------------------------------------------------------
+  build)
+    _require_variant "${POSITIONAL[0]:-}"
+    _load_module "${POSITIONAL[1]:-.}"
+    if ddev_module_developer_variant_build "${MODULE_ROOT}" "${POSITIONAL[0]}" "${FORCE}"; then
+      exit 0
+    fi
+    exit 1
+    ;;
+
+  # -------------------------------------------------------------------------
+  clean)
+    if [ "${EVERYTHING}" = "1" ] && [ "${ALL}" != "1" ]; then
+      echo "--everything empties the whole volume; it needs --all: 'ddev variants clean --all --everything'." >&2
+      exit 2
+    fi
+    if [ "${ALL}" = "1" ]; then
+      ddev_module_developer_variants_clean_all "${EVERYTHING}"
+      exit $?
+    fi
+    _require_variant "${POSITIONAL[0]:-}"
+    DDEV_MODULE_DEVELOPER_CONNECT_TIMEOUT=2 DDEV_MODULE_DEVELOPER_MAX_TIME=10
+    _load_module "${POSITIONAL[1]:-.}"
+    ddev_module_developer_variant_clean "${POSITIONAL[0]}"
+    exit $?
+    ;;
+
+  # -------------------------------------------------------------------------
+  shell)
+    _require_variant "${POSITIONAL[0]:-}"
+    DDEV_MODULE_DEVELOPER_CONNECT_TIMEOUT=2 DDEV_MODULE_DEVELOPER_MAX_TIME=10
+    _load_module "${POSITIONAL[1]:-.}"
+    ddev_module_developer_variant_shell "${POSITIONAL[0]}"
+    exit $?
+    ;;
+
+  # -------------------------------------------------------------------------
+  copy)
+    _require_variant "${POSITIONAL[0]:-}"
+    if [ -z "${POSITIONAL[1]:-}" ]; then
+      echo "Missing <path-in-build> for 'ddev variants copy' (e.g. web/core/lib, or . for the whole build)." >&2
+      exit 2
+    fi
+    DDEV_MODULE_DEVELOPER_CONNECT_TIMEOUT=2 DDEV_MODULE_DEVELOPER_MAX_TIME=10
+    _load_module "${POSITIONAL[2]:-.}"
+    if ! COPY="$(ddev_module_developer_variant_copy "${POSITIONAL[0]}" "${POSITIONAL[1]}")"; then
+      exit 1
+    fi
+    echo "Copied to ${COPY} ($(du -sh "${DDEV_APPROOT}/${COPY}" 2>/dev/null | cut -f1))."
+    echo "It is gitignored (.ddev/module-developer/variant-copies/.gitignore) and synced to the host."
+    echo "Links back to the module are relative, so they resolve on the host too."
+    exit 0
+    ;;
+esac
+
+# ---------------------------------------------------------------------------
+# list
+# ---------------------------------------------------------------------------
+
+TARGET="${POSITIONAL[0]:-.}"
+if [ ! -e "${TARGET}" ]; then
+  echo "Path not found: ${TARGET}" >&2
+  exit 2
+fi
+
+MODULE_ROOT="$(ddev_module_developer_variants_module_root "${TARGET}")" || MODULE_ROOT=""
 CI_YML="$(ddev_module_developer_find_ci_yml "${TARGET}")"
 ddev_module_developer_ci_versions_load "${CI_YML}"
+if [ -n "${MODULE_ROOT}" ]; then
+  ddev_module_developer_variants_project "${MODULE_ROOT}"
+  # The script hashes are build inputs, so a changed upstream script makes a
+  # build stale. Cached like the variable files; when the variable files
+  # couldn't be downloaded, don't wait for another timeout: use the cache.
+  case "${DDEV_MODULE_DEVELOPER_UPSTREAM_STATUS}" in
+    offline-cache | unavailable)
+      _scripts="$(ddev_module_developer_ci_versions_scripts_cache_dir)"
+      [ -s "${_scripts}/expand_composer_json.php" ] && DDEV_MODULE_DEVELOPER_SCRIPTS_DIR="${_scripts}"
+      ;;
+    *) ddev_module_developer_ci_versions_scripts >/dev/null 2>&1 || true ;;
+  esac
+  [ -z "${DDEV_MODULE_DEVELOPER_SCRIPTS_TMP:-}" ] || rm -rf "${DDEV_MODULE_DEVELOPER_SCRIPTS_TMP}"
+fi
 
 if [ -n "${CI_YML}" ]; then
   printf 'CI settings from: %s\n' "${CI_YML#"${DDEV_APPROOT}"/}"
@@ -78,11 +211,17 @@ if [ -n "${DDEV_MODULE_DEVELOPER_TEMPLATES_IGNORED}" ]; then
   printf '                  triggered pipelines, not on push or merge requests.\n'
 fi
 printf 'Upstream files:   %s\n' "$(ddev_module_developer_ci_versions_source)"
+if [ -n "${MODULE_ROOT}" ]; then
+  printf 'Builds:           %s/%s/ (module %s)\n' "${DDEV_MODULE_DEVELOPER_DATA_DIR}" "${MDV_PROJECT_NAME}" "${MODULE_ROOT#"${DDEV_APPROOT}"/}"
+else
+  printf 'Builds:           none shown (no module at %s)\n' "${TARGET}"
+fi
 echo ""
 
-FORMAT='%-16s %-9s %-14s %-5s %-10s %-10s %s\n'
+FORMAT='%-16s %-9s %-14s %-5s %-10s %-10s %-14s %-6s %-5s %s\n'
 # shellcheck disable=SC2059
-printf "${FORMAT}" VARIANT "OPTED IN" CORE PHP STABILITY STATUS NOTE
+printf "${FORMAT}" VARIANT "OPTED IN" CORE PHP STABILITY STATUS INSTALLED SIZE AGE NOTE
+NOW="$(date +%s)"
 while IFS=$'\t' read -r variant _job opted core php stability reason; do
   case "${opted}" in
     1) opted="yes" ;;
@@ -90,11 +229,35 @@ while IFS=$'\t' read -r variant _job opted core php stability reason; do
     *) opted="?" ;;
   esac
   status="not built"
-  if [ "${DDEV_MODULE_DEVELOPER_UPSTREAM_STATUS}" = "unavailable" ]; then
+  installed="-"
+  size="-"
+  age="-"
+  note="${reason}"
+  if [ -n "${MODULE_ROOT}" ]; then
+    ddev_module_developer_variant_status "${MODULE_ROOT}" "${variant}"
+    case "${MDV_STATUS}" in
+      not-built) ;;
+      *)
+        status="${MDV_STATUS}"
+        [ -z "${MDV_INSTALLED}" ] || installed="${MDV_INSTALLED}"
+        size="$(_mdv_size "$(ddev_module_developer_variant_dir "${variant}")")"
+        [ -n "${size}" ] || size="-"
+        [[ "${MDV_TIME}" =~ ^[0-9]+$ ]] && age="$(_md_human_age $(( NOW - MDV_TIME )))"
+        # The build's reason first; the CI reason only when it adds something.
+        if [ -n "${MDV_REASON}" ]; then
+          case "${MDV_REASON}" in
+            *"${note}"*) note="${MDV_REASON}" ;;
+            *) note="${MDV_REASON}${note:+; ${note}}" ;;
+          esac
+        fi
+        ;;
+    esac
+  fi
+  if [ "${status}" = "not built" ] && [ "${DDEV_MODULE_DEVELOPER_UPSTREAM_STATUS}" = "unavailable" ]; then
     status="unknown"
   fi
   # shellcheck disable=SC2059
-  printf "${FORMAT}" "${variant}" "${opted}" "${core}" "${php}" "${stability}" "${status}" "${reason}"
+  printf "${FORMAT}" "${variant}" "${opted}" "${core}" "${php}" "${stability}" "${status}" "${installed}" "${size}" "${age}" "${note}"
 done < <(ddev_module_developer_ci_versions_rows)
 
 exit 0

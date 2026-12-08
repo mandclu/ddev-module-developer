@@ -80,8 +80,11 @@ declare -A _MD_VARIANT_TOOLS=(
   [next-major]="phpstan phpunit"
 )
 
-# Each composer job's own `variables:` (only the ones that affect versions).
-# Values are variable *references*, exactly as upstream writes them.
+# Each composer job's own `variables:` (the ones that affect versions or the
+# build), merged with the `.composer-base` ones it extends
+# (COMPOSER_NO_INTERACTION; its IGNORE_PROJECT_DRUPAL_CORE_VERSION: 0 is
+# overridden by every job). Values are variable *references*, exactly as
+# upstream writes them.
 _md_template_job_vars() {
   case "$1" in
     current)        printf '%s\t%s\n' DRUPAL_CORE '$CORE_STABLE' ;;
@@ -90,7 +93,9 @@ _md_template_job_vars() {
     previous-major) printf '%s\t%s\n' PHP_VERSION '$CORE_PREVIOUS_PHP_MIN' DRUPAL_CORE '$CORE_PREVIOUS_STABLE' ;;
     next-minor)     printf '%s\t%s\n' DRUPAL_CORE '$CORE_NEXT_MINOR' MINIMUM_STABILITY_OVERRIDE 'dev' ;;
     next-major)     printf '%s\t%s\n' PHP_VERSION '$CORE_NEXT_PHP_MIN' DRUPAL_CORE '$CORE_MAJOR_DEVELOPMENT' MINIMUM_STABILITY_OVERRIDE 'dev' ;;
+    *)              return 0 ;;
   esac
+  printf '%s\t%s\n' IGNORE_PROJECT_DRUPAL_CORE_VERSION 1 COMPOSER_NO_INTERACTION 1
 }
 
 # main.yml's own global `variables:` that the composer jobs inherit.
@@ -223,20 +228,30 @@ _md_cache_complete() {
   done
 }
 
-# Download the upstream files for the resolved ref into <dir>. Prints the
-# first error on failure. MODULE_DEVELOPER_TEMPLATES_BASE_URL (test-only; may
-# be file://) replaces https://git.drupalcode.org.
-_md_download_upstream() {
-  local dir="$1" base name url err
+# Download one file of the templates repository at the resolved ref (<path>
+# relative to the repository root) to <dest>. Prints the error on failure.
+# MODULE_DEVELOPER_TEMPLATES_BASE_URL (test-only; may be file://) replaces
+# https://git.drupalcode.org.
+_md_download_file() {
+  local path="$1" dest="$2" base url err
   base="${MODULE_DEVELOPER_TEMPLATES_BASE_URL:-https://git.drupalcode.org}"
   base="${base%/}"
+  url="${base}/${DDEV_MODULE_DEVELOPER_TEMPLATES_REPO}/-/raw/${DDEV_MODULE_DEVELOPER_TEMPLATES_REF}/${path}"
+  if ! err="$(curl -fsSL --connect-timeout "${DDEV_MODULE_DEVELOPER_CONNECT_TIMEOUT:-5}" \
+      --max-time "${DDEV_MODULE_DEVELOPER_MAX_TIME:-30}" -o "${dest}" "${url}" 2>&1)"; then
+    printf 'could not download %s: %s' "${url}" "${err##*curl: }"
+    return 1
+  fi
+  _MD_LAST_URL="${url}"
+}
+
+# Download the upstream files for the resolved ref into <dir>. Prints the
+# first error on failure.
+_md_download_upstream() {
+  local dir="$1" name url
   for name in "${_MD_UPSTREAM_FILES[@]}"; do
-    url="${base}/${DDEV_MODULE_DEVELOPER_TEMPLATES_REPO}/-/raw/${DDEV_MODULE_DEVELOPER_TEMPLATES_REF}/$(_md_upstream_path "${name}")"
-    if ! err="$(curl -fsSL --connect-timeout "${DDEV_MODULE_DEVELOPER_CONNECT_TIMEOUT:-5}" \
-        --max-time "${DDEV_MODULE_DEVELOPER_MAX_TIME:-30}" -o "${dir}/${name}.yml" "${url}" 2>&1)"; then
-      printf 'could not download %s: %s' "${url}" "${err##*curl: }"
-      return 1
-    fi
+    _md_download_file "$(_md_upstream_path "${name}")" "${dir}/${name}.yml" || return 1
+    url="${_MD_LAST_URL}"
     if ! yq 'true' "${dir}/${name}.yml" >/dev/null 2>&1; then
       printf '%s is not valid YAML' "${url}"
       return 1
@@ -304,6 +319,115 @@ _md_load_upstream() {
     DDEV_MODULE_DEVELOPER_UPSTREAM_STATUS="unavailable"
     DDEV_MODULE_DEVELOPER_UPSTREAM_FETCHED_AT=""
   fi
+}
+
+# ---------------------------------------------------------------------------
+# Upstream build scripts (variant builds)
+# ---------------------------------------------------------------------------
+
+# The scripts the composer job downloads with get-file-via-curl.sh.
+_MD_UPSTREAM_SCRIPTS=(expand_composer_json.php symlink_project.php)
+
+# downloaded | cached | offline-cache | unavailable
+DDEV_MODULE_DEVELOPER_SCRIPTS_STATUS=""
+DDEV_MODULE_DEVELOPER_SCRIPTS_NOTE=""
+# Directory holding the scripts (in the cache, or a temporary one when the
+# volume can't be written). Blank when unavailable.
+DDEV_MODULE_DEVELOPER_SCRIPTS_DIR=""
+
+# Print the cache directory for the upstream scripts of the resolved ref.
+ddev_module_developer_ci_versions_scripts_cache_dir() {
+  printf '%s/scripts' "$(_md_cache_dir)"
+}
+
+# Fetch scripts/expand_composer_json.php and scripts/symlink_project.php for
+# the resolved templates ref (call after ddev_module_developer_ci_versions_load),
+# with the same cache, TTL and offline fallback as the variable files. Sets
+# DDEV_MODULE_DEVELOPER_SCRIPTS_DIR / _STATUS / _NOTE. Returns 1 when neither
+# a download nor the cache has them.
+#
+# When the volume isn't writable the scripts are left in a temporary
+# directory, whose path DDEV_MODULE_DEVELOPER_SCRIPTS_TMP holds; the caller
+# removes it.
+#
+# Usage: ddev_module_developer_ci_versions_scripts
+ddev_module_developer_ci_versions_scripts() {
+  local cache now ttl fetched tmp err="" name complete=1
+  cache="$(ddev_module_developer_ci_versions_scripts_cache_dir)"
+  now="$(date +%s)"
+  ttl="$(_md_cache_ttl_seconds)"
+  DDEV_MODULE_DEVELOPER_SCRIPTS_NOTE=""
+  DDEV_MODULE_DEVELOPER_SCRIPTS_TMP=""
+
+  for name in "${_MD_UPSTREAM_SCRIPTS[@]}" fetched-at; do
+    [ -s "${cache}/${name}" ] || complete=""
+  done
+  if [ -n "${complete}" ]; then
+    fetched="$(cat "${cache}/fetched-at" 2>/dev/null)"
+    [[ "${fetched}" =~ ^[0-9]+$ ]] || fetched=0
+    if [ "${ttl}" -gt 0 ] && [ $(( now - fetched )) -lt "${ttl}" ]; then
+      DDEV_MODULE_DEVELOPER_SCRIPTS_DIR="${cache}"
+      DDEV_MODULE_DEVELOPER_SCRIPTS_STATUS="cached"
+      return 0
+    fi
+  fi
+
+  tmp="$(mktemp -d)"
+  for name in "${_MD_UPSTREAM_SCRIPTS[@]}"; do
+    if ! err="$(_md_download_file "scripts/${name}" "${tmp}/${name}")"; then
+      break
+    fi
+    if ! grep -q '<?php' "${tmp}/${name}" 2>/dev/null; then
+      err="${_MD_LAST_URL:-scripts/${name}} is not a PHP script"
+      break
+    fi
+    err=""
+  done
+
+  if [ -z "${err}" ]; then
+    DDEV_MODULE_DEVELOPER_SCRIPTS_STATUS="downloaded"
+    if mkdir -p "${cache}" 2>/dev/null \
+        && cp "${tmp}"/*.php "${cache}/" 2>/dev/null \
+        && echo "${now}" > "${cache}/fetched-at" 2>/dev/null; then
+      rm -rf "${tmp}"
+      DDEV_MODULE_DEVELOPER_SCRIPTS_DIR="${cache}"
+    else
+      DDEV_MODULE_DEVELOPER_SCRIPTS_NOTE="not cached: ${DDEV_MODULE_DEVELOPER_DATA_DIR} isn't writable"
+      DDEV_MODULE_DEVELOPER_SCRIPTS_DIR="${tmp}"
+      DDEV_MODULE_DEVELOPER_SCRIPTS_TMP="${tmp}"
+    fi
+    return 0
+  fi
+  rm -rf "${tmp}"
+
+  DDEV_MODULE_DEVELOPER_SCRIPTS_NOTE="${err}"
+  if [ -n "${complete}" ]; then
+    DDEV_MODULE_DEVELOPER_SCRIPTS_DIR="${cache}"
+    DDEV_MODULE_DEVELOPER_SCRIPTS_STATUS="offline-cache"
+    return 0
+  fi
+  DDEV_MODULE_DEVELOPER_SCRIPTS_DIR=""
+  DDEV_MODULE_DEVELOPER_SCRIPTS_STATUS="unavailable"
+  return 1
+}
+
+# Print the name of every variable a variant's composer job can see (upstream
+# files, main.yml's globals, the project's top-level variables, the template
+# job's and the project's job variables), one per line, unsorted, possibly
+# with duplicates. With <variant> empty, the globals only.
+#
+# Usage: ddev_module_developer_ci_versions_names <variant|"">
+ddev_module_developer_ci_versions_names() {
+  local variant="$1" key
+  for key in "${!_MD_UPSTREAM_VARS[@]}"; do printf '%s\n' "${key}"; done
+  _md_template_global_vars | cut -f1
+  for key in "${!_MD_PROJECT_VARS[@]}"; do
+    case "${key}" in
+      "|"*) printf '%s\n' "${key#|}" ;;
+      "${variant}|"*) [ -n "${variant}" ] && printf '%s\n' "${key#*|}" ;;
+    esac
+  done
+  [ -z "${variant}" ] || _md_template_job_vars "${variant}" | cut -f1
 }
 
 # ---------------------------------------------------------------------------

@@ -122,12 +122,12 @@ _assert_row() {
   assert_output --partial "CI settings from: (no .gitlab-ci.yml found; upstream defaults)"
   assert_output --partial "Templates:        project/gitlab_templates @ default-ref (default)"
   assert_output --partial "Upstream files:   downloaded just now"
-  _assert_row current        'yes +~11\.0 +8\.3 +- +not built *$'
-  _assert_row max-php        'no +~11\.0 +8\.5 +- +not built *$'
-  _assert_row previous-minor 'no +~11\.3\.0 +8\.3 +- +not built *$'
-  _assert_row previous-major 'no +~10\.0 +8\.1 +- +not built +PHP 8\.1 not in image$'
-  _assert_row next-minor     'no +11\.5\.x-dev +8\.3 +dev +not built *$'
-  _assert_row next-major     'no +main-dev +8\.5 +dev +not built *$'
+  _assert_row current        'yes +~11\.0 +8\.3 +- +not built +- +- +- *$'
+  _assert_row max-php        'no +~11\.0 +8\.5 +- +not built +- +- +- *$'
+  _assert_row previous-minor 'no +~11\.3\.0 +8\.3 +- +not built +- +- +- *$'
+  _assert_row previous-major 'no +~10\.0 +8\.1 +- +not built +- +- +- +PHP 8\.1 not in image$'
+  _assert_row next-minor     'no +11\.5\.x-dev +8\.3 +dev +not built +- +- +- *$'
+  _assert_row next-major     'no +main-dev +8\.5 +dev +not built +- +- +- *$'
 }
 
 @test "list: each OPT_IN_TEST_* variable opts its own variant in" {
@@ -166,7 +166,7 @@ YAML
   printf 'variables:\n  OPT_IN_TEST_CURRENT: "0"\n' > "${MODULE}/.gitlab-ci.yml"
   run _list "" "${MODULE}"
   assert_success
-  _assert_row current 'no +~11\.0 +8\.3 +- +not built *$'
+  _assert_row current 'no +~11\.0 +8\.3 +- +not built +- +- +- *$'
 }
 
 @test "list: the module's .gitlab-ci.yml is used when listing from the project root" {
@@ -192,9 +192,9 @@ variables:
 YAML
   run _list "" "${MODULE}"
   assert_success
-  _assert_row previous-minor 'yes +- +8\.3 +- +not built +CORE_PREVIOUS_MINOR is blank$'
-  _assert_row next-major     'no +- +8\.5 +dev +not built +CORE_MAJOR_DEVELOPMENT is blank$'
-  _assert_row next-minor     'no +11\.5\.x-dev .*not built *$'
+  _assert_row previous-minor 'yes +- +8\.3 +- +not built +- +- +- +CORE_PREVIOUS_MINOR is blank$'
+  _assert_row next-major     'no +- +8\.5 +dev +not built +- +- +- +CORE_MAJOR_DEVELOPMENT is blank$'
+  _assert_row next-minor     'no +11\.5\.x-dev .*not built +- +- +- *$'
 }
 
 @test "list: a blank CORE_* upstream suppresses the variant too" {
@@ -208,7 +208,7 @@ YAML
   printf "variables:\n  OPT_IN_TEST_MAX_PHP: '1'\n  CORE_PHP_MAX: '8.3'\n" > "${MODULE}/.gitlab-ci.yml"
   run _list "" "${MODULE}"
   assert_success
-  _assert_row max-php 'yes +~11\.0 +8\.3 +- +not built +CORE_PHP_MAX equals CORE_PHP_MIN \(8\.3\)$'
+  _assert_row max-php 'yes +~11\.0 +8\.3 +- +not built +- +- +- +CORE_PHP_MAX equals CORE_PHP_MIN \(8\.3\)$'
 }
 
 @test "list: max PHP with its own PHP_VERSION isn't suppressed when CORE_PHP_MAX equals CORE_PHP_MIN" {
@@ -221,7 +221,7 @@ variables:
 YAML
   run _list "" "${MODULE}"
   assert_success
-  _assert_row max-php 'no +~11\.0 +8\.4 +- +not built *$'
+  _assert_row max-php 'no +~11\.0 +8\.4 +- +not built +- +- +- *$'
 }
 
 # ---------------------------------------------------------------------------
@@ -266,7 +266,7 @@ YAML
   assert_success
   _assert_row current        '.* +~11\.2\.0 +8\.3 '
   _assert_row next-minor     '.* +11\.4\.x-dev +8\.4 +dev '
-  _assert_row previous-major '.* +~10\.0 +8\.3 +- +not built *$'
+  _assert_row previous-major '.* +~10\.0 +8\.3 +- +not built +- +- +- *$'
   _assert_row max-php        '.* +~11\.0 +8\.5 '
 }
 
@@ -278,12 +278,12 @@ YAML
   printf "variables:\n  CORE_PHP_MAX: '9.9'\n" > "${MODULE}/.gitlab-ci.yml"
   run _list "" "${MODULE}"
   assert_success
-  _assert_row max-php '.* +9\.9 +- +not built +PHP 9\.9 not in image$'
+  _assert_row max-php '.* +9\.9 +- +not built +- +- +- +PHP 9\.9 not in image$'
 
   make_shim "${TESTDIR}/.md-shims/php9.9" "SHIM:php9.9"
   run _list "PATH=/var/www/html/.md-shims:\$PATH" "${MODULE}"
   assert_success
-  _assert_row max-php '.* +9\.9 +- +not built *$'
+  _assert_row max-php '.* +9\.9 +- +not built +- +- +- *$'
 }
 
 # ---------------------------------------------------------------------------
@@ -324,8 +324,8 @@ YAML
   run _list "MODULE_DEVELOPER_TEMPLATES_BASE_URL=file:///nonexistent MODULE_DEVELOPER_UPSTREAM_CACHE_TTL=0"
   assert_success
   assert_output --regexp "Upstream files:   OFFLINE, using the cache from [0-9-]+ [0-9:]+ UTC \([0-9]+s ago\); could not download file:///nonexistent/"
-  _assert_row current    'yes +~11\.0 +8\.3 +- +not built *$'
-  _assert_row next-minor 'no +11\.5\.x-dev +8\.3 +dev +not built *$'
+  _assert_row current    'yes +~11\.0 +8\.3 +- +not built +- +- +- *$'
+  _assert_row next-minor 'no +11\.5\.x-dev +8\.3 +dev +not built +- +- +- *$'
 }
 
 @test "offline without a cache: every variant is unknown" {
@@ -333,9 +333,9 @@ YAML
   run _list "MODULE_DEVELOPER_TEMPLATES_BASE_URL=file:///nonexistent" "${MODULE}"
   assert_success
   assert_output --partial "Upstream files:   OFFLINE and nothing cached, so versions are unknown"
-  _assert_row current    '\? +\? +\? +- +unknown +upstream versions unavailable$'
-  _assert_row next-minor 'yes +\? +\? +dev +unknown +upstream versions unavailable$'
-  _assert_row next-major '\? +\? +\? +dev +unknown +upstream versions unavailable$'
+  _assert_row current    '\? +\? +\? +- +unknown +- +- +- +upstream versions unavailable$'
+  _assert_row next-minor 'yes +\? +\? +dev +unknown +- +- +- +upstream versions unavailable$'
+  _assert_row next-major '\? +\? +\? +dev +unknown +- +- +- +upstream versions unavailable$'
 }
 
 @test "download failure: an HTTP error isn't called offline" {
@@ -463,9 +463,9 @@ YAML
 @test "variants: an unknown subcommand exits 2; help works as a ddev command" {
   # ddev itself exits 1 for any failing custom command, and reports the
   # script's own exit status.
-  run ddev variants build
+  run ddev variants frobnicate
   assert_failure
-  assert_output --partial "Unknown subcommand: build"
+  assert_output --partial "Unknown subcommand: frobnicate"
   assert_output --partial "exit status 2"
 
   run ddev variants help

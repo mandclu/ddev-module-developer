@@ -60,7 +60,8 @@ This add-on provides the following DDEV commands, all running inside the web con
 - `ddev eslint` — Run [ESLint](https://eslint.org) on JavaScript and YAML files, with Prettier formatting checks.
 - `ddev cspell` — Run [CSpell](https://cspell.org) spell-checking across project files. When the module is its own git repository, files ignored by the module's own `.gitignore` are skipped (they never exist in a fresh CI clone). This does not apply to a module without a `.git` of its own, such as one installed by Composer: there, every file is checked and the site's `.gitignore` is never used.
 - `ddev core-js-install` — Run `yarn install` in `web/core` so `eslint` and `stylelint` use Drupal core's own configuration files instead of the bundled fallback. See step 4 of [Install](#install) above.
-- `ddev variants list` — Show the Drupal GitLab CI variants (current, max PHP, previous and next minor, previous and next major), whether your `.gitlab-ci.yml` opts into each, and the Drupal core and PHP versions CI would use. Read-only. See [CI variants](#ci-variants) below.
+- `ddev variants list` — Show the Drupal GitLab CI variants (current, max PHP, previous and next minor, previous and next major), whether your `.gitlab-ci.yml` opts into each, the Drupal core and PHP versions CI would use, and the state of each local build. See [CI variants](#ci-variants) below.
+- `ddev variants build | clean | shell | copy` — Build a variant's codebase the way CI's composer job does, then remove it, open a shell in it, or copy parts of it into the project. See [Building variants](#building-variants) below.
 
 Pass a path as the first argument to any command to target a specific file or directory:
 
@@ -349,24 +350,75 @@ CI settings from: web/modules/custom/mymodule/.gitlab-ci.yml
 Templates:        project/gitlab_templates @ default-ref (default)
 Upstream files:   cached, downloaded 2026-12-08 14:02 UTC (3h ago)
 
-VARIANT          OPTED IN  CORE           PHP   STABILITY  STATUS     NOTE
-current          yes       ~11.0          8.3   -          not built
-max-php          no        ~11.0          8.5   -          not built
-previous-minor   no        ~11.3.0        8.3   -          not built
-previous-major   no        ~10.0          8.1   -          not built  PHP 8.1 not in image
-next-minor       yes       11.5.x-dev     8.3   dev        not built
-next-major       no        main-dev       8.5   dev        not built
+VARIANT          OPTED IN  CORE           PHP   STABILITY  STATUS     INSTALLED      SIZE   AGE   NOTE
+current          yes       ~11.0          8.3   -          not built  -              -      -
+max-php          no        ~11.0          8.5   -          not built  -              -      -
+previous-minor   no        ~11.3.0        8.3   -          not built  -              -      -
+previous-major   no        ~10.0          8.1   -          not built  -              -      -     PHP 8.1 not in image
+next-minor       yes       11.5.x-dev     8.3   dev        not built  -              -      -
+next-major       no        main-dev       8.5   dev        not built  -              -      -
 ```
 
 - **Versions are never built into the add-on.** The `CORE_*` and PHP values are edited by hand upstream, in the templates' `include.drupalci.hidden-variables.yml`, and move with every Drupal release. `ddev variants list` downloads that file and `include.drupalci.variables.yml` from [git.drupalcode.org](https://git.drupalcode.org/project/gitlab_templates) for the templates ref your project uses, then applies your `.gitlab-ci.yml` on top.
 - **Templates ref.** As in a push or merge-request pipeline: the ref pinned on the templates `include:` (`ref: '1.17.1'`, or the ref in a `remote:` URL), else `default-ref`. An issue-fork `project:` on the include is used too. `_GITLAB_TEMPLATES_REF` and `_GITLAB_TEMPLATES_REPO` set in `.gitlab-ci.yml` are ignored, as they are in CI except in manual, scheduled and triggered pipelines; the output notes it when your file sets them.
 - **Your overrides.** Top-level variables (for example `CORE_NEXT_MINOR`, `_TARGET_PHP`, `OPT_IN_TEST_*`) and `variables:` on a `composer (…)` job (for example `DRUPAL_CORE` or `PHP_VERSION` under `composer (next minor):`) are applied the way GitLab does: `$VAR` references are expanded, and a job's own variables beat top-level ones. That means a top-level `DRUPAL_CORE` doesn't change any variant, because every `composer` job sets its own; set it on the job instead.
 - **NOTE column.** Why CI wouldn't run the variant even when you opt in (`CORE_PREVIOUS_MINOR is blank`, `CORE_PHP_MAX equals CORE_PHP_MIN`), or why it can't run here (`PHP 8.1 not in image`: the web container has no `php8.1`. Which PHP versions it has depends on your DDEV version).
-- **STATUS** is always `not built` for now. Building and running variants locally comes in a later release.
+- **STATUS, INSTALLED, SIZE, AGE** describe the variant's local build: `not built`, `fresh`, `stale` (NOTE says why), `failed` (NOTE says where) or `building`. See [Building variants](#building-variants).
+
+### Building variants
+
+`ddev variants build <variant>` builds a variant's codebase the way CI's `composer` job does, so you can inspect it and run tools against it by hand. Building is always explicit: no other command builds anything, and `ddev checks` doesn't use builds yet.
+
+```sh
+cd web/modules/custom/mymodule
+ddev variants build next-minor          # or current, max-php, previous-minor, previous-major, next-major
+ddev variants build next-minor --force  # rebuild even if the build is fresh
+ddev variants list                      # status, installed core, size and age of each build
+ddev variants shell next-minor          # a shell in the build
+ddev variants copy next-minor web/core  # copy part of the build into the project
+ddev variants clean next-minor          # remove one build
+ddev variants clean --all               # remove every build in the volume (keeps the upstream cache)
+ddev variants clean --all --everything  # empty the volume, upstream cache included
+```
+
+Every subcommand takes the module's path as its last argument (default: the current directory). The module is your module's git repository root when it has one, and otherwise the outermost directory with a `*.info.yml` or `recipe.yml`.
+
+**Building needs the network.** It downloads the templates' `expand_composer_json.php` and `symlink_project.php` (cached like the other upstream files), runs `composer install`, and fetches Drupal core's source from GitHub. Composer uses the project's Composer cache (`/mnt/ddev-project-cache/composer`, shared with your site's own `composer` runs), so later builds are faster. A build of `current` takes about a minute on a warm cache.
+
+**What a build does**, in the same order as CI's composer job, with the variant's core constraint, PHP (`php8.3 /usr/local/bin/composer …`), stability and your `.gitlab-ci.yml` settings (`_LENIENT_ALLOW_LIST`, `_COMPOSER_PATCHES_FILE`, `COMPOSER_EXTRA`, `_WEB_ROOT`, `PROJECT_NAME`, every `COMPOSER_*` variable):
+
+1. Brings your module's top-level files into the build root as relative symlinks to the live source, so paths in your `composer.json` (autoload, patches, path repositories) resolve as in CI. `composer.json`, `composer.lock`, `.editorconfig`, `.gitattributes`, `recipes/` and `drush/` are copied instead, because Composer writes to them there. `vendor/` is never brought over. When the module is its own git repository, gitignored files are left out, as they are in a CI clone. A top-level `web/` directory fails the build, as it does in CI.
+2. Runs `expand_composer_json.php`, installs the Lenient plugin when `_LENIENT_ALLOW_LIST` is set (into the build's own Composer home, not the container's), runs `composer install --prefer-dist`, and requires drush if it's missing (only a warning when that fails, as in CI).
+3. Adds Drupal core's test files. CI installs core from source; since Drupal 12, dist packages leave the tests out. The build shallow-fetches the exact `drupal/core` commit in `composer.lock` and copies in only the files that are missing, so a patched core file keeps its patch. Known limits: a patch to a core test file isn't applied, and a file a patch deletes comes back.
+4. Runs `symlink_project.php`, which links your module into `web/modules/custom/<name>` (`themes/custom` for a theme, `recipes/` for a recipe). The links are relative and point at the live source, so edits show up in the build straight away.
+
+**Status.** `ddev variants list` shows each build's status:
+
+```
+VARIANT          OPTED IN  CORE           PHP   STABILITY  STATUS     INSTALLED      SIZE   AGE   NOTE
+current          yes       ~11.0          8.3   -          fresh      11.4.14        343M   2h
+max-php          yes       ~11.0          8.5   -          failed     -              44K    5m    composer install failed
+previous-minor   no        ~11.3.0        8.3   -          not built  -              -      -
+previous-major   no        ~10.0          8.1   -          failed     -              12K    5m    PHP 8.1 not in image: the web container has no php8.1
+next-minor       yes       11.5.x-dev     8.3   dev        stale      11.5.0-dev     351M   3d    composer.json changed
+next-major       no        main-dev       8.5   dev        not built  -              -      -
+```
+
+- **fresh**: built from the same inputs as now.
+- **stale**: something that goes into the build changed since it was built. NOTE says what: your `composer.json`, `composer.lock` or patches file, the core constraint, PHP version, stability, `_LENIENT_ALLOW_LIST`, `COMPOSER_EXTRA`, the templates ref, or the upstream `expand_composer_json.php` / `symlink_project.php`. `ddev variants build` rebuilds a stale build without `--force`. Your module's other files don't make a build stale, because the build links to them.
+- **failed**: the last build failed. NOTE says where; the full output is in the build's `.module-developer/build.log`, and `ddev variants shell` opens the partial build. A variant that can't be built here (its PHP isn't in the image, or CI has no core version for it) is also `failed`, unless a good build already exists, which is then left alone.
+
+`ddev variants build` exits 0 when the build succeeds or is already fresh, and 1 when it fails.
+
+**Shell.** `ddev variants shell <variant>` opens a shell in the build root, with the variant's PHP as `php`, `vendor/bin` on `PATH` and the build's own `COMPOSER_HOME`. The module is in `web/modules/custom/<name>`. `exit` returns.
+
+**Copy.** The build lives in the volume, which your IDE on the host can't see. `ddev variants copy <variant> <path>` copies `<path>` (relative to the build root, for example `web/core/lib` or `vendor/drupal`, or `.` for everything) into `.ddev/module-developer/variant-copies/<module>/<variant>/<path>`. The command creates that folder with a `.gitignore` that ignores everything in it. Links back to your module are rewritten so they resolve from the copy, on the host too. Copies are synced to the host like the rest of the project (by Mutagen, if you use it), so copying a whole build (several hundred MB) takes a while. Delete the folder when you're done.
+
+**Where builds live.** `/var/lib/module-developer/<module>/<variant>/` in the module-developer volume (see below). There is one build per module and variant; switching branches makes it stale, and rebuilding replaces it.
 
 ### Variants in `ddev checks`
 
-`ddev checks` reads the same opt-ins. Variants can't be built yet, so each opted-in variant is listed as a `-` line in the summary, one for each CI job the variant has, after the site's own job of that tool. Previous minor has no phpstan job in CI, so it gets a PHPUnit line only:
+`ddev checks` reads the same opt-ins. It doesn't run variants yet, and it never builds one, so each opted-in variant is listed as a `-` line in the summary (still `(not built)`, even after `ddev variants build`), one for each CI job the variant has, after the site's own job of that tool. Previous minor has no phpstan job in CI, so it gets a PHPUnit line only:
 
 ```
   ⚠  PHPStan  (warning — allowed to fail by default, as in CI; --strict makes this ✗)
@@ -409,7 +461,7 @@ When the download fails (no network, or git.drupalcode.org is down), the cache i
 
 ### The module-developer volume
 
-The cache, and later the variant builds, live in a Docker volume named `<project>-module-developer`, mounted in the web container at `/var/lib/module-developer`. It isn't in your project directory, so nothing in it is synced to the host (no Mutagen traffic) or seen by git, and it survives `ddev restart`.
+The cache and the variant builds live in a Docker volume named `<project>-module-developer`, mounted in the web container at `/var/lib/module-developer`. It isn't in your project directory, so nothing in it is synced to the host (no Mutagen traffic) or seen by git, and it survives `ddev restart`.
 
 - `ddev delete` removes it along with the project.
 - `ddev add-on remove module-developer` removes it when the project is stopped. While the project is running, its web container still holds the volume, and Docker won't remove it. In a terminal, removal then asks whether to **stop** the project now and remove the volume, **retry** (after you've stopped it yourself), or **leave** it (the default). Without a terminal (CI, scripts) it is left. A volume that's left is not removed by `ddev restart`; remove it afterwards with:

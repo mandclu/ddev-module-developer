@@ -235,15 +235,43 @@ and shown as `-` in the summary. Does not affect the exit status.
 | `SKIP_CSPELL`         | `cspell`         |
 | `SKIP_PHPUNIT`        | `phpunit`        |
 
-**`_ALLOW_FAILURE` variables** — a job whose allow_failure flag is truthy shows
-failures as `⚠` (warnings) instead of `✗` (hard failures). If every failure in the
-run was a warning, `checks` exits 0 with `Result: passed with warnings`. If any hard
-failure occurred, it exits 1 with `Result: FAILED`.
+**allow_failure** — a failing job shows as `⚠` (warning) or `✗` (hard failure).
+If every failure in the run was a warning, `checks` exits 0 with
+`Result: passed with warnings`. If any hard failure occurred, it exits 1 with
+`Result: FAILED`. `_allow_failure <job> <VAR> <default> [<use_global>]` decides,
+mirroring the rules in upstream `includes/include.drupalci.main.yml`; first match
+wins:
 
-Per-tool variables (`_PHPCS_ALLOW_FAILURE`, `_PHPSTAN_ALLOW_FAILURE`, etc.) take
-precedence over the global `_ALL_VALIDATE_ALLOW_FAILURE`, matching the precedence
-rules of the GitLab CI pipeline. Bonus checks always use allow_failure = 0; they have
-no GitLab CI job counterpart and therefore no CI variable.
+1. the per-tool variable (`_PHPCS_ALLOW_FAILURE` etc.), only when `"1"` or `"0"`
+2. `_ALL_VALIDATE_ALLOW_FAILURE`, only when `"1"` or `"0"`; validate jobs only,
+   not phpunit
+3. the job-level `allow_failure: true|false` in the active `.gitlab-ci.yml`, read
+   with `ddev_module_developer_ci_job_allow_failure`. The `{exit_codes: …}` form
+   reads as nothing and falls through, because local exit codes don't correspond
+   to a CI job's
+4. the template default: `1` for `phpcs`, `phpstan`, `eslint`, `stylelint` and
+   `cspell` (job-level `allow_failure: true` upstream; phpstan via
+   `.phpstan-base`); `0` for `composer-lint` and `phpunit`
+
+The job names passed are the upstream ones: `composer-lint`, `phpcs`, `phpstan`,
+`eslint`, `stylelint`, `cspell`, `phpunit`. Only the plain job is read; a key on a
+variant job (`phpunit (previous minor)`) doesn't apply to the site run.
+
+**`--strict` / `--no-strict` / `MODULE_DEVELOPER_STRICT`** — strict mode turns only
+step 4 into `0` (shown as `✗ … (--strict; CI allows this failure by default)`).
+Explicit project settings in steps 1–3 still give `⚠`. A flag beats the variable.
+`MODULE_DEVELOPER_STRICT` is read from the environment (set under
+`web_environment`), not from `.gitlab-ci.yml`.
+
+**`_PHPUNIT_ALLOW_FAILURE`** has no upstream counterpart. It is a deprecated alias
+in step 1 for phpunit; when it is set, `checks` prints a notice pointing to
+`allow_failure:` on the `phpunit:` job. Bonus checks always use allow_failure = 0;
+they have no GitLab CI job counterpart.
+
+**Flags** — the argument loop records each flag as `""` (not given), `"0"` or `"1"`
+and resolves it against its `MODULE_DEVELOPER_*` variable afterwards, so later
+settings follow the same pattern. Unknown `--*` flags are ignored, for
+compatibility.
 
 ### Exit codes
 - `0` — all checks passed (or all failures were warnings)

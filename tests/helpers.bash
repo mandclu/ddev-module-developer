@@ -19,17 +19,18 @@ remove_fixture() {
   rm -rf "${TESTDIR}/web/modules/custom/${1}"
 }
 
-# Create an executable test binary that prints a sentinel, cwd, and arguments.
-# Usage: make_shim <path> <label>
+# Create an executable test binary that prints a sentinel, cwd, and arguments,
+# then exits with <exit-code> (default 0).
+# Usage: make_shim <path> <label> [<exit-code>]
 make_shim() {
-  local path="${1}" label="${2}"
+  local path="${1}" label="${2}" code="${3:-0}"
   mkdir -p "$(dirname "${path}")"
   cat > "${path}" <<SHIM
 #!/usr/bin/env bash
 echo "${label}"
 echo "PWD:\$(pwd)"
 echo "ARGS:\$*"
-exit 0
+exit ${code}
 SHIM
   chmod +x "${path}"
 }

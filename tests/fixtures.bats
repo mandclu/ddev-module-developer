@@ -282,9 +282,19 @@ YAML
   assert_output --partial "Result: passed"
 }
 
-@test "checks: exits 1 on dirty_module when CI checks fail" {
+@test "checks: lint failures on dirty_module are warnings by default, as in CI" {
+  # dirty_module has no PHP syntax errors, so PHP Lint passes; every other
+  # failure is from a job CI allows to fail by default.
   run ddev checks web/modules/custom/dirty_module
+  assert_success
+  assert_output --partial "⚠  PHP CodeSniffer"
+  assert_output --partial "Result: passed with warnings"
+}
+
+@test "checks: exits 1 on dirty_module with --strict" {
+  run ddev checks --strict web/modules/custom/dirty_module
   assert_failure
+  assert_output --partial "  ✗  PHP CodeSniffer  (--strict"
   assert_output --partial "Result: FAILED"
 }
 

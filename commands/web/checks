@@ -2,8 +2,8 @@
 #ddev-generated
 
 ## Description: Run all Drupal GitLab CI code quality checks locally
-## Usage: checks [--bonus] [path]
-## Example: "ddev checks" or "ddev checks --bonus web/modules/custom/mymodule"
+## Usage: checks [--bonus] [--strict|--no-strict] [path]
+## Example: "ddev checks" or "ddev checks --bonus web/modules/custom/mymodule" or "ddev checks --strict"
 ## ExecRaw: true
 ## HostWorkingDir: true
 
@@ -22,16 +22,35 @@ source /mnt/ddev_config/module-developer/lib/init.sh
 # Argument parsing
 # ---------------------------------------------------------------------------
 
+# Each setting has a flag and, where it makes sense, a MODULE_DEVELOPER_*
+# variable (set under web_environment). A flag always beats its variable, so
+# flags are recorded as "" (not given) / "0" / "1" and resolved afterwards.
+# Add new flags as another case below; unknown flags are ignored so that
+# scripts written for a newer version keep working.
+
 BONUS=0
 TARGET="."
+STRICT_FLAG=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --bonus) BONUS=1 ;;
-    --*)     ;; # Ignore unrecognised flags.
-    *)       TARGET="$1" ;;
+    --bonus)     BONUS=1 ;;
+    --strict)    STRICT_FLAG=1 ;;
+    --no-strict) STRICT_FLAG=0 ;;
+    --*)         ;; # Ignore unrecognised flags.
+    *)           TARGET="$1" ;;
   esac
   shift
 done
+
+# --strict: a check that CI allows to fail only by the template's default
+# (no explicit project setting) is reported as ✗ instead of ⚠.
+if [ -n "${STRICT_FLAG}" ]; then
+  STRICT="${STRICT_FLAG}"
+elif [ "${MODULE_DEVELOPER_STRICT:-0}" = "1" ]; then
+  STRICT=1
+else
+  STRICT=0
+fi
 
 # ---------------------------------------------------------------------------
 # .gitlab-ci.yml helpers
@@ -55,17 +74,39 @@ _is_skip() {
   [ "${val}" = "1" ] && echo 1 || echo 0
 }
 
-# Echo "1" when the job's allow_failure flag is enabled.
-# Per-tool variable (_PHPCS_ALLOW_FAILURE etc.) takes precedence over the
-# global _ALL_VALIDATE_ALLOW_FAILURE, matching GitLab CI precedence rules.
+# _allow_failure <job> <VAR> <default:0|1> [<use_global:0|1>]
+#   Echo "<0|1>:<source>": whether the job's failures are warnings, and what
+#   decided it. Mirrors the Drupal GitLab Templates rules, first match wins:
+#     1. the per-tool variable, when it is "1" or "0" (other values are
+#        ignored, as the upstream rules only test for those two)
+#     2. _ALL_VALIDATE_ALLOW_FAILURE, "1" or "0" (validate jobs only)
+#     3. the job-level `allow_failure: true|false` on <job> in the active
+#        .gitlab-ci.yml (the `{exit_codes: …}` form isn't a scalar, reads as
+#        nothing and falls through to the default)
+#     4. the template's job-level default; under --strict this becomes 0
+#   <source> is the variable name, "job" or "default"/"strict".
 _allow_failure() {
-  local per_tool; per_tool="$(_ci_var "${1}")"
-  if [ -n "${per_tool}" ]; then
-    [ "${per_tool}" = "1" ] && echo 1 || echo 0
-    return
+  local job="${1}" var="${2}" default="${3}" use_global="${4:-1}" val
+  val="$(_ci_var "${var}")"
+  case "${val}" in
+    1|0) echo "${val}:${var}"; return ;;
+  esac
+  if [ "${use_global}" = "1" ]; then
+    val="$(_ci_var _ALL_VALIDATE_ALLOW_FAILURE)"
+    case "${val}" in
+      1|0) echo "${val}:_ALL_VALIDATE_ALLOW_FAILURE"; return ;;
+    esac
   fi
-  local global; global="$(_ci_var _ALL_VALIDATE_ALLOW_FAILURE)"
-  [ "${global}" = "1" ] && echo 1 || echo 0
+  val="$(ddev_module_developer_ci_job_allow_failure "${CI_YML}" "${job}")"
+  case "${val}" in
+    true)  echo "1:job ${job}"; return ;;
+    false) echo "0:job ${job}"; return ;;
+  esac
+  if [ "${default}" = "1" ] && [ "${STRICT}" = "1" ]; then
+    echo "0:strict"
+  else
+    echo "${default}:default"
+  fi
 }
 
 # ---------------------------------------------------------------------------
@@ -79,41 +120,53 @@ skip_count=0
 results=()
 
 # ---------------------------------------------------------------------------
-# run_check <label> <allow:0|1> <script> [args...]
+# run_check <label> <allow> <script> [args...]
 #   Runs a command script and records pass / warn (allow_failure) / fail.
+#   <allow> is "0", "1", or "<0|1>:<source>" as printed by _allow_failure.
 # ---------------------------------------------------------------------------
 
 run_check() {
-  local label="${1}" allow="${2}" script="${3}"
+  local label="${1}" allow="${2%%:*}" source="" script="${3}"
+  case "${2}" in *:*) source="${2#*:}" ;; esac
   shift 3
   printf "\n── %s ─────────────────────────────────────────────\n" "${label}"
   if bash "${COMMANDS_DIR}/${script}" "$@"; then
     results+=("  ✓  ${label}")
     pass=$((pass + 1))
   elif [ "${allow}" = "1" ]; then
-    results+=("  ⚠  ${label}  (warning — allow_failure is set)")
+    case "${source}" in
+      default) results+=("  ⚠  ${label}  (warning — allowed to fail by default, as in CI; --strict makes this ✗)") ;;
+      job\ *)  results+=("  ⚠  ${label}  (warning — allow_failure: true on the '${source#job }' job)") ;;
+      ?*)      results+=("  ⚠  ${label}  (warning — allow_failure is set: ${source})") ;;
+      *)       results+=("  ⚠  ${label}  (warning — allow_failure is set)") ;;
+    esac
     warn=$((warn + 1))
   else
-    results+=("  ✗  ${label}")
+    if [ "${source}" = "strict" ]; then
+      results+=("  ✗  ${label}  (--strict; CI allows this failure by default)")
+    else
+      results+=("  ✗  ${label}")
+    fi
     fail=$((fail + 1))
   fi
 }
 
 # ---------------------------------------------------------------------------
-# ci_check <label> <SKIP_VAR> <ALLOW_VAR> <script> [args...]
+# ci_check <label> <SKIP_VAR> <job> <ALLOW_VAR> <default:0|1> <script> [args...]
 #   Skips when the SKIP variable is truthy; otherwise delegates to run_check
-#   with the computed allow_failure flag.
+#   with the computed allow_failure flag. <job> is the Drupal GitLab Templates
+#   job name, for reading a job-level `allow_failure:`.
 # ---------------------------------------------------------------------------
 
 ci_check() {
-  local label="${1}" skip_var="${2}" allow_var="${3}" script="${4}"
-  shift 4
+  local label="${1}" skip_var="${2}" job="${3}" allow_var="${4}" default="${5}" script="${6}"
+  shift 6
   if [ "$(_is_skip "${skip_var}")" = "1" ]; then
     results+=("  -  ${label}  (skipped — ${skip_var})")
     skip_count=$((skip_count + 1))
     return
   fi
-  run_check "${label}" "$(_allow_failure "${allow_var}")" "${script}" "$@"
+  run_check "${label}" "$(_allow_failure "${job}" "${allow_var}" "${default}")" "${script}" "$@"
 }
 
 # ---------------------------------------------------------------------------
@@ -126,6 +179,13 @@ if [ -n "${CI_YML}" ]; then
 else
   printf "CI settings from: (no .gitlab-ci.yml found)\n"
 fi
+if [ "${STRICT}" = "1" ]; then
+  printf "Strict mode: failures CI allows only by default are reported as ✗\n"
+fi
+# _PHPUNIT_ALLOW_FAILURE has no counterpart in the Drupal GitLab Templates.
+if [ -n "$(_ci_var _PHPUNIT_ALLOW_FAILURE)" ]; then
+  printf "Deprecated: _PHPUNIT_ALLOW_FAILURE is not a Drupal GitLab CI variable. Set 'allow_failure: true' on the 'phpunit:' job in .gitlab-ci.yml instead.\n"
+fi
 
 # PHP Lint — skip gracefully when parallel-lint is not installed. The binary
 # is installed at container build time; an older image may not have it yet.
@@ -137,13 +197,17 @@ elif ! command -v parallel-lint >/dev/null 2>&1 && \
   results+=("  -  PHP Lint  (skipped — parallel-lint not installed; run 'ddev restart')")
   skip_count=$((skip_count + 1))
 else
-  run_check "PHP Lint" "$(_allow_failure _COMPOSER_LINT_ALLOW_FAILURE)" parallel-lint "${TARGET}"
+  run_check "PHP Lint" "$(_allow_failure composer-lint _COMPOSER_LINT_ALLOW_FAILURE 0)" parallel-lint "${TARGET}"
 fi
-ci_check "PHP CodeSniffer" SKIP_PHPCS          _PHPCS_ALLOW_FAILURE          phpcs          "${TARGET}"
-ci_check "PHPStan"         SKIP_PHPSTAN        _PHPSTAN_ALLOW_FAILURE        phpstan        "${TARGET}"
-ci_check "ESLint"          SKIP_ESLINT         _ESLINT_ALLOW_FAILURE         eslint         "${TARGET}"
-ci_check "Stylelint"       SKIP_STYLELINT      _STYLELINT_ALLOW_FAILURE      stylelint      "${TARGET}/**/*.css"
-ci_check "CSpell"          SKIP_CSPELL         _CSPELL_ALLOW_FAILURE         cspell         "${TARGET}"
+# Job names and defaults follow includes/include.drupalci.main.yml in Drupal
+# GitLab Templates: phpcs, phpstan (via .phpstan-base), eslint, stylelint and
+# cspell have job-level `allow_failure: true`; composer-lint has none.
+#        label             skip variable   job        allow variable            default script
+ci_check "PHP CodeSniffer" SKIP_PHPCS      phpcs      _PHPCS_ALLOW_FAILURE      1       phpcs     "${TARGET}"
+ci_check "PHPStan"         SKIP_PHPSTAN    phpstan    _PHPSTAN_ALLOW_FAILURE    1       phpstan   "${TARGET}"
+ci_check "ESLint"          SKIP_ESLINT     eslint     _ESLINT_ALLOW_FAILURE     1       eslint    "${TARGET}"
+ci_check "Stylelint"       SKIP_STYLELINT  stylelint  _STYLELINT_ALLOW_FAILURE  1       stylelint "${TARGET}/**/*.css"
+ci_check "CSpell"          SKIP_CSPELL     cspell     _CSPELL_ALLOW_FAILURE     1       cspell    "${TARGET}"
 
 # ---------------------------------------------------------------------------
 # Phase 2: Bonus checks — not part of Drupal GitLab CI, enabled via --bonus
@@ -173,7 +237,10 @@ elif [ ! -f "${BOOTSTRAP}" ] || [ ! -d "${MINK_DIR}" ]; then
   results+=("  -  PHPUnit  (skipped — Drupal test bootstrap not installed)")
   skip_count=$((skip_count + 1))
 else
-  run_check "PHPUnit" "$(_allow_failure _PHPUNIT_ALLOW_FAILURE)" phpunit "${TARGET}"
+  # phpunit isn't a validate job, so _ALL_VALIDATE_ALLOW_FAILURE doesn't apply
+  # (as in CI). The deprecated _PHPUNIT_ALLOW_FAILURE alias still beats the
+  # job-level key; the template default is a hard failure.
+  run_check "PHPUnit" "$(_allow_failure phpunit _PHPUNIT_ALLOW_FAILURE 0 0)" phpunit "${TARGET}"
 fi
 
 # ---------------------------------------------------------------------------

@@ -26,7 +26,8 @@ there.
 
 - [x] Step 1: read the right `.gitlab-ci.yml`, with a proper YAML reader
   — commit "Read the active .gitlab-ci.yml with yq, walking up from the target"; yq v4.54.3 verified; additions: `checks` prints `CI settings from: …`, unparseable files warn and are ignored, starts outside `${DDEV_APPROOT}` find nothing.
-- [ ] Step 2: match CI's allow-failure defaults; add `--strict`
+- [x] Step 2: match CI's allow-failure defaults; add `--strict`
+  — commit "Match Drupal CI's allow-failure defaults in checks; add --strict"; job names checked against upstream `default-ref` (36d594cc); additions: `_ALL_VALIDATE_ALLOW_FAILURE` no longer applies to phpunit (as upstream), only `"1"`/`"0"` are decisive, `{exit_codes: …}` falls through to the default.
 - [ ] Step 3: resolve upstream versions; builds volume; read-only `ddev variants list`
 - [ ] Step 4: `checks` reports opted-in variants; honours `OPT_IN_TEST_CURRENT=0`
 - [ ] Step 5: environment-version warnings
@@ -785,3 +786,6 @@ git submodule update --init
   config's staged `node_modules` symlink resolves plugins. In the same runs,
   `checks` also reported "parallel-lint not installed", which points to a stale
   image in the test projects.
+  Since Step 2, "checks: exits 0 on clean_module when all applicable CI
+  checks pass" passes again, but only because the stylelint failure is now a
+  default ⚠; it should fail again (or run with `--strict`) once this is looked at.

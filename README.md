@@ -125,7 +125,7 @@ under the project root.
 4. **ESLint** — JavaScript and YAML formatting.
 5. **Stylelint** — CSS/SCSS validation.
 6. **CSpell** — spell checking.
-7. **PHPUnit** — unit and functional tests, but only when all preceding checks pass and the Drupal test bootstrap is installed. Automatically skipped otherwise.
+7. **PHPUnit** — unit and functional tests, but only when no preceding check failed hard (warnings don't count) and the Drupal test bootstrap is installed. Automatically skipped otherwise.
 
 Each tool prints its normal output inline. At the end, a summary shows the result for every check:
 
@@ -142,7 +142,9 @@ Each tool prints its normal output inline. At the end, a summary shows the resul
 Result: passed  (1 skipped, 6 passed)
 ```
 
-`ddev checks` exits 0 when all checks pass and 1 when any check fails.
+`ddev checks` exits 0 when every check passes or every failure is a warning (`⚠`), and 1 when any check fails hard (`✗`). As in CI, most lint failures are warnings by default; see [Warnings and allow_failure](#warnings-and-allow_failure) and `--strict`.
+
+> **Behaviour change: default exit codes.** Earlier versions of `ddev checks` treated every failure as `✗` unless an `_*_ALLOW_FAILURE` variable said otherwise, so a phpcs, phpstan, eslint, stylelint or cspell failure made `ddev checks` exit 1. These jobs are allowed to fail by default in Drupal GitLab CI, so they are now `⚠` and `ddev checks` exits 0 when they are the only failures. PHP Lint and PHPUnit still fail hard. To keep the old behaviour, pass `--strict` or set `MODULE_DEVELOPER_STRICT=1` (see [Strict mode](#strict-mode)). Also changed: `_ALL_VALIDATE_ALLOW_FAILURE` no longer applies to PHPUnit (it doesn't in CI), and `_PHPUNIT_ALLOW_FAILURE` is deprecated in favour of a job-level `allow_failure:` on `phpunit:`.
 
 
 ### Which `.gitlab-ci.yml` is used
@@ -151,7 +153,7 @@ The commands read CI settings (`SKIP_*`, `_*_ALLOW_FAILURE`, `_*_EXTRA`, `_CSPEL
 
 So `ddev checks web/modules/custom/mymodule`, run from the project root, uses `web/modules/custom/mymodule/.gitlab-ci.yml` when the module has one, and the project root's `.gitlab-ci.yml` only when it doesn't. The two files are never combined. `ddev checks` prints the file it used (`CI settings from: …`) before the first check.
 
-The file is read as YAML, so quoted values, trailing comments, the `NAME: {value: …, description: …}` form and GitLab's `!reference [...]` tags all work. Only the top-level `variables:` block counts; a variable set under a job doesn't. `$VAR` references aren't expanded, and variables set in the GitLab UI aren't visible locally. A file that isn't valid YAML is reported and ignored.
+The file is read as YAML, so quoted values, trailing comments, the `NAME: {value: …, description: …}` form and GitLab's `!reference [...]` tags all work. Only the top-level `variables:` block counts; a variable set under a job doesn't. (`ddev checks` also reads each job's own `allow_failure:`; see [Warnings and allow_failure](#warnings-and-allow_failure).) `$VAR` references aren't expanded, and variables set in the GitLab UI aren't visible locally. A file that isn't valid YAML is reported and ignored.
 
 > **Behaviour change.** Earlier versions of `ddev checks` read only the project root's `.gitlab-ci.yml`. `cspell`, `eslint`, `parallel-lint` and `stylelint` read only the one in the current directory. Both now use the lookup above. If you relied on the root file while checking a module that has its own `.gitlab-ci.yml`, move those settings into the module's file.
 
@@ -173,21 +175,64 @@ Bonus checks run after the CI checks and do not affect the phpunit gate. They ar
 
 ### Warnings and allow_failure
 
-Some projects configure certain CI jobs to allow failure (for example, during a transition period). This add-on respects the same variables the Drupal GitLab CI pipeline uses. Set them in the `variables:` block of your `.gitlab-ci.yml`:
+`ddev checks` decides whether a failing check is a warning (`⚠`) or a hard failure (`✗`) the same way the Drupal GitLab CI pipeline does. A warning doesn't change the exit code: if every failure was a warning, `ddev checks` exits 0 with `Result: passed with warnings`.
 
-| Variable | Effect |
+**Defaults.** In the Drupal GitLab Templates, the `phpcs`, `phpstan`, `eslint`, `stylelint` and `cspell` jobs have `allow_failure: true`, so their failures are warnings unless your project says otherwise. `composer-lint` (PHP Lint) and `phpunit` don't, so their failures are hard failures.
+
+**Variables.** Set these in the `variables:` block of your `.gitlab-ci.yml`. Only `"1"` and `"0"` have an effect, as in CI:
+
+| Variable | Job |
 |---|---|
-| `_ALL_VALIDATE_ALLOW_FAILURE: "1"` | All CI validation checks show failures as warnings |
-| `_PHPCS_ALLOW_FAILURE: "1"` | phpcs failures show as warnings |
-| `_PHPSTAN_ALLOW_FAILURE: "1"` | phpstan failures show as warnings |
-| `_ESLINT_ALLOW_FAILURE: "1"` | eslint failures show as warnings |
-| `_STYLELINT_ALLOW_FAILURE: "1"` | stylelint failures show as warnings |
-| `_CSPELL_ALLOW_FAILURE: "1"` | cspell failures show as warnings |
-| `_PHPUNIT_ALLOW_FAILURE: "1"` | phpunit failures show as warnings |
+| `_ALL_VALIDATE_ALLOW_FAILURE` | All validate jobs: PHP Lint, phpcs, phpstan, eslint, stylelint, cspell (not phpunit) |
+| `_COMPOSER_LINT_ALLOW_FAILURE` | PHP Lint (`composer-lint`) |
+| `_PHPCS_ALLOW_FAILURE` | `phpcs` |
+| `_PHPSTAN_ALLOW_FAILURE` | `phpstan` |
+| `_ESLINT_ALLOW_FAILURE` | `eslint` |
+| `_STYLELINT_ALLOW_FAILURE` | `stylelint` |
+| `_CSPELL_ALLOW_FAILURE` | `cspell` |
 
-When a check is configured to allow failure and it fails, it shows as `⚠` in the summary. If every failure was a warning (no hard failures), `ddev checks` exits 0 with `Result: passed with warnings`.
+`"1"` makes that job's failures warnings; `"0"` makes them hard failures, overriding the default.
 
-Per-tool variables take precedence over `_ALL_VALIDATE_ALLOW_FAILURE`, matching how GitLab CI applies these settings.
+**Job-level `allow_failure:`.** You can also set `allow_failure:` on the job itself, in either direction, using the CI job names `composer-lint`, `phpcs`, `phpstan`, `eslint`, `stylelint`, `cspell` and `phpunit`:
+
+```yaml
+phpcs:
+  allow_failure: false
+phpunit:
+  allow_failure: true
+```
+
+Only `true` and `false` are understood. GitLab's `allow_failure: {exit_codes: …}` form can't be matched against the local tools' exit codes, so it is treated as not set and the job's default applies (under `--strict`, that is a hard failure).
+
+**Precedence**, first match wins, matching the rules in the Drupal GitLab Templates:
+
+1. The per-tool variable (`_PHPCS_ALLOW_FAILURE` etc.)
+2. `_ALL_VALIDATE_ALLOW_FAILURE` (not for phpunit)
+3. The job-level `allow_failure:` in the active `.gitlab-ci.yml`
+4. The template default (above)
+
+**`_PHPUNIT_ALLOW_FAILURE` is deprecated.** It isn't a Drupal GitLab CI variable. It still works (and takes precedence over a job-level key on `phpunit:`), but `ddev checks` prints a notice. Use `allow_failure: true` on the `phpunit:` job instead, which CI also understands.
+
+The summary line says why a failure was a warning, for example `(warning — allowed to fail by default, as in CI; --strict makes this ✗)` or `(warning — allow_failure is set: _PHPCS_ALLOW_FAILURE)`.
+
+
+### Strict mode
+
+`--strict` reports a failure as `✗` when the only reason it would be a warning is the template default. Anything your project set explicitly (a `"1"` variable, or a job-level `allow_failure: true`) is still a warning. This matches how earlier versions of `ddev checks` treated these jobs, and is useful when you want lint failures to fail a local pre-commit or pre-push hook.
+
+```sh
+ddev checks --strict
+ddev checks --strict web/modules/custom/mymodule
+```
+
+To make it the default, set `MODULE_DEVELOPER_STRICT=1` under `web_environment`, then run `ddev restart`:
+
+```yaml
+web_environment:
+  - MODULE_DEVELOPER_STRICT=1
+```
+
+Put this in `.ddev/config.yaml` for the whole team, in `.ddev/config.local.yaml` for just you on this project (DDEV gitignores that file), or in `~/.ddev/global_config.yaml` for you on every project. `--no-strict` turns it off for one run; a flag always beats the variable.
 
 
 ### Skipping checks

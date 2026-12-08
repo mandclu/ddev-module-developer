@@ -771,3 +771,17 @@ git submodule update --init
 - Previous major's PHP 8.1, expected to resolve itself when upstream moves to
   Drupal 12.
 - Nightwatch variants.
+- **Follow up: stylelint can't find `stylelint-order` in the bats test
+  projects.** Found while doing Step 1 (December 2026); it was already failing
+  before Step 1 (reproduced at `9453abc`). Five tests fail with
+  `ConfigurationError: Could not find "stylelint-order"`: in `fixtures.bats`,
+  "stylelint: clean CSS passes and exits 0", "checks: exits 0 on clean_module
+  when all applicable CI checks pass" and "checks-fixes: exits 0 on
+  clean_module with all three fixers passing"; plus "stylelint: no pattern
+  from clean module ignores dirty sibling module" and "checks-fixes: no path
+  from clean module targets the current module and exits 0". The Dockerfile
+  installs `stylelint-order` globally, and it is present in an existing
+  project's image, so suspect the test projects' image or how the bundled
+  config's staged `node_modules` symlink resolves plugins. In the same runs,
+  `checks` also reported "parallel-lint not installed", which points to a stale
+  image in the test projects.

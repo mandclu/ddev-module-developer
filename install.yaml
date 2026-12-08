@@ -21,6 +21,7 @@ project_files:
   - docker-compose.module-developer.yaml
   - module-developer/lib/init.sh
   - module-developer/lib/ci-versions.sh
+  - module-developer/scripts/remove-volume.sh
   - module-developer/config/phpcs.xml
   - module-developer/config/phpstan.neon
   - module-developer/config/phpmd-ruleset.xml
@@ -62,17 +63,7 @@ post_install_actions:
 removal_actions:
   - |
     #ddev-description: Remove the module-developer volume
-    VOLUME="${DDEV_SITENAME}-module-developer"
-    if docker volume inspect "${VOLUME}" >/dev/null 2>&1; then
-      if docker volume rm "${VOLUME}" >/dev/null 2>&1; then
-        echo "Removed Docker volume ${VOLUME}."
-      else
-        echo "Docker volume ${VOLUME} is still in use by this project's web container, so it was not removed."
-        echo "After 'ddev restart' (or 'ddev stop'), remove it with:"
-        echo "  docker volume rm ${VOLUME}"
-        echo "'ddev delete' also removes it."
-      fi
-    fi
+    bash module-developer/scripts/remove-volume.sh
   - |
     #ddev-description: Remind user to restart after removal
     echo "ddev-module-developer removed. Run 'ddev restart' to rebuild the container."

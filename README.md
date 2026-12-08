@@ -314,7 +314,7 @@ next-major       no        main-dev       8.5   dev        not built
 ```
 
 - **Versions are never built into the add-on.** The `CORE_*` and PHP values are edited by hand upstream, in the templates' `include.drupalci.hidden-variables.yml`, and move with every Drupal release. `ddev variants list` downloads that file and `include.drupalci.variables.yml` from [git.drupalcode.org](https://git.drupalcode.org/project/gitlab_templates) for the templates ref your project uses, then applies your `.gitlab-ci.yml` on top.
-- **Templates ref.** `_GITLAB_TEMPLATES_REF` in your `.gitlab-ci.yml` if set, else a ref pinned on the templates `include:` (`ref: '1.17.1'`, or the ref in a `remote:` URL), else `default-ref`.
+- **Templates ref.** As in a push or merge-request pipeline: the ref pinned on the templates `include:` (`ref: '1.17.1'`, or the ref in a `remote:` URL), else `default-ref`. An issue-fork `project:` on the include is used too. `_GITLAB_TEMPLATES_REF` and `_GITLAB_TEMPLATES_REPO` set in `.gitlab-ci.yml` are ignored, as they are in CI except in manual, scheduled and triggered pipelines; the output notes it when your file sets them.
 - **Your overrides.** Top-level variables (for example `CORE_NEXT_MINOR`, `_TARGET_PHP`, `OPT_IN_TEST_*`) and `variables:` on a `composer (…)` job (for example `DRUPAL_CORE` or `PHP_VERSION` under `composer (next minor):`) are applied the way GitLab does: `$VAR` references are expanded, and a job's own variables beat top-level ones. That means a top-level `DRUPAL_CORE` doesn't change any variant, because every `composer` job sets its own; set it on the job instead.
 - **NOTE column.** Why CI wouldn't run the variant even when you opt in (`CORE_PREVIOUS_MINOR is blank`, `CORE_PHP_MAX equals CORE_PHP_MIN`), or why it can't run here (`PHP 8.1 not in image`: the web container has no `php8.1`. Which PHP versions it has depends on your DDEV version).
 - **STATUS** is always `not built` for now. Building and running variants locally comes in a later release.
@@ -335,7 +335,7 @@ When the download fails (no network, or git.drupalcode.org is down), the cache i
 The cache, and later the variant builds, live in a Docker volume named `<project>-module-developer`, mounted in the web container at `/var/lib/module-developer`. It isn't in your project directory, so nothing in it is synced to the host (no Mutagen traffic) or seen by git, and it survives `ddev restart`.
 
 - `ddev delete` removes it along with the project.
-- `ddev add-on remove module-developer` removes it when the project is stopped. While the project is running, the web container still holds the volume, so removal prints the command to finish the job after `ddev restart`:
+- `ddev add-on remove module-developer` removes it when the project is stopped. While the project is running, its web container still holds the volume, and Docker won't remove it. In a terminal, removal then asks whether to **stop** the project now and remove the volume, **retry** (after you've stopped it yourself), or **leave** it (the default). Without a terminal (CI, scripts) it is left. A volume that's left is not removed by `ddev restart`; remove it afterwards with:
   ```sh
   docker volume rm <project>-module-developer
   ```

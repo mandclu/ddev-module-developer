@@ -29,7 +29,7 @@ there.
 - [x] Step 2: match CI's allow-failure defaults; add `--strict`
   — commit "Match Drupal CI's allow-failure defaults in checks; add --strict"; job names checked against upstream `default-ref` (36d594cc); additions: `_ALL_VALIDATE_ALLOW_FAILURE` no longer applies to phpunit (as upstream), only `"1"`/`"0"` are decisive, `{exit_codes: …}` falls through to the default.
 - [x] Step 3: resolve upstream versions; builds volume; read-only `ddev variants list`
-  — commit "Resolve upstream CI variant versions; add the module-developer volume and ddev variants list"; upstream read at `default-ref` (36d594cc); changes: volume `${DDEV_SITENAME}-module-developer` at `/var/lib/module-developer`, removal can't delete it while the web container exists (prints the command instead), cache TTL `MODULE_DEVELOPER_UPSTREAM_CACHE_TTL` hours (default 24), bulk/include readers added to init.sh, repo and `remote:` URLs resolved too.
+  — commit "Resolve upstream CI variant versions; add the module-developer volume and ddev variants list"; upstream read at `default-ref` (36d594cc); changes: volume `${DDEV_SITENAME}-module-developer` at `/var/lib/module-developer`, removal asks (on /dev/tty) to stop the project, retry or leave the volume while the web container holds it, and leaves it without a terminal, cache TTL `MODULE_DEVELOPER_UPSTREAM_CACHE_TTL` hours (default 24), bulk/include readers added to init.sh, repo and `remote:` URLs resolved too; ref order changed to include `ref:` then `default-ref` (`_GITLAB_TEMPLATES_REF` in the file ignored with a note).
 - [ ] Step 4: `checks` reports opted-in variants; honours `OPT_IN_TEST_CURRENT=0`
 - [ ] Step 5: environment-version warnings
 - [ ] Step 6: build machinery: `ddev variants build | clean | shell | copy`
@@ -423,8 +423,11 @@ the old behaviour.
 
 **What.**
 - **Resolver:** new `module-developer/lib/ci-versions.sh`.
-  - Resolve the templates ref: `_GITLAB_TEMPLATES_REF` from the active file,
-    else a pinned `include: ref:`, else `default-ref`.
+  - Resolve the templates ref as a push/MR pipeline does: a pinned
+    `include: ref:`, else `default-ref`. `_GITLAB_TEMPLATES_REF` in the file is
+    ignored, with a note (changed with the maintainer after implementation:
+    upstream documents it as ignored outside manual/scheduled/triggered
+    pipelines).
   - Download `hidden-variables.yml` and `variables.yml` for that ref.
   - Apply the project's overrides: top-level `CORE_*`, `_TARGET_PHP`,
     `_TARGET_DB_*`, `OPT_IN_*`, and job-level `DRUPAL_CORE` / `PHP_VERSION`

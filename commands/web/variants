@@ -73,6 +73,10 @@ case "${DDEV_MODULE_DEVELOPER_TEMPLATES_REF_SOURCE}" in
   default) printf ' (default)\n' ;;
   *)       printf ' (from %s)\n' "${DDEV_MODULE_DEVELOPER_TEMPLATES_REF_SOURCE}" ;;
 esac
+if [ -n "${DDEV_MODULE_DEVELOPER_TEMPLATES_IGNORED}" ]; then
+  printf 'Note:             ignoring %s; CI uses it only in manual, scheduled and\n' "${DDEV_MODULE_DEVELOPER_TEMPLATES_IGNORED}"
+  printf '                  triggered pipelines, not on push or merge requests.\n'
+fi
 printf 'Upstream files:   %s\n' "$(ddev_module_developer_ci_versions_source)"
 echo ""
 

@@ -49,7 +49,17 @@ teardown() {
   assert_output --partial "parallel-lint"
 }
 
-@test "remove: the module-developer volume is removed, or explained while in use" {
+# Answer the removal prompt(s) through a pseudo-terminal, as a person would.
+# Usage: _remove_answering <answer> [<answer> ...]
+_remove_answering() {
+  local args=() a
+  for a in "$@"; do
+    args+=("or [l]eave it?" "${a}")
+  done
+  python3 -I "${DIR}/tests/pty-answer.py" "${args[@]}" -- ddev add-on remove module-developer
+}
+
+@test "remove: the module-developer volume is removed, or the user decides while it's in use" {
   set -eu -o pipefail
   local volume="${PROJNAME}-module-developer"
   run ddev add-on get "${DIR}"
@@ -59,16 +69,43 @@ teardown() {
   run docker volume inspect "${volume}"
   assert_success
 
-  # While the web container exists the volume can't be removed; say so.
+  # No terminal: the volume is left, with the command to remove it.
   run ddev add-on remove module-developer
   assert_success
-  assert_output --partial "Docker volume ${volume} is still in use"
+  assert_output --partial "Docker volume ${volume} is still in use by: ddev-${PROJNAME}-web (running)"
   assert_output --partial "docker volume rm ${volume}"
+  refute_output --partial "or [l]eave it?"
   run docker volume inspect "${volume}"
   assert_success
 
-  # With the project stopped, removal deletes it.
+  # A terminal, answering "leave": the same, and the project keeps running.
   run ddev add-on get "${DIR}"
+  assert_success
+  run _remove_answering l
+  assert_success
+  assert_output --partial "Left Docker volume ${volume} in place."
+  run docker volume inspect "${volume}"
+  assert_success
+  run docker inspect -f '{{.State.Running}}' "ddev-${PROJNAME}-web"
+  assert_output "true"
+
+  # "retry" while still running asks again; then "stop" stops the project
+  # and removes the volume.
+  run ddev add-on get "${DIR}"
+  assert_success
+  run _remove_answering r s
+  assert_success
+  assert_output --partial "Still in use by: ddev-${PROJNAME}-web (running)"
+  assert_output --partial "Removed Docker volume ${volume}. The project is stopped"
+  run docker volume inspect "${volume}"
+  assert_failure
+
+  # Project stopped: removed with no question.
+  run ddev add-on get "${DIR}"
+  assert_success
+  run ddev start -y
+  assert_success
+  run docker volume inspect "${volume}"
   assert_success
   run ddev stop
   assert_success

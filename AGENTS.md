@@ -19,6 +19,7 @@ module-developer/
   config/           # Bundled default configs for each tool
   lib/              # init.sh — sourced by every command before it reads "$@"
                     # ci-versions.sh — resolves CI variant versions (sourced by `variants`)
+  scripts/          # remove-volume.sh — run on the host by removal_actions
 web-build/
   Dockerfile        # Installs all tools at container-build time
 docker-compose.module-developer.yaml  # The project-scoped module-developer volume
@@ -454,10 +455,15 @@ any variable expanded as a variant's composer job (or the globals) sees it.
   names, the variable *references* each job sets, the `.opt-in-*-rule` and
   `.check-max-php-version-rule` conditions), as read at `default-ref` commit
   `36d594cc`. Re-check it when upstream changes those jobs.
-- **Templates ref:** `_GITLAB_TEMPLATES_REF` (top-level, literal), else a
-  literal `ref:` on the gitlab_templates `include:` (or the ref in a `remote:`
-  URL), else `default-ref`. The repo resolves the same way
-  (`_GITLAB_TEMPLATES_REPO`, the include's `project:`, `project/gitlab_templates`).
+- **Templates ref, as a push/MR pipeline:** a literal `ref:` on the
+  gitlab_templates `include:` (or the ref in a `remote:` URL), else
+  `default-ref`. The repo: the include's literal `project:`, else
+  `project/gitlab_templates`. `_GITLAB_TEMPLATES_REF` / `_GITLAB_TEMPLATES_REPO`
+  in `.gitlab-ci.yml` are ignored (upstream `variables.yml`: "otherwise ignored
+  due to the priority of global variables"; drupal.org appears to set them at
+  instance level), so the template's `ref: $_GITLAB_TEMPLATES_REF` means
+  `default-ref`. When the file sets them, `DDEV_MODULE_DEVELOPER_TEMPLATES_IGNORED`
+  is set and `variants list` prints a note.
 - **Precedence, as GitLab:** upstream files < `main.yml` globals
   (`PHP_VERSION: $_TARGET_PHP`, `DRUPAL_CORE: $CORE_STABLE`) < project top-level
   `variables:` < the template job's `variables:` < the project's `variables:` for
@@ -495,10 +501,19 @@ it and git never sees it.
   `/var/lib/module-developer` owned by DDEV's `$uid:$gid` build args (mode
   0775). This only applies when the volume is first created.
 - **Removal.** `ddev delete` removes the volume (it removes every volume with
-  the project's compose label). `ddev add-on remove` runs a `removal_actions`
-  entry that `docker volume rm`s it. That fails while the web container exists
-  ("volume is in use"), so the action then prints the command to run after
-  `ddev restart`; it doesn't stop the project itself.
+  the project's compose label, orphans included). `ddev add-on remove` runs
+  `module-developer/scripts/remove-volume.sh` from a `removal_actions` entry
+  (on the host, cwd `.ddev/`, add-on files still present; keep it bash
+  3.2-compatible). `docker volume rm` fails while any container references the
+  volume, and `ddev restart` without the add-on doesn't remove it, it just
+  orphans it. So when `docker ps -a --filter volume=…` shows users, the script
+  asks on `/dev/tty`: stop the project and remove, retry, or leave (default).
+  It must use `/dev/tty`, because DDEV captures an action's stdout and prints
+  it only when the action ends. Without a terminal it leaves the volume and
+  prints `docker volume rm …`. It never fails the removal.
+- **Action text is a Go template.** DDEV renders `removal_actions` /
+  `post_install_actions` as templates, so `{{…}}` (e.g. a docker `--format`)
+  turns into `<no value>`. Put such commands in a script file.
 
 
 ## `core-js-install` specifics

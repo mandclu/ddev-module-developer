@@ -95,8 +95,11 @@ _md_upstream_path() { printf 'includes/include.drupalci.%s.yml' "$1"; }
 
 DDEV_MODULE_DEVELOPER_TEMPLATES_REPO=""
 DDEV_MODULE_DEVELOPER_TEMPLATES_REF=""
-# Where the ref came from: "_GITLAB_TEMPLATES_REF", "include: ref:" or "default".
+# Where the ref came from: "include: ref:" or "default".
 DDEV_MODULE_DEVELOPER_TEMPLATES_REF_SOURCE=""
+# "_GITLAB_TEMPLATES_REF: main" (etc.) when the file sets variables CI ignores
+# in push and merge-request pipelines; blank otherwise.
+DDEV_MODULE_DEVELOPER_TEMPLATES_IGNORED=""
 # downloaded | cached | offline-cache | unavailable
 DDEV_MODULE_DEVELOPER_UPSTREAM_STATUS=""
 # Epoch seconds the upstream files were fetched (blank when unavailable).
@@ -123,45 +126,52 @@ _md_deref_ci_var() {
   fi
 }
 
-# Resolve the templates repo and ref for the active file, in this order:
-#   1. _GITLAB_TEMPLATES_REF (top-level variable)
-#   2. a pinned `ref:` on the gitlab_templates `include:` entry (a `project:`
+# Resolve the templates repo and ref for the active file the way a push or
+# merge-request pipeline on git.drupalcode.org does:
+#   1. a literal `ref:` on the gitlab_templates `include:` entry (a `project:`
 #      include, or a `remote:` URL of the form …/<repo>/-/raw/<ref>/includes/…)
-#   3. default-ref
-# The repo follows the same order (_GITLAB_TEMPLATES_REPO, the include's
-# `project:` or remote URL, then project/gitlab_templates), so an issue-fork
-# include is downloaded from the fork.
+#   2. default-ref
+# The repo resolves the same way (the include's `project:` or remote URL, then
+# project/gitlab_templates), so an issue-fork include is downloaded from the
+# fork.
+#
+# _GITLAB_TEMPLATES_REF / _GITLAB_TEMPLATES_REPO set in .gitlab-ci.yml are
+# ignored, as upstream's include.drupalci.variables.yml documents: "Only to be
+# used in manual, triggered, downstream or scheduled pipelines, otherwise
+# ignored due to the priority of global variables". The template's
+# `ref: $_GITLAB_TEMPLATES_REF` therefore means default-ref. When the file
+# sets either variable, DDEV_MODULE_DEVELOPER_TEMPLATES_IGNORED says so.
+# Another `$VAR` in the include is expanded from the file's top-level
+# variables.
 _md_resolve_templates_ref() {
-  local file="$1" ref="" repo="" source="" project inc_ref remote value
+  local file="$1" ref="" repo="" source="" project inc_ref remote value name ignored=""
 
-  value="$(ddev_module_developer_ci_var "${file}" _GITLAB_TEMPLATES_REF)"
-  if [ -n "${value}" ] && [ "${value#\$}" = "${value}" ]; then
-    ref="${value}"
-    source="_GITLAB_TEMPLATES_REF"
-  fi
-  value="$(ddev_module_developer_ci_var "${file}" _GITLAB_TEMPLATES_REPO)"
-  if [ -n "${value}" ] && [ "${value#\$}" = "${value}" ]; then
-    repo="${value}"
-  fi
+  for name in _GITLAB_TEMPLATES_REF _GITLAB_TEMPLATES_REPO; do
+    value="$(ddev_module_developer_ci_var "${file}" "${name}")"
+    [ -z "${value}" ] || ignored+="${ignored:+, }${name}: ${value}"
+  done
 
   while IFS='|' read -r project inc_ref remote; do
     if [ -n "${project}" ]; then
       case "${project}" in
-        '$_GITLAB_TEMPLATES_REPO' | '${_GITLAB_TEMPLATES_REPO}' | */gitlab_templates*) ;;
+        '$_GITLAB_TEMPLATES_REPO' | '${_GITLAB_TEMPLATES_REPO}') project="" ;;
+        */gitlab_templates*) ;;
         *) continue ;;
       esac
-      project="$(_md_deref_ci_var "${file}" "${project}")"
-      inc_ref="$(_md_deref_ci_var "${file}" "${inc_ref}")"
+      case "${inc_ref}" in
+        '$_GITLAB_TEMPLATES_REF' | '${_GITLAB_TEMPLATES_REF}') inc_ref="" ;;
+        *) inc_ref="$(_md_deref_ci_var "${file}" "${inc_ref}")" ;;
+      esac
     elif [[ "${remote}" =~ /([^/]+/gitlab_templates[^/]*)/-/raw/([^/]+)/includes/ ]]; then
       project="${BASH_REMATCH[1]}"
       inc_ref="${BASH_REMATCH[2]}"
     else
       continue
     fi
-    if [ -z "${repo}" ] && [ -n "${project}" ] && [ "${project#\$}" = "${project}" ]; then
+    if [ -n "${project}" ] && [ "${project#\$}" = "${project}" ]; then
       repo="${project}"
     fi
-    if [ -z "${ref}" ] && [ -n "${inc_ref}" ] && [ "${inc_ref#\$}" = "${inc_ref}" ]; then
+    if [ -n "${inc_ref}" ] && [ "${inc_ref#\$}" = "${inc_ref}" ]; then
       ref="${inc_ref}"
       source="include: ref:"
     fi
@@ -171,6 +181,7 @@ _md_resolve_templates_ref() {
   DDEV_MODULE_DEVELOPER_TEMPLATES_REPO="${repo:-project/gitlab_templates}"
   DDEV_MODULE_DEVELOPER_TEMPLATES_REF="${ref:-default-ref}"
   DDEV_MODULE_DEVELOPER_TEMPLATES_REF_SOURCE="${source:-default}"
+  DDEV_MODULE_DEVELOPER_TEMPLATES_IGNORED="${ignored}"
 }
 
 # ---------------------------------------------------------------------------

@@ -522,3 +522,240 @@ _md_human_age() {
   else printf '%sd' $(( s / 86400 ))
   fi
 }
+
+# ---------------------------------------------------------------------------
+# The environment versus CI (checks' environment warnings, phpcompat)
+# ---------------------------------------------------------------------------
+
+# Print the lowest PHP version any CI job for the module uses: the current
+# composer job's PHP_VERSION (it runs even with OPT_IN_TEST_CURRENT=0, as the
+# lint jobs need it), plus each opted-in variant CI would run. A variant that
+# is only missing its php${V} here still counts: CI runs it. Returns 1 when no
+# version is known (upstream unavailable and the project sets none).
+#
+# Usage: ddev_module_developer_ci_versions_min_php
+ddev_module_developer_ci_versions_min_php() {
+  local name job opted core php stability reason versions=()
+  while IFS=$'\t' read -r name job opted core php stability reason; do
+    if [ "${name}" != "current" ]; then
+      [ "${opted}" = "1" ] || continue
+      case "${reason}" in
+        CORE_*" is blank" | "CORE_PHP_MAX equals"* | "DRUPAL_CORE is blank" | \
+        "PHP_VERSION is blank" | "upstream versions unavailable") continue ;;
+      esac
+    fi
+    [[ "${php}" =~ ^[0-9]+\.[0-9]+$ ]] && versions+=("${php}")
+  done < <(ddev_module_developer_ci_versions_rows)
+  [ "${#versions[@]}" -gt 0 ] || return 1
+  printf '%s\n' "${versions[@]}" | sort -V | head -n 1
+}
+
+# Compare two dotted versions numerically, up to three components (missing
+# ones are 0). Prints -1, 0 or 1.
+_md_ver_cmp() {
+  local -a a b
+  local i x y
+  IFS=. read -r -a a <<< "$1"
+  IFS=. read -r -a b <<< "$2"
+  for i in 0 1 2; do
+    x="${a[$i]:-0}"; y="${b[$i]:-0}"
+    [[ "${x}" =~ ^[0-9]+$ ]] || x=0
+    [[ "${y}" =~ ^[0-9]+$ ]] || y=0
+    if [ "$((10#${x}))" -lt "$((10#${y}))" ]; then echo -1; return; fi
+    if [ "$((10#${x}))" -gt "$((10#${y}))" ]; then echo 1; return; fi
+  done
+  echo 0
+}
+
+# Set _MD_LO / _MD_HI to the range a Composer constraint allows, as X.Y.Z
+# versions (_MD_HI exclusive), for the forms the CORE_* labels use: ~X, ~X.Y,
+# ~X.Y.Z, ^X[.Y[.Z]], X.Y.*, X.Y.x-dev, X.x-dev and an exact X.Y.Z. Returns 1
+# for anything else (main-dev, ranges, "||").
+_md_constraint_range() {
+  local c="${1// /}"
+  if [[ "${c}" =~ ^~([0-9]+)(\.([0-9]+))?$ ]]; then
+    _MD_LO="${BASH_REMATCH[1]}.${BASH_REMATCH[3]:-0}.0"
+    _MD_HI="$(( BASH_REMATCH[1] + 1 )).0.0"
+  elif [[ "${c}" =~ ^~([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+    _MD_LO="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.${BASH_REMATCH[3]}"
+    _MD_HI="${BASH_REMATCH[1]}.$(( BASH_REMATCH[2] + 1 )).0"
+  elif [[ "${c}" =~ ^\^([0-9]+)(\.([0-9]+))?(\.([0-9]+))?$ ]]; then
+    _MD_LO="${BASH_REMATCH[1]}.${BASH_REMATCH[3]:-0}.${BASH_REMATCH[5]:-0}"
+    _MD_HI="$(( BASH_REMATCH[1] + 1 )).0.0"
+  elif [[ "${c}" =~ ^([0-9]+)\.([0-9]+)\.(\*|x-dev)$ ]]; then
+    _MD_LO="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.0"
+    _MD_HI="${BASH_REMATCH[1]}.$(( BASH_REMATCH[2] + 1 )).0"
+  elif [[ "${c}" =~ ^([0-9]+)\.(\*|x-dev)$ ]]; then
+    _MD_LO="${BASH_REMATCH[1]}.0.0"
+    _MD_HI="$(( BASH_REMATCH[1] + 1 )).0.0"
+  elif [[ "${c}" =~ ^=?([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+    _MD_LO="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.${BASH_REMATCH[3]}"
+    _MD_HI="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$(( BASH_REMATCH[3] + 1 ))"
+  else
+    return 1
+  fi
+}
+
+# Print the latest stable drupal/core release in [lo, hi) from Composer's
+# cached Packagist metadata for the project, or nothing. This is the only
+# release list available offline: Composer writes it whenever it resolves
+# drupal/core in the project (require, update), so it is as fresh as that.
+_md_latest_cached_core() {
+  local lo="$1" hi="$2" file
+  file="${COMPOSER_CACHE_DIR:-${HOME}/.cache/composer}/repo/https---repo.packagist.org/provider-drupal~core.json"
+  [ -f "${file}" ] || return 0
+  jq -r '.packages["drupal/core"][]?.version // empty' "${file}" 2>/dev/null | awk -v lo="${lo}" -v hi="${hi}" '
+    function cmp(a, b,   x, y, i) {
+      split(a, x, "."); split(b, y, ".")
+      for (i = 1; i <= 3; i++) {
+        if (x[i] + 0 < y[i] + 0) return -1
+        if (x[i] + 0 > y[i] + 0) return 1
+      }
+      return 0
+    }
+    /^[0-9]+\.[0-9]+\.[0-9]+$/ && cmp($0, lo) >= 0 && cmp($0, hi) < 0 {
+      if (best == "" || cmp($0, best) > 0) best = $0
+    }
+    END { if (best != "") print best }'
+}
+
+# Print the local database as "<type> <version>", type being one of CI's
+# _TARGET_DB_TYPE values (mysql, mariadb, pgsql, sqlite), or nothing when it
+# can't be told. SIMPLETEST_DB pointing at SQLite wins (it is what phpunit
+# uses); then DDEV_DATABASE ("mariadb:11.8", "mysql:8.0", "postgres:16");
+# then the server itself.
+_md_local_db() {
+  local v
+  if [[ "${SIMPLETEST_DB:-}" == sqlite:* ]]; then
+    echo "sqlite -"
+  elif [[ "${DDEV_DATABASE:-}" =~ ^([a-z]+):([0-9][0-9.]*) ]]; then
+    case "${BASH_REMATCH[1]}" in
+      postgres) echo "pgsql ${BASH_REMATCH[2]}" ;;
+      *)        echo "${BASH_REMATCH[1]} ${BASH_REMATCH[2]}" ;;
+    esac
+  elif command -v mysql >/dev/null 2>&1 \
+      && v="$(mysql --connect-timeout=2 -N -B -e 'SELECT VERSION()' 2>/dev/null)" && [ -n "${v}" ]; then
+    # "11.8.9-MariaDB-ubu2404-log" or "8.0.46".
+    case "${v}" in
+      *MariaDB*) echo "mariadb ${v%%-*}" ;;
+      *)         echo "mysql ${v%%-*}" ;;
+    esac
+  elif command -v psql >/dev/null 2>&1 \
+      && v="$(PGCONNECT_TIMEOUT=2 psql -tAc 'SHOW server_version' 2>/dev/null)" && [ -n "${v}" ]; then
+    echo "pgsql ${v%% *}"
+  fi
+}
+
+_md_db_label() {
+  case "$1" in
+    mysql)   echo "MySQL" ;;
+    mariadb) echo "MariaDB" ;;
+    pgsql)   echo "PostgreSQL" ;;
+    sqlite)  echo "SQLite" ;;
+    *)       echo "$1" ;;
+  esac
+}
+
+# Print summary-style lines where the local PHP, Drupal core or database
+# differ from what CI's current pipeline uses: "  ⚠  …" per difference. When
+# upstream is unavailable, one "  -  … not compared …" line names what CI's
+# versions are unknown for. Prints nothing when everything that can be
+# compared matches. Call after ddev_module_developer_ci_versions_load.
+#
+# - PHP: major.minor of `php` against the current composer job's PHP_VERSION
+#   (_TARGET_PHP unless the project overrides it).
+# - Drupal core: \Drupal::VERSION from the project's vendor/autoload.php
+#   against the current composer job's DRUPAL_CORE (CORE_STABLE): its
+#   major.minor against the latest matching release in Composer's cache; with
+#   no cached release list, whether its major.minor is in the constraint's
+#   range. Skipped when the site has no Drupal.
+# - Database (unless <with_db> is 0): engine, then major version, against
+#   _TARGET_DB_TYPE / _TARGET_DB_VERSION. MariaDB and MySQL differ.
+#
+# Usage: ddev_module_developer_env_warnings [<with_db:0|1>]
+ddev_module_developer_env_warnings() {
+  local with_db="${1:-1}" unknown=() info local_php="" local_core="" raw src
+  local ci_php ci_core latest ci_type ci_ver db local_type local_ver lmm here there
+  local unavailable="" names
+  [ "${DDEV_MODULE_DEVELOPER_UPSTREAM_STATUS}" = "unavailable" ] && unavailable=1
+
+  # One PHP process for both versions. Output from the autoloader (some
+  # packages' files echo) is discarded.
+  info="$(php -r '
+    echo PHP_MAJOR_VERSION . "." . PHP_MINOR_VERSION, "\n";
+    if (is_file($argv[1])) {
+      ob_start();
+      @include $argv[1];
+      ob_end_clean();
+      if (class_exists("Drupal")) { echo \Drupal::VERSION; }
+    }
+    echo "\n";' "${DDEV_APPROOT}/vendor/autoload.php" 2>/dev/null)"
+  { read -r local_php; read -r local_core; } <<< "${info}"
+
+  # PHP
+  ci_php="$(ddev_module_developer_ci_versions_var current PHP_VERSION)"
+  raw="$(_md_raw_var current PHP_VERSION)"
+  case "${raw}" in '$_TARGET_PHP' | '${_TARGET_PHP}') src="_TARGET_PHP" ;; *) src="PHP_VERSION" ;; esac
+  if [[ "${ci_php}" =~ ^([0-9]+\.[0-9]+) ]]; then
+    ci_php="${BASH_REMATCH[1]}"
+    if [ -n "${local_php}" ] && [ "${local_php}" != "${ci_php}" ]; then
+      echo "  ⚠  PHP ${local_php} here; CI uses ${ci_php} (${src})"
+    fi
+  elif [ -n "${unavailable}" ]; then
+    unknown+=("PHP")
+  fi
+
+  # Drupal core
+  if [[ "${local_core}" =~ ^([0-9]+)\.([0-9]+) ]]; then
+    lmm="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"
+    ci_core="$(ddev_module_developer_ci_versions_var current DRUPAL_CORE)"
+    raw="$(_md_raw_var current DRUPAL_CORE)"
+    case "${raw}" in '$CORE_STABLE' | '${CORE_STABLE}') src="CORE_STABLE" ;; *) src="DRUPAL_CORE" ;; esac
+    if [ -z "${ci_core}" ]; then
+      [ -z "${unavailable}" ] || unknown+=("Drupal core")
+    elif _md_constraint_range "${ci_core}"; then
+      latest="$(_md_latest_cached_core "${_MD_LO}" "${_MD_HI}")"
+      if [ -n "${latest}" ]; then
+        if [ "${lmm}" != "$(echo "${latest}" | cut -d. -f1,2)" ]; then
+          echo "  ⚠  Drupal core ${local_core} here; CI installs ${latest} (latest ${ci_core} release in Composer's cache; ${src})"
+        fi
+      elif [ "$(_md_ver_cmp "${lmm}.0" "$(echo "${_MD_LO}" | cut -d. -f1,2).0")" = "-1" ] \
+          || [ "$(_md_ver_cmp "${lmm}.0" "${_MD_HI}")" != "-1" ]; then
+        echo "  ⚠  Drupal core ${local_core} here; CI installs ${ci_core} (${src}; no release list cached by Composer, so compared by X.Y only)"
+      fi
+    fi
+  fi
+
+  # Database
+  if [ "${with_db}" = "1" ]; then
+    ci_type="$(ddev_module_developer_ci_versions_var "" _TARGET_DB_TYPE)"
+    ci_ver="$(ddev_module_developer_ci_versions_var "" _TARGET_DB_VERSION)"
+    if [ -z "${ci_type}" ]; then
+      [ -z "${unavailable}" ] || unknown+=("database")
+    else
+      db="$(_md_local_db)"
+      local_type="${db%% *}"
+      local_ver="${db#* }"
+      if [ -n "${local_type}" ]; then
+        if [ "${local_type}" != "${ci_type}" ] \
+            || { [ "${ci_type}" != "sqlite" ] && [ "${local_ver%%.*}" != "${ci_ver%%.*}" ]; }; then
+          here="$(_md_db_label "${local_type}")"
+          there="$(_md_db_label "${ci_type}")"
+          [ "${local_type}" = "sqlite" ] || here+=" ${local_ver}"
+          [ "${ci_type}" = "sqlite" ] || there+=" ${ci_ver}"
+          echo "  ⚠  Database ${here} here; CI uses ${there} (_TARGET_DB_TYPE, _TARGET_DB_VERSION)"
+        fi
+      fi
+    fi
+  fi
+
+  if [ "${#unknown[@]}" -gt 0 ]; then
+    names="${unknown[0]}"
+    if [ "${#unknown[@]}" -eq 2 ]; then
+      names+=" and ${unknown[1]}"
+    elif [ "${#unknown[@]}" -eq 3 ]; then
+      names+=", ${unknown[1]} and ${unknown[2]}"
+    fi
+    echo "  -  ${names} not compared with CI  (CI versions unknown — upstream files unavailable)"
+  fi
+}

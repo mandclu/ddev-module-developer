@@ -242,6 +242,25 @@ ddev_module_developer_ci_includes() {
   ' "${file}" 2>/dev/null
 }
 
+# ---------------------------------------------------------------------------
+# Drupal core installed from dist
+# ---------------------------------------------------------------------------
+
+# Return 0 when the site's core/tests directory is missing because drupal/core
+# was installed from its Composer dist package. From Drupal 12, dist packages
+# leave out test files (core issue #3067979), so there is no
+# core/tests/bootstrap.php and no KernelTestBase. Drupal GitLab CI installs
+# core from source for this reason.
+#
+# Usage: ddev_module_developer_core_tests_from_dist
+ddev_module_developer_core_tests_from_dist() {
+  local core="${DDEV_APPROOT}/${DDEV_DOCROOT:-web}/core"
+  local installed="${DDEV_APPROOT}/vendor/composer/installed.json"
+  [ -d "${core}" ] && [ ! -d "${core}/tests" ] && [ -f "${installed}" ] || return 1
+  [ "$(jq -r '(.packages? // .)[]? | select(.name? == "drupal/core") | .["installation-source"] // empty' \
+    "${installed}" 2>/dev/null)" = "dist" ]
+}
+
 # Normalize the caller's positional arguments in place. Sourced with no arguments,
 # so "$@" is the command's own argument list.
 ddev_module_developer_normalize_host_paths "$@"

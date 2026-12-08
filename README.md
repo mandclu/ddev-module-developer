@@ -147,6 +147,8 @@ Result: passed  (1 skipped, 6 passed)
 
 If your `.gitlab-ci.yml` opts into CI variants (`OPT_IN_TEST_NEXT_MINOR` and so on), the summary also lists each variant's PHPStan and PHPUnit jobs as `-` lines. These are report-only and never change the exit code. `OPT_IN_TEST_CURRENT: "0"` skips the site PHPStan and PHPUnit. See [Variants in `ddev checks`](#variants-in-ddev-checks).
 
+Just before the summary, `ddev checks` warns when your site's PHP, Drupal core or database differ from what CI uses, since local results may then differ from CI's. See [Environment warnings](#environment-warnings).
+
 > **Behaviour change: default exit codes.** Earlier versions of `ddev checks` treated every failure as `✗` unless an `_*_ALLOW_FAILURE` variable said otherwise, so a phpcs, phpstan, eslint, stylelint or cspell failure made `ddev checks` exit 1. These jobs are allowed to fail by default in Drupal GitLab CI, so they are now `⚠` and `ddev checks` exits 0 when they are the only failures. PHP Lint and PHPUnit still fail hard. To keep the old behaviour, pass `--strict` or set `MODULE_DEVELOPER_STRICT=1` (see [Strict mode](#strict-mode)). Also changed: `_ALL_VALIDATE_ALLOW_FAILURE` no longer applies to PHPUnit (it doesn't in CI), and `_PHPUNIT_ALLOW_FAILURE` is deprecated in favour of a job-level `allow_failure:` on `phpunit:`.
 
 
@@ -174,6 +176,10 @@ Bonus checks run after the CI checks and do not affect the phpunit gate. They ar
 
 - **PHP Mess Detector** — code quality and complexity metrics.
 - **PHP Compatibility** — detects PHP version compatibility issues.
+
+`ddev phpcompat` (and so the PHP Compatibility check) tests compatibility with the lowest PHP version any of your module's CI jobs uses, and every later version: the current pipeline's PHP (`_TARGET_PHP`, which defaults to Drupal core's minimum PHP), or lower when your `.gitlab-ci.yml` opts into a variant that runs on an older PHP (such as previous major). It prints the value it used, for example `PHP compatibility: testVersion 8.3- (the lowest PHP the module's CI jobs use)`. The versions come from the Drupal GitLab Templates, as for [CI variants](#ci-variants). If they can't be downloaded and nothing is cached, the PHP running in the web container is used instead, and the command says so. Pass your own `--runtime-set testVersion …` to override it.
+
+> **Behaviour change.** Earlier versions always used `testVersion 8.2-`.
 
 
 ### Warnings and allow_failure
@@ -238,6 +244,34 @@ web_environment:
 Put this in `.ddev/config.yaml` for the whole team, in `.ddev/config.local.yaml` for just you on this project (DDEV gitignores that file), or in `~/.ddev/global_config.yaml` for you on every project. `--no-strict` turns it off for one run; a flag always beats the variable.
 
 
+### Environment warnings
+
+The standard checks run on your site's own PHP, Drupal core and database. CI builds a fresh codebase instead, so its versions can differ, and so can the results (a deprecation PHPStan reports only on a newer core, a test that passes on MariaDB but fails on MySQL). After the last check, just before the summary, `ddev checks` prints a warning for each difference:
+
+```
+── Environment vs CI ─────────────────────────────────────────────
+  ⚠  PHP 8.4 here; CI uses 8.3 (_TARGET_PHP)
+  ⚠  Drupal core 11.3.9 here; CI installs 11.4.14 (latest ~11.0 release in Composer's cache; CORE_STABLE)
+  ⚠  Database MariaDB 11.8 here; CI uses MySQL 8 (_TARGET_DB_TYPE, _TARGET_DB_VERSION)
+  Local results may differ from CI. --no-env-warnings hides this.
+```
+
+These warnings never change the exit code or the counts in the summary, and nothing is printed when everything matches. CI's versions come from the Drupal GitLab Templates with your `.gitlab-ci.yml` applied, as for [CI variants](#ci-variants), so a `_TARGET_PHP`, `CORE_STABLE` or `_TARGET_DB_TYPE` you set there is what your site is compared with.
+
+- **PHP**: the major and minor version of the web container's `php`, against the current pipeline's PHP (`_TARGET_PHP` by default).
+- **Drupal core**: your site's `\Drupal::VERSION`, against `CORE_STABLE` (a constraint such as `~11.0`). CI installs the latest release that matches it. That release is looked up in the list of `drupal/core` releases Composer keeps in your project's cache whenever it resolves `drupal/core` (`ddev composer update`, `require`), so no network call is made; it is as up to date as your last such Composer run. The major and minor versions are compared, so a patch release doesn't count. When Composer has no list cached, your version's major and minor are checked against the constraint itself, and the warning says so (`compared by X.Y only`). Not compared when the site has no Drupal installed.
+- **Database**: the engine, then the major version, from `DDEV_DATABASE` (or the database server, when that isn't set), against `_TARGET_DB_TYPE` and `_TARGET_DB_VERSION`. CI's default is MySQL 8, so DDEV's default MariaDB is a mismatch. When `SIMPLETEST_DB` points at SQLite, that is what is compared. Not compared when CI doesn't run the site's phpunit job (`SKIP_PHPUNIT`, `OPT_IN_TEST_CURRENT: "0"`).
+
+When the Drupal GitLab Templates can't be downloaded and nothing is cached, CI's versions are unknown. Whatever your `.gitlab-ci.yml` sets itself is still compared, and one line names the rest, for example `-  PHP, Drupal core and database not compared with CI  (CI versions unknown — upstream files unavailable)`.
+
+To turn the warnings off for one run, pass `--no-env-warnings`. To turn them off by default, set `MODULE_DEVELOPER_ENV_WARNINGS=0` under `web_environment` (in any of the files listed under [Strict mode](#strict-mode)), then run `ddev restart`; `--env-warnings` turns them back on for one run. A flag always beats the variable.
+
+```yaml
+web_environment:
+  - MODULE_DEVELOPER_ENV_WARNINGS=0
+```
+
+
 ### Skipping checks
 
 `ddev checks` also respects `SKIP_*` variables from `.gitlab-ci.yml`. A skipped check is shown as `-` in the summary and does not affect the exit status:
@@ -274,6 +308,13 @@ If your project has a `phpunit.xml` or `phpunit.xml.dist` in the project root, `
 | `BROWSERTEST_OUTPUT_DIRECTORY`   | `web/sites/simpletest/browser_output`       |
 
 Override any of these by setting them in `.ddev/config.yaml` under `web_environment` before running the command.
+
+**Core installed from dist.** From Drupal 12, Composer's dist packages of `drupal/core` leave out core's test files, so there is no `web/core/tests/bootstrap.php`. Drupal GitLab CI installs core from source for this reason. When `web/core/tests` is missing and Composer installed `drupal/core` from dist, `ddev phpunit` says so (instead of "bootstrap not found"), and `ddev checks` shows `-  PHPUnit  (skipped — core/tests missing: drupal/core was installed from dist; …)`. To install core from source:
+
+```sh
+ddev composer config preferred-install.drupal/core source
+ddev composer reinstall drupal/core
+```
 
 By default, `ddev phpunit` passes `--display-all-issues` to PHPUnit so that deprecations, notices, and warnings are shown inline rather than summarised. To suppress this output, set `PHPUNIT_DISPLAY_ALL_ISSUES=0` in `.ddev/config.yaml`:
 

@@ -218,7 +218,9 @@ codes correctly through the subshell.
 **Phase 3 — PHPUnit** (only when Phase 1 + 2 produced zero hard failures, and only
 when the Drupal test bootstrap is installed). The bootstrap check mirrors the phpunit
 command itself: `web/core/tests/bootstrap.php` must exist and `vendor/behat/mink`
-must be present.
+must be present. When `core/tests` is missing because `drupal/core` was installed
+from dist (`ddev_module_developer_core_tests_from_dist`, see "phpunit specifics"),
+the skip line says so instead of "Drupal test bootstrap not installed".
 
 ### GitLab CI variable integration
 
@@ -311,6 +313,40 @@ network costs about 2s at most. A cached run adds about 0.15s.
   CI. `?` (upstream unavailable and the file doesn't set it) keeps them
   running. Lint jobs are unaffected.
 
+### Environment warnings
+
+After the last check and the variant lines, before the `═══` divider, `checks`
+prints a `── Environment vs CI ──` block with the lines from
+`ddev_module_developer_env_warnings` (in `ci-versions.sh`, after
+`ddev_module_developer_ci_versions_load`). Like variant lines they never touch
+`pass`/`warn`/`fail`/`skip_count` or the exit code, and they aren't in `results`.
+Nothing is printed when everything matches; with any `⚠`, one
+`Local results may differ from CI. --no-env-warnings hides this.` line follows.
+
+- **PHP**: `php`'s major.minor against `ci_versions_var current PHP_VERSION`
+  (`_TARGET_PHP` unless the project overrides `PHP_VERSION`; the line names
+  which).
+- **Core**: `\Drupal::VERSION` (one `php -r` that includes the project's
+  `vendor/autoload.php`, output buffered; the same process prints the PHP
+  version) against `current DRUPAL_CORE` (`CORE_STABLE`). The constraint is
+  turned into a range by `_md_constraint_range` (the `~`, `^`, `X.Y.*`,
+  `-dev` and exact forms the labels use; others aren't compared). The latest
+  stable release in that range comes from Composer's cached Packagist metadata,
+  `${COMPOSER_CACHE_DIR}/repo/https---repo.packagist.org/provider-drupal~core.json`
+  (DDEV sets `COMPOSER_CACHE_DIR`), the only release list available offline;
+  major.minor are compared. Without it, local major.minor is checked against
+  the range and the line says `compared by X.Y only`. No network call.
+- **Database** (`with_db` = 0 when `SKIP_PHPUNIT` or the current opt-out
+  applies): engine, then major version, against `_TARGET_DB_TYPE` /
+  `_TARGET_DB_VERSION` (globals). Local: `SIMPLETEST_DB=sqlite:…` →
+  `sqlite`; else `DDEV_DATABASE` (`mariadb:11.8`, `mysql:8.0`,
+  `postgres:16` → `pgsql`); else `SELECT VERSION()` / `SHOW server_version`.
+- **Unavailable**: values the project sets literally are still compared;
+  one `-  <names> not compared with CI  (CI versions unknown — upstream files
+  unavailable)` line names the rest.
+- `--env-warnings` / `--no-env-warnings` / `MODULE_DEVELOPER_ENV_WARNINGS`
+  (default `1`; only `"0"` turns it off).
+
 **Flags** — the argument loop records each flag as `""` (not given), `"0"` or `"1"`
 and resolves it against its `MODULE_DEVELOPER_*` variable afterwards, so later
 settings follow the same pattern. Unknown `--*` flags are ignored, for
@@ -401,6 +437,31 @@ conflict, `phpcompat` installs its own isolated phpcs 3.x + PHPCompatibility sui
 under `/usr/local/phpcompat/` and always invokes that binary directly — never the
 project-local or global phpcs 4.x binary.
 
+`testVersion` is `<min>-`, where `<min>` is
+`ddev_module_developer_ci_versions_min_php`: the lowest PHP of the current
+composer job (it runs even with `OPT_IN_TEST_CURRENT=0`) and every opted-in
+variant CI would run (one only missing `php${V}` here still counts; one CI
+suppresses doesn't). There is no upstream phpcompat job, so this is "the lowest
+PHP the module's code has to run on in CI". The `.gitlab-ci.yml` is found with
+`…_find_ci_yml_for_args "$@"`, and downloads use the same 2s/10s timeouts as
+`checks`. With nothing resolvable (upstream unavailable), the local `php`'s
+major.minor is used and the printed line says so. An argument containing
+`testVersion` disables all of this.
+
+
+## phpunit specifics
+
+From Drupal 12, `drupal/core` dist packages leave out test files (core issue
+#3067979), so a dist install has no `core/tests/bootstrap.php`. CI installs core
+from source. `ddev_module_developer_core_tests_from_dist` (in `init.sh`) returns 0
+when `${DDEV_DOCROOT}/core` exists, `core/tests` doesn't, and
+`vendor/composer/installed.json` records `installation-source: dist` for
+`drupal/core` (read with `jq`). `phpunit` then prints how to reinstall core from
+source (`composer config preferred-install.drupal/core source`, `composer reinstall
+drupal/core`) instead of the generic "bootstrap not found"; `checks` shows it in
+the PHPUnit skip line. The check runs only on the no-project-config path, as the
+bootstrap check does.
+
 
 ## cspell specifics
 
@@ -482,7 +543,10 @@ The logic lives in `module-developer/lib/ci-versions.sh`, sourced after
 be empty); `ddev_module_developer_ci_versions_var <variant|""> <NAME>` returns
 any variable expanded as a variant's composer job (or the globals) sees it;
 `ddev_module_developer_ci_versions_jobs <variant>` prints the variant's
-phpstan/phpunit jobs as `tool<TAB>job name` (e.g. `phpstan (next minor)`).
+phpstan/phpunit jobs as `tool<TAB>job name` (e.g. `phpstan (next minor)`);
+`ddev_module_developer_ci_versions_min_php` prints the lowest PHP CI uses (see
+"phpcompat specifics"); `ddev_module_developer_env_warnings [<with_db>]` prints
+the environment lines (see "Environment warnings" under `checks`).
 `DDEV_MODULE_DEVELOPER_CONNECT_TIMEOUT` / `DDEV_MODULE_DEVELOPER_MAX_TIME`
 (seconds, defaults 5 / 30) set the curl timeouts; they're internal, set by
 callers, not user settings.

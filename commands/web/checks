@@ -2,7 +2,7 @@
 #ddev-generated
 
 ## Description: Run all Drupal GitLab CI code quality checks locally
-## Usage: checks [--bonus] [--strict|--no-strict] [path]
+## Usage: checks [--bonus] [--strict|--no-strict] [--env-warnings|--no-env-warnings] [path]
 ## Example: "ddev checks" or "ddev checks --bonus web/modules/custom/mymodule" or "ddev checks --strict"
 ## ExecRaw: true
 ## HostWorkingDir: true
@@ -31,11 +31,14 @@ source /mnt/ddev_config/module-developer/lib/init.sh
 BONUS=0
 TARGET="."
 STRICT_FLAG=""
+ENV_WARNINGS_FLAG=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --bonus)     BONUS=1 ;;
     --strict)    STRICT_FLAG=1 ;;
     --no-strict) STRICT_FLAG=0 ;;
+    --env-warnings)    ENV_WARNINGS_FLAG=1 ;;
+    --no-env-warnings) ENV_WARNINGS_FLAG=0 ;;
     --*)         ;; # Ignore unrecognised flags.
     *)           TARGET="$1" ;;
   esac
@@ -50,6 +53,16 @@ elif [ "${MODULE_DEVELOPER_STRICT:-0}" = "1" ]; then
   STRICT=1
 else
   STRICT=0
+fi
+
+# --env-warnings: after the last check, warn where the local PHP, Drupal core
+# or database differ from what CI uses. On by default.
+if [ -n "${ENV_WARNINGS_FLAG}" ]; then
+  ENV_WARNINGS="${ENV_WARNINGS_FLAG}"
+elif [ "${MODULE_DEVELOPER_ENV_WARNINGS:-1}" = "0" ]; then
+  ENV_WARNINGS=0
+else
+  ENV_WARNINGS=1
 fi
 
 # ---------------------------------------------------------------------------
@@ -336,6 +349,9 @@ elif [ "$(_is_skip SKIP_PHPUNIT)" = "1" ]; then
 elif [ "${fail}" -gt 0 ]; then
   results+=("  -  PHPUnit  (skipped — preceding checks failed)")
   skip_count=$((skip_count + 1))
+elif [ ! -f "${BOOTSTRAP}" ] && ddev_module_developer_core_tests_from_dist; then
+  results+=("  -  PHPUnit  (skipped — core/tests missing: drupal/core was installed from dist; run 'ddev phpunit' for how to fix)")
+  skip_count=$((skip_count + 1))
 elif [ ! -f "${BOOTSTRAP}" ] || [ ! -d "${MINK_DIR}" ]; then
   results+=("  -  PHPUnit  (skipped — Drupal test bootstrap not installed)")
   skip_count=$((skip_count + 1))
@@ -350,6 +366,29 @@ results+=("${variant_phpunit[@]}")
 # versions) can't be known. Say so once.
 if [ "${DDEV_MODULE_DEVELOPER_UPSTREAM_STATUS}" = "unavailable" ]; then
   results+=("  -  CI variants  (unknown — Drupal GitLab Templates couldn't be downloaded and nothing is cached)")
+fi
+
+# ---------------------------------------------------------------------------
+# Environment warnings: where the local PHP, Drupal core and database differ
+# from what CI's current pipeline uses (module-developer/lib/ci-versions.sh).
+# Printed after the last check, before the summary. They never change the
+# exit code or the counts. The database only matters to PHPUnit, so it isn't
+# compared when CI doesn't run the site's phpunit job.
+# ---------------------------------------------------------------------------
+
+if [ "${ENV_WARNINGS}" = "1" ]; then
+  _env_db=1
+  if [ -n "${CURRENT_OPT_OUT}" ] || [ "$(_is_skip SKIP_PHPUNIT)" = "1" ]; then
+    _env_db=0
+  fi
+  mapfile -t env_lines < <(ddev_module_developer_env_warnings "${_env_db}")
+  if [ "${#env_lines[@]}" -gt 0 ]; then
+    printf "\n── %s ─────────────────────────────────────────────\n" "Environment vs CI"
+    printf '%s\n' "${env_lines[@]}"
+    case "${env_lines[*]}" in
+      *⚠*) printf "  Local results may differ from CI. --no-env-warnings hides this.\n" ;;
+    esac
+  fi
 fi
 
 # ---------------------------------------------------------------------------

@@ -175,7 +175,7 @@ teardown() {
   assert_failure
 }
 
-@test "phpcompat: clean_module PHP passes PHP 8.2 compatibility check and exits 0" {
+@test "phpcompat: clean_module PHP passes the PHP compatibility check and exits 0" {
   run ddev phpcompat web/modules/custom/clean_module
   assert_success
 }

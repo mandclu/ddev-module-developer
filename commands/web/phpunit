@@ -42,6 +42,15 @@ done
 # kernel, and functional tests can all run out of the box.
 BOOTSTRAP="${DDEV_APPROOT}/${DDEV_DOCROOT}/core/tests/bootstrap.php"
 
+if [ ! -f "${BOOTSTRAP}" ] && ddev_module_developer_core_tests_from_dist; then
+  echo "${DDEV_DOCROOT}/core/tests is missing: drupal/core was installed from its Composer"
+  echo "dist package, which leaves out core's test files from Drupal 12 on. Drupal GitLab"
+  echo "CI installs core from source. To do the same here, run:"
+  echo "  ddev composer config preferred-install.drupal/core source"
+  echo "  ddev composer reinstall drupal/core"
+  exit 1
+fi
+
 if [ ! -f "${BOOTSTRAP}" ]; then
   echo "Drupal core bootstrap not found at ${BOOTSTRAP}."
   echo "Make sure Drupal is installed and ${DDEV_DOCROOT}/core exists."

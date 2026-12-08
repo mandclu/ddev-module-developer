@@ -21,6 +21,10 @@
 #       composer-home/                  the build's own COMPOSER_HOME
 #   <module>/.<variant>.lock            held while building
 #
+# `clean <variant>` and `clean --all` touch only the current module's
+# builds; `clean --everywhere` every module's; `--everything` the whole
+# volume.
+#
 # <module> is the PROJECT_NAME CI derives. A module named "cache" is safe:
 # its builds are cache/<variant>/, beside cache/upstream/.
 #
@@ -685,10 +689,38 @@ ddev_module_developer_variant_clean() {
   echo "Removed the ${variant} build for ${MDV_PROJECT_NAME} (${size})."
 }
 
-# Remove every build in the volume (every module, every variant). With
-# <everything> 1, empty the whole volume, the upstream cache included.
-ddev_module_developer_variants_clean_all() {
-  local everything="${1:-0}" data="${DDEV_MODULE_DEVELOPER_DATA_DIR}" m v n=0 size
+# Remove every variant's build of the current module. Refuses (returns 1)
+# while any of them is being built.
+ddev_module_developer_variant_clean_module() {
+  local mdir v n=0 size
+  mdir="${DDEV_MODULE_DEVELOPER_DATA_DIR}/${MDV_PROJECT_NAME}"
+  for v in "${DDEV_MODULE_DEVELOPER_VARIANTS[@]}"; do
+    if [ -f "${mdir}/.${v}.lock" ] && ! flock -n "${mdir}/.${v}.lock" true 2>/dev/null; then
+      echo "A build of ${v} for ${MDV_PROJECT_NAME} is running; stop it first." >&2
+      return 1
+    fi
+  done
+  for v in "${DDEV_MODULE_DEVELOPER_VARIANTS[@]}"; do
+    [ -e "${mdir}/${v}" ] && n=$(( n + 1 ))
+  done
+  if [ "${n}" -eq 0 ]; then
+    echo "No builds for ${MDV_PROJECT_NAME}; nothing to remove."
+    return 0
+  fi
+  size="$(_mdv_size "${mdir}")"
+  for v in "${DDEV_MODULE_DEVELOPER_VARIANTS[@]}"; do
+    rm -rf "${mdir:?}/${v}" "${mdir}/.${v}.lock"
+  done
+  # A module named "cache" shares its directory with the upstream cache.
+  rmdir "${mdir}" 2>/dev/null
+  echo "Removed ${n} build(s) for ${MDV_PROJECT_NAME} (${size})."
+}
+
+# Remove every build in the volume, for every module. With <everything> 1,
+# empty the whole volume, the upstream cache included. Refuses (returns 1)
+# while any build is running.
+ddev_module_developer_variants_clean_everywhere() {
+  local everything="${1:-0}" data="${DDEV_MODULE_DEVELOPER_DATA_DIR}" m v n=0 modules=0 size found
   [ -d "${data}" ] || { echo "The module-developer volume isn't mounted at ${data}." >&2; return 1; }
   for m in "${data}"/*/; do
     m="${m%/}"
@@ -702,21 +734,24 @@ ddev_module_developer_variants_clean_all() {
   size="$(_mdv_size "${data}")"
   if [ "${everything}" = "1" ]; then
     find "${data}" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
-    echo "Emptied the module-developer volume: every build and the upstream cache (${size})."
+    echo "Emptied the module-developer volume: every build of every module and the upstream cache (${size})."
     return 0
   fi
   for m in "${data}"/*/; do
     m="${m%/}"
+    found=""
     for v in "${DDEV_MODULE_DEVELOPER_VARIANTS[@]}"; do
       if [ -e "${m}/${v}" ]; then
         rm -rf "${m:?}/${v}"
         n=$(( n + 1 ))
+        found=1
       fi
       rm -f "${m}/.${v}.lock"
     done
+    [ -z "${found}" ] || modules=$(( modules + 1 ))
     rmdir "${m}" 2>/dev/null
   done
-  echo "Removed ${n} build(s) from the module-developer volume; the upstream cache is kept. (Volume was ${size}.)"
+  echo "Removed ${n} build(s) for ${modules} module(s) from the module-developer volume; the upstream cache is kept. (Volume was ${size}.)"
 }
 
 # The folder `copy` writes into, created with its own .gitignore.

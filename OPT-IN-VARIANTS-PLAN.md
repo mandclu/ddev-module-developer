@@ -35,7 +35,7 @@ there.
 - [x] Step 5: environment-version warnings
   — commit "Warn when the local PHP, core or database differ from CI; resolve phpcompat's testVersion"; upstream re-read at `default-ref` (36d594cc), `DDEV_DATABASE` is `<engine>:<version>` (mariadb, mysql, postgres); additions: core is compared with the latest matching release in Composer's per-project Packagist cache (major.minor), falling back to the constraint by X.Y; phpcompat's testVersion is the lowest PHP of current plus opted-in variants CI runs; the database isn't compared when CI doesn't run the site's phpunit, and a SQLite `SIMPLETEST_DB` counts; with upstream unavailable one `-` line names what wasn't compared.
 - [x] Step 6: build machinery: `ddev variants build | clean | shell | copy`
-  — commit "Build Drupal GitLab CI variants locally: ddev variants build, clean, shell and copy"; upstream read at `default-ref` (36d594cc); git fetch by commit verified for a release, a -dev tip and a non-tip commit; Composer's cache is DDEV's per-project `/mnt/ddev-project-cache/composer` (not global, not in the volume); changes agreed with the maintainer: the build root gets relative links to every top-level module entry, with Composer's write targets (`composer.json`/`.lock`, `.editorconfig`, `.gitattributes`, `recipes/`, `drush/`) copied and `vendor/` and gitignored entries left out; upstream `symlink_project.php` runs from the live module and its links are made relative; per-build `COMPOSER_HOME` (the image's isn't writable); all of `.composer-base` is mirrored (`PROJECT_NAME`/`PROJECT_TYPE`, `COMPOSER_EXTRA`, every `COMPOSER_*` variable, require-drush, the `_WEB_ROOT` clash check, `core/.env`); `clean --all` means every build in the volume; `list` gains INSTALLED, SIZE and AGE columns. `checks` still says `(not built)` for built variants (Steps 9–10).
+  — commit "Build Drupal GitLab CI variants locally: ddev variants build, clean, shell and copy"; upstream read at `default-ref` (36d594cc); git fetch by commit verified for a release, a -dev tip and a non-tip commit; Composer's cache is DDEV's per-project `/mnt/ddev-project-cache/composer` (not global, not in the volume); changes agreed with the maintainer: the build root gets relative links to every top-level module entry, with Composer's write targets (`composer.json`/`.lock`, `.editorconfig`, `.gitattributes`, `recipes/`, `drush/`) copied and `vendor/` and gitignored entries left out; upstream `symlink_project.php` runs from the live module and its links are made relative; per-build `COMPOSER_HOME` (the image's isn't writable); all of `.composer-base` is mirrored (`PROJECT_NAME`/`PROJECT_TYPE`, `COMPOSER_EXTRA`, every `COMPOSER_*` variable, require-drush, the `_WEB_ROOT` clash check, `core/.env`); `clean --all` is this module's builds, `clean --everywhere` every module's and `--everywhere --everything` the whole volume (changed with the maintainer after implementation); `list` gains INSTALLED, SIZE and AGE columns. `checks` still says `(not built)` for built variants (Steps 9–10).
 - [ ] Step 7: point parallel-lint, phpstan and phpunit at a build; `ddev variants run`
 - [ ] Step 8: `--fresh-current`
 - [ ] Step 9: variant phpstan in `checks`; `--variants[=list]`
@@ -264,8 +264,10 @@ container, with tools to look inside, reset and clear it. Not a host-visible
 `.ddev/` directory.
 
 **Build tooling.** One `ddev variants` command with subcommands `list`,
-`build [--force]`, `shell`, `copy`, `clean [<variant>|--all|--all --everything]`
-and `run`. There is one build per module and variant; switching branches
+`build [--force]`, `shell`, `copy`,
+`clean [<variant>|--all|--everywhere|--everywhere --everything]` and `run`
+(changed with the maintainer after Step 6: `--all` is this module's builds
+only, `--everywhere` every module's). There is one build per module and variant; switching branches
 rebuilds. `current` counts as a variant. Removing the add-on deletes the volume.
 
 **A variant can't be built or run.**
@@ -550,8 +552,9 @@ summary lines per variant, the opt-out, and an unchanged exit code.
 Subcommands:
 - **`build <variant> [--force]`:** failure exits non-zero and records the
   status `failed`.
-- **`clean <variant> | --all | --all --everything`:** `--everything` empties the
-  whole volume, including the upstream cache.
+- **`clean <variant> | --all | --everywhere | --everywhere --everything`:**
+  `--all` removes this module's builds, `--everywhere` every module's builds,
+  and `--everything` empties the whole volume, including the upstream cache.
 - **`shell <variant>`:** opens a shell in the build.
 - **`copy <variant> <path>`:** copies into a gitignored folder in the project,
   e.g. `.ddev/module-developer/variant-copies/`, which the command creates with

@@ -717,9 +717,12 @@ only when the scripts are known (cache or download). Age limits for `-dev`
 builds are Step 10.
 
 **Other subcommands.** `clean <variant>` removes one build (refused while it
-builds); `clean --all` removes every `<module>/<variant>` in the volume and
-keeps `cache/`; `--all --everything` empties the volume (`--everything` alone
-exits 2). `shell` `cd`s into the build with `php` → `php${V}` (a link in
+builds); `clean --all` removes every variant's build of the current module
+only (builds are per module, so other modules' builds are never touched);
+`clean --everywhere` removes every `<module>/<variant>` in the volume and
+keeps `cache/`; `--everywhere --everything` empties the volume
+(`--everything` without `--everywhere` exits 2). All of them refuse while a
+build they would remove is running. `shell` `cd`s into the build with `php` → `php${V}` (a link in
 `.module-developer/bin`), `vendor/bin` on `PATH` and the build's
 `COMPOSER_HOME`; interactive with a terminal, else it runs stdin. `copy
 <variant> <path>` copies a path inside the build to

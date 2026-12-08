@@ -488,11 +488,13 @@ _assert_row() {
 # clean
 # ---------------------------------------------------------------------------
 
-@test "clean: one variant, --all (keeps the cache), --all --everything (empties the volume)" {
+@test "clean: one variant, then --all for this module only" {
   run _variants "" build current
   assert_success
   run _variants "" build max-php
   assert_success
+  # Another module's build, which a module-scoped clean must not touch.
+  ddev exec "mkdir -p ${DATA}/other_module/current/.module-developer"
 
   run _variants "" clean max-php
   assert_success
@@ -503,17 +505,40 @@ _assert_row() {
   assert_success
   assert_output "No max-php build for clean_module; nothing to remove."
 
-  run _variants "" clean --everything
-  assert_failure 2
-  assert_output --partial "it needs --all"
-
+  run _variants "" build next-minor
+  assert_success
   run _variants "" clean --all
   assert_success
-  assert_output --partial "Removed 1 build(s) from the module-developer volume; the upstream cache is kept."
+  assert_output --regexp "^Removed 2 build\(s\) for clean_module \([0-9.]+[KMG]\)\.$"
+  run ddev exec "LC_ALL=C ls -A ${DATA}; ls ${DATA}/other_module"
+  assert_output "$(printf '%s\n' cache other_module current)"
+  run _variants "" clean --all
+  assert_success
+  assert_output "No builds for clean_module; nothing to remove."
+}
+
+@test "clean: --everywhere (every module, keeps the cache), --everywhere --everything (empties the volume)" {
+  run _variants "" build current
+  assert_success
+  ddev exec "mkdir -p ${DATA}/other_module/current/.module-developer ${DATA}/other_module/next-major"
+
+  # --everything needs --everywhere; --all (this module) isn't enough.
+  run _variants "" clean --everything
+  assert_failure 2
+  assert_output --partial "it needs --everywhere"
+  run _variants "" clean --all --everything
+  assert_failure 2
+  assert_output --partial "it needs --everywhere"
+
+  run _variants "" clean --everywhere
+  assert_success
+  assert_output --partial "Removed 3 build(s) for 2 module(s) from the module-developer volume; the upstream cache is kept."
   run ddev exec "ls -A ${DATA}; ls ${DATA}/cache/upstream"
   assert_output "$(printf '%s\n' cache project--gitlab_templates@default-ref)"
 
-  run _variants "" clean --all --everything
+  run _variants "" build current
+  assert_success
+  run _variants "" clean --everywhere --everything
   assert_success
   assert_output --partial "Emptied the module-developer volume"
   run ddev exec "ls -A ${DATA}"

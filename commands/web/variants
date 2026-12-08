@@ -23,7 +23,8 @@ usage() {
 Usage: ddev variants list [path]
        ddev variants build <variant> [--force] [path]
        ddev variants clean <variant> [path]
-       ddev variants clean --all [--everything]
+       ddev variants clean --all [path]
+       ddev variants clean --everywhere [--everything]
        ddev variants shell <variant> [path]
        ddev variants copy <variant> <path-in-build> [module path]
 
@@ -39,8 +40,9 @@ next-major. [path] is the module (default: the current directory).
            the module-developer volume. Needs the network. Does nothing when
            the build is fresh, unless --force is given.
   clean    Remove the variant's build for the module. --all removes every
-           build in the volume; --all --everything also empties the
-           upstream cache.
+           variant's build for the module; --everywhere removes every
+           build of every module in the volume; --everywhere --everything
+           also empties the upstream cache.
   shell    Open a shell in the build, with the variant's PHP as `php` and
            vendor/bin on PATH.
   copy     Copy a path from the build (e.g. web/core/lib, or . for all of it)
@@ -66,12 +68,14 @@ esac
 FORCE=0
 ALL=0
 EVERYTHING=0
+EVERYWHERE=0
 POSITIONAL=()
 for arg in "$@"; do
   case "${arg}" in
     --force)      FORCE=1 ;;
     --all)        ALL=1 ;;
     --everything) EVERYTHING=1 ;;
+    --everywhere) EVERYWHERE=1 ;;
     -*) ;; # Ignore unrecognised flags.
     *)  POSITIONAL+=("${arg}") ;;
   esac
@@ -125,16 +129,27 @@ case "${SUBCOMMAND}" in
 
   # -------------------------------------------------------------------------
   clean)
-    if [ "${EVERYTHING}" = "1" ] && [ "${ALL}" != "1" ]; then
-      echo "--everything empties the whole volume; it needs --all: 'ddev variants clean --all --everything'." >&2
-      exit 2
+    # --everything empties the whole volume, for every module, so it is only
+    # taken together with --everywhere.
+    if [ "${EVERYTHING}" = "1" ]; then
+      if [ "${EVERYWHERE}" != "1" ]; then
+        echo "--everything empties the whole volume, for every module; it needs --everywhere: 'ddev variants clean --everywhere --everything'." >&2
+        exit 2
+      fi
+      ddev_module_developer_variants_clean_everywhere 1
+      exit $?
     fi
+    if [ "${EVERYWHERE}" = "1" ]; then
+      ddev_module_developer_variants_clean_everywhere 0
+      exit $?
+    fi
+    DDEV_MODULE_DEVELOPER_CONNECT_TIMEOUT=2 DDEV_MODULE_DEVELOPER_MAX_TIME=10
     if [ "${ALL}" = "1" ]; then
-      ddev_module_developer_variants_clean_all "${EVERYTHING}"
+      _load_module "${POSITIONAL[0]:-.}"
+      ddev_module_developer_variant_clean_module
       exit $?
     fi
     _require_variant "${POSITIONAL[0]:-}"
-    DDEV_MODULE_DEVELOPER_CONNECT_TIMEOUT=2 DDEV_MODULE_DEVELOPER_MAX_TIME=10
     _load_module "${POSITIONAL[1]:-.}"
     ddev_module_developer_variant_clean "${POSITIONAL[0]}"
     exit $?

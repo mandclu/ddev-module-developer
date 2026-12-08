@@ -377,8 +377,9 @@ ddev variants list                      # status, installed core, size and age o
 ddev variants shell next-minor          # a shell in the build
 ddev variants copy next-minor web/core  # copy part of the build into the project
 ddev variants clean next-minor          # remove one build
-ddev variants clean --all               # remove every build in the volume (keeps the upstream cache)
-ddev variants clean --all --everything  # empty the volume, upstream cache included
+ddev variants clean --all               # remove every variant's build for this module
+ddev variants clean --everywhere        # remove every build of every module in the volume (keeps the upstream cache)
+ddev variants clean --everywhere --everything  # empty the volume, upstream cache included
 ```
 
 Every subcommand takes the module's path as its last argument (default: the current directory). The module is your module's git repository root when it has one, and otherwise the outermost directory with a `*.info.yml` or `recipe.yml`.

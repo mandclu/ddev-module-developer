@@ -277,6 +277,40 @@ in step 1 for phpunit; when it is set, `checks` prints a notice pointing to
 `allow_failure:` on the `phpunit:` job. Bonus checks always use allow_failure = 0;
 they have no GitLab CI job counterpart.
 
+### CI variants (report only)
+
+`checks` sources `ci-versions.sh` after finding `CI_YML` and calls
+`ddev_module_developer_ci_versions_load "${CI_YML}"` once, before Phase 1. It
+sets `DDEV_MODULE_DEVELOPER_CONNECT_TIMEOUT=2` and `DDEV_MODULE_DEVELOPER_MAX_TIME=10`
+first (defaults 5 and 30, used by `variants list`), so an offline run that has to try the
+network costs about 2s at most. A cached run adds about 0.15s.
+
+- **Variant lines.** For each row with `opted_in` = `1` (not `current`),
+  one `  -  <Tool> (<variant> · <core> · PHP <php>)  (<note>)` line per job
+  from `ddev_module_developer_ci_versions_jobs <variant>` (main.yml's
+  phpstan/phpunit jobs; previous minor has no phpstan job). Variant phpstan
+  lines go right after the site PHPStan line, phpunit lines after PHPUnit.
+  `?`/`-` core or PHP is left out of the label. The note follows the CI job's
+  rule order: `not run in CI — CORE_… is blank`, then `skipped — SKIP_PHPSTAN`
+  / `SKIP_PHPUNIT` (the variant jobs carry the skip rules too), then
+  `versions unknown — upstream files unavailable`, then
+  `not run in CI — CORE_PHP_MAX equals …`, then any other skip reason
+  (`PHP 8.1 not in image`) as is, else `not built`.
+- **Never the exit code.** Variant lines are added to `results` directly,
+  never through `run_check`, and don't touch `pass`/`warn`/`fail`/`skip_count`.
+- **Quiet by default.** No opt-ins means no extra output. A
+  `CI variant versions: OFFLINE, using the cache from …` header line appears
+  only when the status is `offline-cache` *and* there are variant lines. With
+  status `unavailable`, one `  -  CI variants  (unknown — …)` line follows the
+  phpunit lines.
+- **`OPT_IN_TEST_CURRENT`.** When the `current` row's `opted_in` is `0` (CI's
+  `.opt-in-current-rule` is `!= "1"`), `_opted_out_of_current` records the
+  site PHPStan and PHPUnit as `-` (`skipped — opted out of current,
+  OPT_IN_TEST_CURRENT is "0"`), counted as skipped. It comes before
+  `SKIP_*` and the "preceding checks failed" gate, as the rule comes first in
+  CI. `?` (upstream unavailable and the file doesn't set it) keeps them
+  running. Lint jobs are unaffected.
+
 **Flags** — the argument loop records each flag as `""` (not given), `"0"` or `"1"`
 and resolves it against its `MODULE_DEVELOPER_*` variable afterwards, so later
 settings follow the same pattern. Unknown `--*` flags are ignored, for
@@ -438,14 +472,20 @@ variant (`current`, `max-php`, `previous-minor`, `previous-major`,
 stability, a status (always `not built` for now; `unknown` when upstream is
 unavailable) and a note saying why CI would skip the variant or why it can't
 run here. It is read-only; other subcommands come in later steps of
-`OPT-IN-VARIANTS-PLAN.md`. `checks` doesn't use it yet.
+`OPT-IN-VARIANTS-PLAN.md`. `checks` reports the same rows (see "CI variants
+(report only)" under `checks`).
 
 The logic lives in `module-developer/lib/ci-versions.sh`, sourced after
 `init.sh`. `ddev_module_developer_ci_versions_load <ci_yml>` loads everything;
 `ddev_module_developer_ci_versions_rows` prints tab-separated rows
 (`name job opted_in core php stability skip_reason`; only the last field can
 be empty); `ddev_module_developer_ci_versions_var <variant|""> <NAME>` returns
-any variable expanded as a variant's composer job (or the globals) sees it.
+any variable expanded as a variant's composer job (or the globals) sees it;
+`ddev_module_developer_ci_versions_jobs <variant>` prints the variant's
+phpstan/phpunit jobs as `tool<TAB>job name` (e.g. `phpstan (next minor)`).
+`DDEV_MODULE_DEVELOPER_CONNECT_TIMEOUT` / `DDEV_MODULE_DEVELOPER_MAX_TIME`
+(seconds, defaults 5 / 30) set the curl timeouts; they're internal, set by
+callers, not user settings.
 
 - **No hard-coded versions.** Never write a `CORE_*` or PHP value into the
   code. They are literals in upstream's `include.drupalci.hidden-variables.yml`,
@@ -453,8 +493,9 @@ any variable expanded as a variant's composer job (or the globals) sees it.
   `include.drupalci.variables.yml` for the resolved ref. What *is* written down
   is the shape of the `composer (…)` jobs in `include.drupalci.main.yml` (job
   names, the variable *references* each job sets, the `.opt-in-*-rule` and
-  `.check-max-php-version-rule` conditions), as read at `default-ref` commit
-  `36d594cc`. Re-check it when upstream changes those jobs.
+  `.check-max-php-version-rule` conditions, which variants have a phpstan and
+  a phpunit job), as read at `default-ref` commit `36d594cc`. Re-check it when
+  upstream changes those jobs.
 - **Templates ref, as a push/MR pipeline:** a literal `ref:` on the
   gitlab_templates `include:` (or the ref in a `remote:` URL), else
   `default-ref`. The repo: the include's literal `project:`, else

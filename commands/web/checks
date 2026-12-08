@@ -110,6 +110,86 @@ _allow_failure() {
 }
 
 # ---------------------------------------------------------------------------
+# CI variants (report only)
+# ---------------------------------------------------------------------------
+
+# Which variants the active .gitlab-ci.yml opts into, and the versions CI
+# would use, from module-developer/lib/ci-versions.sh (the same rows as
+# `ddev variants list`). Variants can't be built yet, so each opted-in
+# variant's phpstan / phpunit job is reported as a `-` line, after the site
+# job of the same tool. None of this changes the exit code or the counts.
+#
+# Upstream files are cached in the module-developer volume (24h by default).
+# Use short download timeouts here, so an offline run that has to try the
+# network doesn't hold up the checks.
+# shellcheck source=../../module-developer/lib/ci-versions.sh
+source "${DDEV_MODULE_DEVELOPER_DIR}/lib/ci-versions.sh"
+DDEV_MODULE_DEVELOPER_CONNECT_TIMEOUT=2
+DDEV_MODULE_DEVELOPER_MAX_TIME=10
+ddev_module_developer_ci_versions_load "${CI_YML}"
+
+# "max-php" → "max PHP", "next-minor" → "next minor".
+_variant_label() {
+  case "${1}" in
+    max-php) echo "max PHP" ;;
+    *)       echo "${1//-/ }" ;;
+  esac
+}
+
+# Set when OPT_IN_TEST_CURRENT isn't "1": the site phpstan and phpunit are
+# skipped, as `.opt-in-current-rule` turns off CI's current phpstan and
+# phpunit jobs. The lint jobs keep running. Upstream unavailable ("?") keeps
+# them running.
+CURRENT_OPT_OUT=""
+# Summary lines for the variant jobs, per tool.
+variant_phpstan=()
+variant_phpunit=()
+
+while IFS=$'\t' read -r _v_name _v_job _v_opted _v_core _v_php _v_stability _v_reason; do
+  if [ "${_v_name}" = "current" ]; then
+    if [ "${_v_opted}" = "0" ]; then
+      CURRENT_OPT_OUT="opted out of current, OPT_IN_TEST_CURRENT is \"$(ddev_module_developer_ci_versions_var current OPT_IN_TEST_CURRENT)\""
+    fi
+    continue
+  fi
+  [ "${_v_opted}" = "1" ] || continue
+
+  _v_label="$(_variant_label "${_v_name}")"
+  case "${_v_core}" in '?' | '-') ;; *) _v_label+=" · ${_v_core}" ;; esac
+  case "${_v_php}" in '?' | '-') ;; *) _v_label+=" · PHP ${_v_php}" ;; esac
+
+  while IFS=$'\t' read -r _v_tool _v_ci_job; do
+    case "${_v_tool}" in
+      phpstan) _v_tool_label="PHPStan"; _v_skip="SKIP_PHPSTAN" ;;
+      phpunit) _v_tool_label="PHPUnit"; _v_skip="SKIP_PHPUNIT" ;;
+      *) continue ;;
+    esac
+    # Same order as the CI job's rules: the opt-in rule (a blank CORE_*),
+    # then SKIP_*, then the max PHP check. Other reasons (a missing
+    # php${V}, a blank DRUPAL_CORE) only stop the variant here.
+    if [[ "${_v_reason}" == CORE_*" is blank" ]]; then
+      _v_note="not run in CI — ${_v_reason}"
+    elif [ "$(_is_skip "${_v_skip}")" = "1" ]; then
+      _v_note="skipped — ${_v_skip}"
+    elif [ "${_v_reason}" = "upstream versions unavailable" ]; then
+      _v_note="versions unknown — upstream files unavailable"
+    elif [[ "${_v_reason}" == "CORE_PHP_MAX equals CORE_PHP_MIN"* ]]; then
+      _v_note="not run in CI — ${_v_reason}"
+    elif [ -n "${_v_reason}" ]; then
+      _v_note="${_v_reason}"
+    else
+      _v_note="not built"
+    fi
+    _v_line="  -  ${_v_tool_label} (${_v_label})  (${_v_note})"
+    if [ "${_v_tool}" = "phpstan" ]; then
+      variant_phpstan+=("${_v_line}")
+    else
+      variant_phpunit+=("${_v_line}")
+    fi
+  done < <(ddev_module_developer_ci_versions_jobs "${_v_name}")
+done < <(ddev_module_developer_ci_versions_rows)
+
+# ---------------------------------------------------------------------------
 # Result accumulators
 # ---------------------------------------------------------------------------
 
@@ -158,6 +238,18 @@ run_check() {
 #   job name, for reading a job-level `allow_failure:`.
 # ---------------------------------------------------------------------------
 
+# ---------------------------------------------------------------------------
+# _opted_out_of_current <label>
+#   When OPT_IN_TEST_CURRENT opts out of current, records <label> as skipped
+#   and returns 0; otherwise returns 1. For the site phpstan and phpunit only.
+# ---------------------------------------------------------------------------
+
+_opted_out_of_current() {
+  [ -n "${CURRENT_OPT_OUT}" ] || return 1
+  results+=("  -  ${1}  (skipped — ${CURRENT_OPT_OUT})")
+  skip_count=$((skip_count + 1))
+}
+
 ci_check() {
   local label="${1}" skip_var="${2}" job="${3}" allow_var="${4}" default="${5}" script="${6}"
   shift 6
@@ -182,6 +274,13 @@ fi
 if [ "${STRICT}" = "1" ]; then
   printf "Strict mode: failures CI allows only by default are reported as ✗\n"
 fi
+# Say where the variant versions came from only when they're stale because
+# the download failed, and only when there are variant lines to qualify.
+if [ "${DDEV_MODULE_DEVELOPER_UPSTREAM_STATUS}" = "offline-cache" ] && \
+   [ $(( ${#variant_phpstan[@]} + ${#variant_phpunit[@]} )) -gt 0 ]; then
+  _v_source="$(ddev_module_developer_ci_versions_source)"
+  printf "CI variant versions: %s\n" "${_v_source%%; *}"
+fi
 # _PHPUNIT_ALLOW_FAILURE has no counterpart in the Drupal GitLab Templates.
 if [ -n "$(_ci_var _PHPUNIT_ALLOW_FAILURE)" ]; then
   printf "Deprecated: _PHPUNIT_ALLOW_FAILURE is not a Drupal GitLab CI variable. Set 'allow_failure: true' on the 'phpunit:' job in .gitlab-ci.yml instead.\n"
@@ -204,8 +303,10 @@ fi
 # cspell have job-level `allow_failure: true`; composer-lint has none.
 #        label             skip variable   job        allow variable            default script
 ci_check "PHP CodeSniffer" SKIP_PHPCS      phpcs      _PHPCS_ALLOW_FAILURE      1       phpcs     "${TARGET}"
+_opted_out_of_current "PHPStan" || \
 ci_check "PHPStan"         SKIP_PHPSTAN    phpstan    _PHPSTAN_ALLOW_FAILURE    1       phpstan   "${TARGET}"
-ci_check "ESLint"          SKIP_ESLINT     eslint     _ESLINT_ALLOW_FAILURE     1       eslint    "${TARGET}"
+results+=("${variant_phpstan[@]}")
+ci_check "ESLint"         SKIP_ESLINT     eslint     _ESLINT_ALLOW_FAILURE     1       eslint    "${TARGET}"
 ci_check "Stylelint"       SKIP_STYLELINT  stylelint  _STYLELINT_ALLOW_FAILURE  1       stylelint "${TARGET}/**/*.css"
 ci_check "CSpell"          SKIP_CSPELL     cspell     _CSPELL_ALLOW_FAILURE     1       cspell    "${TARGET}"
 
@@ -227,7 +328,9 @@ fi
 BOOTSTRAP="${DDEV_APPROOT}/${DDEV_DOCROOT:-web}/core/tests/bootstrap.php"
 MINK_DIR="${DDEV_APPROOT}/vendor/behat/mink"
 
-if [ "$(_is_skip SKIP_PHPUNIT)" = "1" ]; then
+if _opted_out_of_current "PHPUnit"; then
+  :
+elif [ "$(_is_skip SKIP_PHPUNIT)" = "1" ]; then
   results+=("  -  PHPUnit  (skipped — SKIP_PHPUNIT)")
   skip_count=$((skip_count + 1))
 elif [ "${fail}" -gt 0 ]; then
@@ -241,6 +344,12 @@ else
   # (as in CI). The deprecated _PHPUNIT_ALLOW_FAILURE alias still beats the
   # job-level key; the template default is a hard failure.
   run_check "PHPUnit" "$(_allow_failure phpunit _PHPUNIT_ALLOW_FAILURE 0 0)" phpunit "${TARGET}"
+fi
+results+=("${variant_phpunit[@]}")
+# With no upstream files and no cache, which variants CI runs (and their
+# versions) can't be known. Say so once.
+if [ "${DDEV_MODULE_DEVELOPER_UPSTREAM_STATUS}" = "unavailable" ]; then
+  results+=("  -  CI variants  (unknown — Drupal GitLab Templates couldn't be downloaded and nothing is cached)")
 fi
 
 # ---------------------------------------------------------------------------

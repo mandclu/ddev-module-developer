@@ -30,7 +30,8 @@ there.
   — commit "Match Drupal CI's allow-failure defaults in checks; add --strict"; job names checked against upstream `default-ref` (36d594cc); additions: `_ALL_VALIDATE_ALLOW_FAILURE` no longer applies to phpunit (as upstream), only `"1"`/`"0"` are decisive, `{exit_codes: …}` falls through to the default.
 - [x] Step 3: resolve upstream versions; builds volume; read-only `ddev variants list`
   — commit "Resolve upstream CI variant versions; add the module-developer volume and ddev variants list"; upstream read at `default-ref` (36d594cc); changes: volume `${DDEV_SITENAME}-module-developer` at `/var/lib/module-developer`, removal asks (on /dev/tty) to stop the project, retry or leave the volume while the web container holds it, and leaves it without a terminal, cache TTL `MODULE_DEVELOPER_UPSTREAM_CACHE_TTL` hours (default 24), bulk/include readers added to init.sh, repo and `remote:` URLs resolved too; ref order changed to include `ref:` then `default-ref` (`_GITLAB_TEMPLATES_REF` in the file ignored with a note).
-- [ ] Step 4: `checks` reports opted-in variants; honours `OPT_IN_TEST_CURRENT=0`
+- [x] Step 4: `checks` reports opted-in variants; honours `OPT_IN_TEST_CURRENT=0`
+  — commit "Report opted-in CI variants in checks; honour OPT_IN_TEST_CURRENT"; main.yml re-read at `default-ref` (36d594cc), matrix confirmed; changes: lines use the summary's `label  (note)` form (`-  PHPStan (next minor · 11.5.x-dev · PHP 8.3)  (not built)`), aren't counted in `Result:`, and honour `SKIP_PHPSTAN`/`SKIP_PHPUNIT` (the variant jobs have the skip rules); any `OPT_IN_TEST_CURRENT` other than `"1"` opts out, as upstream; `checks` downloads with a 2s connect timeout.
 - [ ] Step 5: environment-version warnings
 - [ ] Step 6: build machinery: `ddev variants build | clean | shell | copy`
 - [ ] Step 7: point parallel-lint, phpstan and phpunit at a build; `ddev variants run`

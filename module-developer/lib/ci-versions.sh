@@ -24,7 +24,8 @@
 # files are downloaded for the resolved templates ref and cached in the builds
 # volume. What *is* written down here is the shape of the composer variant
 # jobs in includes/include.drupalci.main.yml (job names, which variable each
-# job sets, and the rules that suppress a variant), as read at the default-ref
+# job sets, the rules that suppress a variant, and which variants have a
+# phpstan and a phpunit job), as read at the default-ref
 # tag, commit 36d594cc8b6f87c47685cbcdd5e5629b07c795ab (December 2026).
 
 # Mount point of the project-scoped builds volume
@@ -65,6 +66,18 @@ declare -A _MD_VARIANT_BLANK_CHECK=(
   [previous-major]="CORE_PREVIOUS_STABLE"
   [next-minor]="CORE_NEXT_MINOR"
   [next-major]="CORE_MAJOR_DEVELOPMENT"
+)
+
+# The phpstan and phpunit jobs main.yml defines for each variant (`phpstan
+# (next minor)` etc.; plain `phpstan` / `phpunit` for current). Previous minor
+# has no phpstan job.
+declare -A _MD_VARIANT_TOOLS=(
+  [current]="phpstan phpunit"
+  [max-php]="phpstan phpunit"
+  [previous-minor]="phpunit"
+  [previous-major]="phpstan phpunit"
+  [next-minor]="phpstan phpunit"
+  [next-major]="phpstan phpunit"
 )
 
 # Each composer job's own `variables:` (only the ones that affect versions).
@@ -219,7 +232,8 @@ _md_download_upstream() {
   base="${base%/}"
   for name in "${_MD_UPSTREAM_FILES[@]}"; do
     url="${base}/${DDEV_MODULE_DEVELOPER_TEMPLATES_REPO}/-/raw/${DDEV_MODULE_DEVELOPER_TEMPLATES_REF}/$(_md_upstream_path "${name}")"
-    if ! err="$(curl -fsSL --connect-timeout 5 --max-time 30 -o "${dir}/${name}.yml" "${url}" 2>&1)"; then
+    if ! err="$(curl -fsSL --connect-timeout "${DDEV_MODULE_DEVELOPER_CONNECT_TIMEOUT:-5}" \
+        --max-time "${DDEV_MODULE_DEVELOPER_MAX_TIME:-30}" -o "${dir}/${name}.yml" "${url}" 2>&1)"; then
       printf 'could not download %s: %s' "${url}" "${err##*curl: }"
       return 1
     fi
@@ -452,6 +466,23 @@ ddev_module_developer_ci_versions_rows() {
 
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
       "${variant}" "${job}" "${opt}" "${core}" "${php}" "${stability}" "${reason}"
+  done
+}
+
+# Print the phpstan / phpunit jobs main.yml defines for <variant>, one per
+# line as `tool<TAB>job name`, e.g. `phpstan<TAB>phpstan (next minor)`. The job
+# name is the tool plus the composer job's suffix.
+#
+# Usage: ddev_module_developer_ci_versions_jobs <variant>
+ddev_module_developer_ci_versions_jobs() {
+  local variant="$1" composer_job tool suffix=""
+  composer_job="${_MD_VARIANT_JOB[${variant}]:-}"
+  [ -n "${composer_job}" ] || return 1
+  case "${composer_job}" in
+    *" ("*) suffix=" (${composer_job#* (}" ;;
+  esac
+  for tool in ${_MD_VARIANT_TOOLS[${variant}]}; do
+    printf '%s\t%s%s\n' "${tool}" "${tool}" "${suffix}"
   done
 }
 

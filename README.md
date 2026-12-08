@@ -145,6 +145,8 @@ Result: passed  (1 skipped, 6 passed)
 
 `ddev checks` exits 0 when every check passes or every failure is a warning (`⚠`), and 1 when any check fails hard (`✗`). As in CI, most lint failures are warnings by default; see [Warnings and allow_failure](#warnings-and-allow_failure) and `--strict`.
 
+If your `.gitlab-ci.yml` opts into CI variants (`OPT_IN_TEST_NEXT_MINOR` and so on), the summary also lists each variant's PHPStan and PHPUnit jobs as `-` lines. These are report-only and never change the exit code. `OPT_IN_TEST_CURRENT: "0"` skips the site PHPStan and PHPUnit. See [Variants in `ddev checks`](#variants-in-ddev-checks).
+
 > **Behaviour change: default exit codes.** Earlier versions of `ddev checks` treated every failure as `✗` unless an `_*_ALLOW_FAILURE` variable said otherwise, so a phpcs, phpstan, eslint, stylelint or cspell failure made `ddev checks` exit 1. These jobs are allowed to fail by default in Drupal GitLab CI, so they are now `⚠` and `ddev checks` exits 0 when they are the only failures. PHP Lint and PHPUnit still fail hard. To keep the old behaviour, pass `--strict` or set `MODULE_DEVELOPER_STRICT=1` (see [Strict mode](#strict-mode)). Also changed: `_ALL_VALIDATE_ALLOW_FAILURE` no longer applies to PHPUnit (it doesn't in CI), and `_PHPUNIT_ALLOW_FAILURE` is deprecated in favour of a job-level `allow_failure:` on `phpunit:`.
 
 
@@ -250,6 +252,8 @@ Put this in `.ddev/config.yaml` for the whole team, in `.ddev/config.local.yaml`
 | `SKIP_CSPELL: "1"` | Skips `cspell` |
 | `SKIP_PHPUNIT: "1"` | Skips `phpunit` |
 
+`SKIP_PHPSTAN` and `SKIP_PHPUNIT` also skip the opted-in variants' jobs, and `OPT_IN_TEST_CURRENT: "0"` skips the site PHPStan and PHPUnit (see [Variants in `ddev checks`](#variants-in-ddev-checks)).
+
 
 ### PHPUnit prerequisites
 
@@ -318,6 +322,38 @@ next-major       no        main-dev       8.5   dev        not built
 - **Your overrides.** Top-level variables (for example `CORE_NEXT_MINOR`, `_TARGET_PHP`, `OPT_IN_TEST_*`) and `variables:` on a `composer (…)` job (for example `DRUPAL_CORE` or `PHP_VERSION` under `composer (next minor):`) are applied the way GitLab does: `$VAR` references are expanded, and a job's own variables beat top-level ones. That means a top-level `DRUPAL_CORE` doesn't change any variant, because every `composer` job sets its own; set it on the job instead.
 - **NOTE column.** Why CI wouldn't run the variant even when you opt in (`CORE_PREVIOUS_MINOR is blank`, `CORE_PHP_MAX equals CORE_PHP_MIN`), or why it can't run here (`PHP 8.1 not in image`: the web container has no `php8.1`. Which PHP versions it has depends on your DDEV version).
 - **STATUS** is always `not built` for now. Building and running variants locally comes in a later release.
+
+### Variants in `ddev checks`
+
+`ddev checks` reads the same opt-ins. Variants can't be built yet, so each opted-in variant is listed as a `-` line in the summary, one for each CI job the variant has, after the site's own job of that tool. Previous minor has no phpstan job in CI, so it gets a PHPUnit line only:
+
+```
+  ⚠  PHPStan  (warning — allowed to fail by default, as in CI; --strict makes this ✗)
+  -  PHPStan (max PHP · ~11.0 · PHP 8.5)  (not built)
+  -  PHPStan (previous major · ~10.0 · PHP 8.1)  (PHP 8.1 not in image)
+  -  PHPStan (next minor · 11.5.x-dev · PHP 8.3)  (not built)
+  ✓  ESLint
+  …
+  ✓  PHPUnit
+  -  PHPUnit (max PHP · ~11.0 · PHP 8.5)  (not built)
+  -  PHPUnit (previous minor · ~11.3.0 · PHP 8.3)  (not built)
+  -  PHPUnit (previous major · ~10.0 · PHP 8.1)  (PHP 8.1 not in image)
+  -  PHPUnit (next minor · 11.5.x-dev · PHP 8.3)  (not built)
+```
+
+- A variant CI wouldn't run says why: `(not run in CI — CORE_PREVIOUS_MINOR is blank)`, `(not run in CI — CORE_PHP_MAX equals CORE_PHP_MIN (8.3))`. `SKIP_PHPSTAN` and `SKIP_PHPUNIT` skip the variant jobs too, as they do in CI.
+- **These lines never change the exit code**, and they aren't counted in the `Result:` line. That includes when the versions can't be downloaded.
+- With nothing opted in, `ddev checks` prints nothing extra.
+- Offline, the cached versions are used, and one `CI variant versions: OFFLINE, using the cache from …` line under the header says so. With nothing cached either, the opted-in variants are listed without versions (`versions unknown`), followed by one `-  CI variants  (unknown — …)` line. Downloads from `ddev checks` give up after 2 seconds without a connection, so an offline run isn't held up.
+
+**Opting out of current.** `OPT_IN_TEST_CURRENT: "0"` (CI's rule treats any value other than `"1"` the same) turns off CI's current `phpstan` and `phpunit` jobs. `ddev checks` then skips the site PHPStan and PHPUnit too:
+
+```
+  -  PHPStan  (skipped — opted out of current, OPT_IN_TEST_CURRENT is "0")
+  -  PHPUnit  (skipped — opted out of current, OPT_IN_TEST_CURRENT is "0")
+```
+
+The lint jobs (PHP Lint, PHP CodeSniffer, ESLint, Stylelint, CSpell) keep running, as they do in CI. These two are ordinary skipped checks: they count as skipped and don't change the exit code.
 
 ### Upstream cache and offline use
 

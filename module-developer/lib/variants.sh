@@ -961,3 +961,145 @@ ddev_module_developer_variant_use() {
   DDEV_MODULE_DEVELOPER_BUILD_PROJECT="${dir}/${folder}"
   DDEV_MODULE_DEVELOPER_BUILD_WEB="${dir}/${web}"
 }
+
+# ---------------------------------------------------------------------------
+# Next major: CI's core_version_requirement rewrite, on copies in the build
+# ---------------------------------------------------------------------------
+#
+# CI's `phpstan (next major)` and `phpunit (next major)` jobs start with
+# `.amend-core-requirements-next-major` (main.yml @ 36d594cc): every
+# *.info.yml under $DRUPAL_PROJECT_FOLDER (`find -L`) gets
+#   sed -i "/\^$DRUPAL_NEXT_MAJOR/! s/\(core_version_requirement\)\(.*\)/\1: \^$DRUPAL_NEXT_MAJOR/"
+# In a build those files are links to the live module, or are reached through
+# a linked directory. So each file the expression would change is replaced
+# with a patched copy: every linked directory on its path becomes a real
+# directory of links to that directory's entries, and the file's own link (or,
+# with _COMPOSER_SYMLINK "0", the copied file, after a backup) becomes the
+# patched copy. Each change is written to a journal before it is made, and
+# ddev_module_developer_variant_amend_restore undoes them in reverse order.
+# The live module is never written to. A journal left by a run that was
+# killed is undone before the next rewrite. A lock keeps two runs from
+# rewriting the same build at once.
+
+_MDV_AMEND_JOURNAL=".module-developer/next-major-amend"
+_MDV_AMEND_BACKUP=".module-developer/next-major-backup"
+_MDV_AMEND_FD=""
+
+# Replace the directory link <link> (in the build) with a real directory of
+# relative links to its target's entries. Journalled first.
+_mdv_amend_unfold() {
+  local link="$1" journal="$2" target real e
+  target="$(readlink "${link}")" || return 1
+  real="$(realpath -e "${link}")" && [ -d "${real}" ] || return 1
+  printf 'link\t%s\t%s\n' "${link}" "${target}" >> "${journal}" || return 1
+  rm -f "${link}" && mkdir "${link}" || return 1
+  while IFS= read -r -d '' e; do
+    ln -s "$(_mdv_relpath "${e}" "${link}")" "${link}/${e##*/}" || return 1
+  done < <(find "${real}" -mindepth 1 -maxdepth 1 -print0)
+}
+
+# Apply CI's next-major rewrite to the build set up by
+# ddev_module_developer_variant_use. Prints what changed. Returns 1 (having
+# said why on stderr) when it can't; the caller then restores. Call
+# ddev_module_developer_variant_amend_restore on every exit path afterwards.
+#
+# Usage: ddev_module_developer_variant_amend_next_major
+ddev_module_developer_variant_amend_next_major() {
+  local build="${DDEV_MODULE_DEVELOPER_BUILD}" folder="${DDEV_MODULE_DEVELOPER_BUILD_PROJECT}"
+  local major journal backup phys rel cur part file tmp n=0 fd
+  local -a parts changed=() infos=()
+  journal="${build}/${_MDV_AMEND_JOURNAL}"
+  backup="${build}/${_MDV_AMEND_BACKUP}"
+  major="$(ddev_module_developer_ci_versions_var next-major DRUPAL_NEXT_MAJOR)"
+  if [ -z "${major}" ]; then
+    echo "DRUPAL_NEXT_MAJOR is unknown ($(ddev_module_developer_ci_versions_source)), so CI's core_version_requirement rewrite for next major can't be made." >&2
+    return 1
+  fi
+
+  exec {fd}>"${build}/.module-developer/next-major-amend.lock" || return 1
+  _MDV_AMEND_FD="${fd}"
+  if ! flock -n "${fd}"; then
+    echo "Waiting for another next-major run on this build to finish…" >&2
+    flock "${fd}" || return 1
+  fi
+  [ ! -f "${journal}" ] || ddev_module_developer_variant_amend_restore keep-lock || return 1
+
+  phys="$(realpath -e "${build}")" || return 1
+  mkdir -p "${build}/.module-developer/tmp" || return 1
+  : > "${journal}" || return 1
+  # The whole list first: the loop below replaces links find would follow.
+  mapfile -d '' -t infos < <(cd "${folder}" && find -L . -name '*.info.yml' -print0 2>/dev/null | sort -z)
+  for rel in "${infos[@]}"; do
+    rel="${rel#./}"
+    file="${folder}/${rel}"
+    tmp="${build}/.module-developer/tmp/next-major.info.yml"
+    sed "/\^${major}/! s/\(core_version_requirement\)\(.*\)/\1: \^${major}/" "${file}" > "${tmp}" || return 1
+    if cmp -s "${file}" "${tmp}"; then
+      rm -f "${tmp}"
+      continue
+    fi
+    # Make every directory on the way a real one in the build.
+    IFS=/ read -r -a parts <<< "${rel}"
+    cur="${folder}"
+    for part in "${parts[@]:0:${#parts[@]}-1}"; do
+      cur="${cur}/${part}"
+      if [ -L "${cur}" ]; then
+        _mdv_amend_unfold "${cur}" "${journal}" || { echo "Could not replace the link ${cur} in the build." >&2; return 1; }
+      fi
+    done
+    file="${cur}/${parts[-1]}"
+    case "$(realpath -e "${cur}")/" in
+      "${phys}/"*) ;;
+      *) echo "Refusing to change ${file}: it isn't inside the build." >&2; return 1 ;;
+    esac
+    if [ -L "${file}" ]; then
+      printf 'link\t%s\t%s\n' "${file}" "$(readlink "${file}")" >> "${journal}" || return 1
+    else
+      mkdir -p "${backup}" || return 1
+      n=$(( n + 1 ))
+      cp -p "${file}" "${backup}/${n}" || return 1
+      printf 'file\t%s\t%s\n' "${file}" "${backup}/${n}" >> "${journal}" || return 1
+    fi
+    mv -f "${tmp}" "${file}" || return 1
+    changed+=("${rel}")
+  done
+
+  if [ "${#changed[@]}" -gt 0 ]; then
+    printf 'Next major: core_version_requirement set to ^%s, as CI does, in %s (copies in the build; the module is unchanged)\n' \
+      "${major}" "$(printf '%s, ' "${changed[@]}" | sed 's/, $//')"
+  fi
+}
+
+# Undo ddev_module_developer_variant_amend_next_major for the build (default
+# DDEV_MODULE_DEVELOPER_BUILD), from its journal, and release the lock
+# (unless <keep-lock>). Safe to call more than once. Returns 1 when something
+# couldn't be put back.
+#
+# Usage: ddev_module_developer_variant_amend_restore [keep-lock]
+ddev_module_developer_variant_amend_restore() {
+  local build="${DDEV_MODULE_DEVELOPER_BUILD}" journal kind path arg rc=0
+  journal="${build}/${_MDV_AMEND_JOURNAL}"
+  if [ -n "${build}" ] && [ -f "${journal}" ]; then
+    while IFS=$'\t' read -r kind path arg; do
+      case "${path}" in
+        "${build}/"?*) ;;
+        *) continue ;;
+      esac
+      case "${kind}" in
+        link) rm -rf -- "${path}" && ln -s -- "${arg}" "${path}" || rc=1 ;;
+        file) if [ -f "${arg}" ]; then mv -f -- "${arg}" "${path}" || rc=1; fi ;;
+      esac
+    done < <(tac "${journal}")
+    if [ "${rc}" -eq 0 ]; then
+      rm -rf "${journal}" "${build}/${_MDV_AMEND_BACKUP}" "${build}/.module-developer/tmp/next-major.info.yml"
+      rmdir "${build}/.module-developer/tmp" 2>/dev/null
+    else
+      echo "Could not restore every file the next-major rewrite changed in ${build}. Rebuild it with 'ddev variants build next-major --force'." >&2
+    fi
+  fi
+  if [ "${1:-}" != "keep-lock" ] && [ -n "${_MDV_AMEND_FD}" ]; then
+    exec {_MDV_AMEND_FD}>&-
+    _MDV_AMEND_FD=""
+  fi
+  return "${rc}"
+}

@@ -72,6 +72,18 @@ if [ -n "${DDEV_MODULE_DEVELOPER_BUILD}" ]; then
       if [ ! -e phpstan.neon ] && [ ! -e phpstan.neon.dist ] && [ ! -e phpstan.dist.neon ]; then
         OPTIONS+=(--configuration="${BUNDLED_CONFIG}")
       fi
+      # Next major: CI's `phpstan (next major)` first claims compatibility in
+      # the module's *.info.yml files. Done on copies in the build (see
+      # variants.sh) and undone on every exit path; INT and TERM exit through
+      # the EXIT trap.
+      if [ "${DDEV_MODULE_DEVELOPER_BUILD_VARIANT}" = "next-major" ]; then
+        trap 'ddev_module_developer_variant_amend_restore' EXIT
+        trap 'exit 130' INT
+        trap 'exit 143' TERM
+        ddev_module_developer_variant_amend_next_major || exit 1
+        "${DDEV_MODULE_DEVELOPER_PHP_CMD}" "${PHPSTAN}" "${SUBCOMMAND}" "${OPTIONS[@]}" "$@"
+        exit $?
+      fi
       exec "${DDEV_MODULE_DEVELOPER_PHP_CMD}" "${PHPSTAN}" "${SUBCOMMAND}" "${OPTIONS[@]}" "$@"
       ;;
   esac

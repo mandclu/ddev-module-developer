@@ -1,9 +1,10 @@
 #!/usr/bin/env bats
 
-# CI variants in `ddev checks` (report only): a `-` summary line per job of
-# each opted-in variant, suppressed variants with their reason, the
-# OPT_IN_TEST_CURRENT opt-out, the offline/unknown cases, and an exit code
-# none of this changes.
+# CI variants in `ddev checks`: a summary line per job of each opted-in
+# variant, suppressed variants with their reason, the OPT_IN_TEST_CURRENT
+# opt-out, the offline/unknown cases, --fresh-current, and variant phpstan
+# runs against built variants (--variants, allow_failure, next major's
+# info.yml rewrite). `-` lines never change the exit code.
 #
 # No network: the upstream files come from tests/testdata/upstream/ through
 # MODULE_DEVELOPER_TEMPLATES_BASE_URL=file://… (test-only), as in
@@ -43,7 +44,7 @@ _cleanup() {
   cd "${TESTDIR}"
   rm -rf "${UPSTREAM_DIR}" vendor web/core
   rm -f .gitlab-ci.yml "${MODULE}/.gitlab-ci.yml" "${MODULE}/composer.json" phpcs.xml phpstan.neon phpunit.xml
-  rm -rf .md-shims
+  rm -rf .md-shims "${MODULE}/modules"
   ddev exec "find ${FAKE_DATA} -mindepth 1 -maxdepth 1 -exec rm -rf {} +"
 }
 
@@ -675,4 +676,291 @@ YAML
   assert_line "  ✗  PHP Lint (current build · 11.9.1 · PHP 8.3)"
   assert_line "  ⚠  PHPStan (current build · 11.9.1 · PHP 8.3)  (warning — allowed to fail by default, as in CI; --strict makes this ✗)"
   assert_line "  -  PHPUnit  (skipped — preceding checks failed)"
+}
+
+# ---------------------------------------------------------------------------
+# Variant phpstan (Step 9)
+# ---------------------------------------------------------------------------
+#
+# Builds are made by hand with fake_build (helpers.bash): BUILD_* shims in
+# the build's vendor/bin, linked back to the module, with a fresh stamp
+# (installed core 11.9.1). php8.3 / php8.5 are PATH shims that print
+# PHPBIN:<name>. `variants list` runs first so that the upstream scripts are
+# cached and the stamp's script hashes match.
+
+# fake_build after a sync, so the stamp's inputs are the files just written.
+_fake_build() {
+  ddev mutagen sync >/dev/null 2>&1 || true
+  fake_build "$@"
+}
+
+# fake_build_setup plus the cached scripts.
+_variant_setup() {
+  fake_build_setup
+  in_container_run "${MODULE}" "" variants list >/dev/null
+}
+
+# The build's module folder and the source module, in the container.
+NM_FOLDER="${FAKE_BUILD}/next-major/${FAKE_MODULE}"
+NM_SOURCE="/var/www/html/${FAKE_MODULE}"
+
+@test "variants: a fresh opted-in build runs phpstan against it; unbuilt variants stay as they were" {
+  _variant_setup
+  _ci_yml '  OPT_IN_TEST_MAX_PHP: "1"' '  OPT_IN_TEST_NEXT_MINOR: "1"' '  OPT_IN_TEST_PREVIOUS_MAJOR: "1"'
+  _fake_build next-minor
+  run _fc_checks ""
+  assert_success
+  assert_output --partial "── PHPStan (next minor · 11.9.1 · PHP 8.3) ──"
+  assert_output --partial "BUILD_PHPSTAN"
+  assert_output --partial "PHPBIN:php8.3"
+  assert_output --partial "PWD:${FAKE_BUILD}/next-minor/${FAKE_MODULE}"
+  assert_output --partial "ARGS:analyse --autoload-file=${FAKE_BUILD}/next-minor/vendor/autoload.php"
+  # The site's phpstan still runs on the site.
+  assert_output --partial "SHIM_PHPSTAN"
+
+  run _summary
+  assert_line --index 3 "  ✓  PHPStan"
+  assert_line --index 4 "  -  PHPStan (max PHP · ~11.0 · PHP 8.5)  (not built)"
+  assert_line --index 5 "  -  PHPStan (previous major · ~10.0 · PHP 8.1)  (PHP 8.1 not in image)"
+  assert_line --index 6 "  ✓  PHPStan (next minor · 11.9.1 · PHP 8.3)"
+  assert_line "  -  PHPUnit (next minor · 11.5.x-dev · PHP 8.3)  (not run — checks doesn't run variant PHPUnit yet; 'ddev variants run next-minor phpunit' does)"
+  assert_line "  -  PHPUnit (max PHP · ~11.0 · PHP 8.5)  (not built)"
+  # A variant run is counted; the `-` lines aren't.
+  assert_line "Result: passed  (3 skipped, 5 passed)"
+}
+
+@test "variants: stale, failed and missing builds are listed with the reason and not run" {
+  _variant_setup
+  _ci_yml '  OPT_IN_TEST_MAX_PHP: "1"' '  OPT_IN_TEST_NEXT_MINOR: "1"' '  OPT_IN_TEST_NEXT_MAJOR: "1"'
+  _fake_build next-minor
+  _fake_build max-php failed
+  echo '{"name": "drupal/clean_module", "type": "drupal-module"}' > "${MODULE}/composer.json"
+  ddev mutagen sync >/dev/null 2>&1 || true
+  run _fc_checks ""
+  assert_success
+  refute_output --partial "BUILD_PHPSTAN"
+  assert_line "  -  PHPStan (max PHP · ~11.0 · PHP 8.5)  (build failed — composer install failed; see 'ddev variants list')"
+  assert_line "  -  PHPStan (next minor · 11.5.x-dev · PHP 8.3)  (stale build — composer.json changed; 'ddev variants build next-minor' rebuilds it)"
+  assert_line "  -  PHPStan (next major · main-dev · PHP 8.5)  (not built)"
+  assert_line "Result: passed  (3 skipped, 4 passed)"
+}
+
+@test "variants: SKIP_PHPSTAN and CI's max PHP check stop an opted-in variant even when built" {
+  _variant_setup
+  _ci_yml '  OPT_IN_TEST_NEXT_MINOR: "1"' '  SKIP_PHPSTAN: "1"'
+  _fake_build next-minor
+  run _fc_checks ""
+  assert_success
+  refute_output --partial "BUILD_PHPSTAN"
+  assert_line "  -  PHPStan (next minor · 11.5.x-dev · PHP 8.3)  (skipped — SKIP_PHPSTAN)"
+
+  _ci_yml '  OPT_IN_TEST_MAX_PHP: "1"' "  CORE_PHP_MAX: '8.3'"
+  _fake_build max-php
+  run _fc_checks ""
+  assert_success
+  refute_output --partial "BUILD_PHPSTAN"
+  assert_line "  -  PHPStan (max PHP · ~11.0 · PHP 8.3)  (not run in CI — CORE_PHP_MAX equals CORE_PHP_MIN (8.3))"
+  # Naming it runs it anyway.
+  run _fc_checks "" --variants=max-php
+  assert_success
+  assert_line "  ✓  PHPStan (max PHP · 11.9.1 · PHP 8.3)"
+}
+
+@test "variants: --no-variants and MODULE_DEVELOPER_VARIANTS=0 list built variants as not run; a flag beats the variable" {
+  _variant_setup
+  _ci_yml '  OPT_IN_TEST_NEXT_MINOR: "1"' '  OPT_IN_TEST_NEXT_MAJOR: "1"'
+  _fake_build next-minor
+  run _fc_checks "" --no-variants
+  assert_success
+  refute_output --partial "BUILD_PHPSTAN"
+  assert_line "  -  PHPStan (next minor · 11.5.x-dev · PHP 8.3)  (not run — --no-variants)"
+  assert_line "  -  PHPStan (next major · main-dev · PHP 8.5)  (not run — --no-variants)"
+
+  run _fc_checks "MODULE_DEVELOPER_VARIANTS=0"
+  assert_success
+  refute_output --partial "BUILD_PHPSTAN"
+  assert_line "  -  PHPStan (next minor · 11.5.x-dev · PHP 8.3)  (not run — MODULE_DEVELOPER_VARIANTS is 0)"
+
+  run _fc_checks "MODULE_DEVELOPER_VARIANTS=0" --variants
+  assert_success
+  assert_line "  ✓  PHPStan (next minor · 11.9.1 · PHP 8.3)"
+  run _fc_checks "MODULE_DEVELOPER_VARIANTS=1" --no-variants
+  assert_success
+  assert_line "  -  PHPStan (next minor · 11.5.x-dev · PHP 8.3)  (not run — --no-variants)"
+  # On by default.
+  run _fc_checks "MODULE_DEVELOPER_VARIANTS=1"
+  assert_success
+  assert_line "  ✓  PHPStan (next minor · 11.9.1 · PHP 8.3)"
+}
+
+@test "variants: --variants=a,b also runs named built variants that aren't opted in" {
+  _variant_setup
+  _ci_yml '  OPT_IN_TEST_MAX_PHP: "1"'
+  _fake_build next-minor
+  _fake_build max-php
+  run _fc_checks ""
+  assert_success
+  refute_output --partial "next minor"
+  assert_line "  ✓  PHPStan (max PHP · 11.9.1 · PHP 8.5)"
+
+  run _fc_checks "" "--variants=next-minor,next-major"
+  assert_success
+  assert_output --partial "Variants named in --variants but not opted into in .gitlab-ci.yml (CI doesn't run them): next-minor, next-major"
+  run _summary
+  assert_line --index 4 "  ✓  PHPStan (max PHP · 11.9.1 · PHP 8.5)"
+  assert_line --index 5 "  ✓  PHPStan (next minor · 11.9.1 · PHP 8.3)"
+  assert_line --index 6 "  -  PHPStan (next major · main-dev · PHP 8.5)  (not built)"
+
+  # The variable takes the same list; the flag beats it.
+  run _fc_checks "MODULE_DEVELOPER_VARIANTS=next-minor"
+  assert_success
+  assert_line "  ✓  PHPStan (next minor · 11.9.1 · PHP 8.3)"
+  run _fc_checks "MODULE_DEVELOPER_VARIANTS=next-minor" --variants
+  assert_success
+  refute_output --partial "next minor"
+  run _fc_checks "MODULE_DEVELOPER_VARIANTS=next-minor" --no-variants
+  assert_success
+  refute_output --partial "next minor"
+  assert_line "  -  PHPStan (max PHP · ~11.0 · PHP 8.5)  (not run — --no-variants)"
+}
+
+@test "variants: an unknown name or current in --variants exits 2" {
+  _ci_yml
+  run _checks "" --variants=next-mayor
+  [ "${status}" -eq 2 ]
+  assert_output --partial "--variants: unknown variant 'next-mayor'. Variants: max-php, previous-minor, previous-major, next-minor, next-major."
+  refute_output --partial "SHIM_"
+  run _checks "MODULE_DEVELOPER_VARIANTS=bogus"
+  [ "${status}" -eq 2 ]
+  assert_output --partial "unknown variant 'bogus'"
+  run _checks "" "--variants=current"
+  [ "${status}" -eq 2 ]
+  assert_output --partial "--fresh-current"
+}
+
+@test "variants: allow_failure follows CI's phpstan rules, the variant job's key, then phpstan's; --strict doesn't apply" {
+  _variant_setup
+  _fake_build next-minor
+  local base=$'variables:\n  SKIP_ESLINT: "1"\n  SKIP_STYLELINT: "1"\n  SKIP_CSPELL: "1"\n  OPT_IN_TEST_NEXT_MINOR: "1"\n'
+
+  # The template default: a warning, also under --strict.
+  _ci_yml '  OPT_IN_TEST_NEXT_MINOR: "1"'
+  run _fc_checks "SHIM_EXIT=1"
+  assert_success
+  assert_line "  ⚠  PHPStan (next minor · 11.9.1 · PHP 8.3)  (warning — allowed to fail by default, as in CI; --strict makes this ✗)"
+  run _fc_checks "SHIM_EXIT=1" --strict
+  assert_success
+  assert_line "  ⚠  PHPStan (next minor · 11.9.1 · PHP 8.3)  (warning — allowed to fail by default, as in CI; --strict makes this ✗)"
+
+  # A key on `phpstan:` reaches the variant job, which extends it.
+  printf '%sphpstan:\n  allow_failure: false\n' "${base}" > "${MODULE}/.gitlab-ci.yml"
+  run _fc_checks "SHIM_EXIT=1"
+  [ "${status}" -eq 1 ]
+  assert_line "  ✗  PHPStan (next minor · 11.9.1 · PHP 8.3)"
+  # A variant ✗ is a hard failure, so it gates the site's PHPUnit.
+  assert_line "  -  PHPUnit  (skipped — preceding checks failed)"
+
+  # The variant job's own key beats phpstan's.
+  printf '%sphpstan:\n  allow_failure: false\n"phpstan (next minor)":\n  allow_failure: true\n' "${base}" > "${MODULE}/.gitlab-ci.yml"
+  run _fc_checks "SHIM_EXIT=1"
+  assert_success
+  assert_line "  ⚠  PHPStan (next minor · 11.9.1 · PHP 8.3)  (warning — allow_failure: true on the 'phpstan (next minor)' job)"
+
+  # The rule's variables beat both keys.
+  printf '%s  _PHPSTAN_ALLOW_FAILURE: "0"\n"phpstan (next minor)":\n  allow_failure: true\n' "${base}" > "${MODULE}/.gitlab-ci.yml"
+  run _fc_checks "SHIM_EXIT=1"
+  [ "${status}" -eq 1 ]
+  assert_line "  ✗  PHPStan (next minor · 11.9.1 · PHP 8.3)"
+  printf '%s  _ALL_VALIDATE_ALLOW_FAILURE: "1"\nphpstan:\n  allow_failure: false\n' "${base}" > "${MODULE}/.gitlab-ci.yml"
+  run _fc_checks "SHIM_EXIT=1"
+  assert_success
+  assert_line "  ⚠  PHPStan (next minor · 11.9.1 · PHP 8.3)  (warning — allow_failure is set: _ALL_VALIDATE_ALLOW_FAILURE)"
+}
+
+@test "variants: a hard variant failure makes the exit code 1; a passing one leaves it 0" {
+  _variant_setup
+  _ci_yml '  OPT_IN_TEST_MAX_PHP: "1"' '  _PHPSTAN_ALLOW_FAILURE: "0"'
+  _fake_build max-php
+  run _fc_checks ""
+  assert_success
+  run _fc_checks "SHIM_EXIT=1"
+  [ "${status}" -eq 1 ]
+  assert_line "  ✗  PHPStan (max PHP · 11.9.1 · PHP 8.5)"
+  assert_line "Result: FAILED  (1 failed, 0 warned, 4 skipped, 3 passed)"
+}
+
+# A submodule whose info.yml needs the rewrite, and one that already
+# claims the next major.
+_next_major_module() {
+  mkdir -p "${MODULE}/modules/sub" "${MODULE}/modules/ok"
+  printf "name: Sub\ntype: module\ncore_version_requirement: ^10\n" > "${MODULE}/modules/sub/sub.info.yml"
+  printf "name: Ok\ntype: module\ncore_version_requirement: ^11 || ^12\n" > "${MODULE}/modules/ok/ok.info.yml"
+  ddev mutagen sync >/dev/null 2>&1 || true
+}
+
+# Assert that the next-major build is back to links and the source is untouched.
+_assert_next_major_restored() {
+  run ddev exec "test -L ${NM_FOLDER}/clean_module.info.yml && test -L ${NM_FOLDER}/modules && test ! -e ${FAKE_BUILD}/next-major/.module-developer/next-major-amend && echo RESTORED"
+  assert_output "RESTORED"
+  run ddev exec "grep -h core_version_requirement ${NM_SOURCE}/clean_module.info.yml ${NM_SOURCE}/modules/sub/sub.info.yml ${NM_SOURCE}/modules/ok/ok.info.yml"
+  assert_output $'core_version_requirement: ^10 || ^11\ncore_version_requirement: ^10\ncore_version_requirement: ^11 || ^12'
+}
+
+@test "next major: phpstan sees patched info.yml copies; the source is unchanged and the links come back" {
+  _variant_setup
+  _next_major_module
+  _ci_yml '  OPT_IN_TEST_NEXT_MAJOR: "1"'
+  _fake_build next-major
+  run _fc_checks "SHIM_SHOW_INFO=1"
+  assert_success
+  assert_output --partial "Next major: core_version_requirement set to ^12, as CI does, in clean_module.info.yml, modules/sub/sub.info.yml (copies in the build; the module is unchanged)"
+  assert_line "INFO:clean_module.info.yml:build:core_version_requirement: ^12"
+  assert_line "INFO:modules/sub/sub.info.yml:build:core_version_requirement: ^12"
+  # Already ^12: left alone, still the live file.
+  assert_line "INFO:modules/ok/ok.info.yml:live:core_version_requirement: ^11 || ^12"
+  assert_line "  ✓  PHPStan (next major · 11.9.1 · PHP 8.5)"
+  _assert_next_major_restored
+}
+
+@test "next major: the links are restored when phpstan fails, and through ddev variants run" {
+  _variant_setup
+  _next_major_module
+  _ci_yml '  OPT_IN_TEST_NEXT_MAJOR: "1"'
+  _fake_build next-major
+  run _fc_checks "SHIM_EXIT=1 SHIM_SHOW_INFO=1"
+  assert_success
+  assert_line "INFO:clean_module.info.yml:build:core_version_requirement: ^12"
+  assert_line "  ⚠  PHPStan (next major · 11.9.1 · PHP 8.5)  (warning — allowed to fail by default, as in CI; --strict makes this ✗)"
+  _assert_next_major_restored
+
+  run in_container_run "${MODULE}" "SHIM_EXIT=3 SHIM_SHOW_INFO=1" variants run next-major phpstan
+  [ "${status}" -eq 3 ]
+  assert_line "INFO:modules/sub/sub.info.yml:build:core_version_requirement: ^12"
+  _assert_next_major_restored
+
+  # Other variants aren't rewritten.
+  _fake_build next-minor
+  run in_container_run "${MODULE}" "SHIM_SHOW_INFO=1" variants run next-minor phpstan
+  assert_success
+  refute_output --partial "Next major:"
+  assert_line "INFO:clean_module.info.yml:live:core_version_requirement: ^10 || ^11"
+}
+
+@test "next major: a run killed before it could restore is undone by the next run" {
+  _variant_setup
+  _next_major_module
+  _ci_yml '  OPT_IN_TEST_NEXT_MAJOR: "1"'
+  _fake_build next-major
+  run in_container_run "${MODULE}" "SHIM_KILL_PARENT=1" variants run next-major phpstan
+  assert_failure
+  # Left patched: the journal is there and the info.yml is a copy.
+  run ddev exec "test -f ${FAKE_BUILD}/next-major/.module-developer/next-major-amend && test ! -L ${NM_FOLDER}/clean_module.info.yml && echo LEFT"
+  assert_output "LEFT"
+  run ddev exec "grep -h core_version_requirement ${NM_SOURCE}/clean_module.info.yml"
+  assert_output "core_version_requirement: ^10 || ^11"
+
+  run in_container_run "${MODULE}" "SHIM_SHOW_INFO=1" variants run next-major phpstan
+  assert_success
+  assert_line "INFO:clean_module.info.yml:build:core_version_requirement: ^12"
+  _assert_next_major_restored
 }

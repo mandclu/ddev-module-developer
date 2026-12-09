@@ -94,7 +94,8 @@ health_checks() {
 # test environment, a bootstrap and behat/mink, the module folder and build
 # root linked back to the live module as `variants build` links them, and a
 # stamp whose inputs come from the add-on's own _mdv_inputs, so the build is
-# fresh. SHIM_EXIT sets the shims' exit code.
+# fresh. SHIM_EXIT sets the shims' exit code; SHIM_SHOW_INFO and
+# SHIM_KILL_PARENT are described in the shim.
 #
 # in_container_run "<dir>" "<VAR=value …>" <command> [<args>…] runs a command
 # script in the container from <dir> (relative to /var/www/html), with the
@@ -149,6 +150,17 @@ echo "SIMPLETEST_DB:\${SIMPLETEST_DB-unset}"
 echo "SIMPLETEST_BASE_URL:\${SIMPLETEST_BASE_URL-unset}"
 echo "BROWSERTEST_OUTPUT_DIRECTORY:\${BROWSERTEST_OUTPUT_DIRECTORY-unset}"
 echo "SYMFONY_DEPRECATIONS_HELPER:\${SYMFONY_DEPRECATIONS_HELPER-unset}"
+# SHIM_SHOW_INFO: each *.info.yml below the working directory, whether it is
+# a file in the build (a copy) or resolves to the live module, and its core
+# line. SHIM_KILL_PARENT: kill the command that ran the shim, so that no trap
+# of its own runs.
+if [ -n "\${SHIM_SHOW_INFO:-}" ]; then
+  find -L . -name '*.info.yml' | sort | while IFS= read -r f; do
+    case "\$(realpath "\$f")" in /var/lib/module-developer/*) k=build ;; *) k=live ;; esac
+    echo "INFO:\${f#./}:\${k}:\$(grep core_version_requirement "\$f")"
+  done
+fi
+[ -z "\${SHIM_KILL_PARENT:-}" ] || kill -9 "\${PPID}"
 for a in "\$@"; do
   case "\$a" in
     --configuration=*)

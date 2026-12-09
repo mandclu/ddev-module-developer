@@ -38,7 +38,7 @@ command running inside the web container.
 
 | Command        | Tool                                     | Language  |
 | -------------- | ---------------------------------------- | --------- |
-| `checks`       | Orchestrator — runs all CI checks (`--fresh-current`: three of them against a CI-style `current` build) | all       |
+| `checks`       | Orchestrator — runs all CI checks, plus phpstan against built opted-in variants (`--variants`); `--fresh-current`: three of them against a CI-style `current` build | all       |
 | `checks-fixes` | Orchestrator — runs all auto-fixers      | all       |
 | `parallel-lint`| php-parallel-lint (PHP syntax)           | PHP       |
 | `phpcs`        | PHP_CodeSniffer                          | PHP       |
@@ -271,6 +271,11 @@ wins:
 The job names passed are the upstream ones: `composer-lint`, `phpcs`, `phpstan`,
 `eslint`, `stylelint`, `cspell`, `phpunit`. Only the plain job is read; a key on a
 variant job (`phpunit (previous minor)`) doesn't apply to the site run.
+Optional arguments 5 and 6 are for variant jobs: `<parent job>` is read in
+step 3 when the job itself has no key (every `phpstan (…)` variant
+`extends: phpstan` and sets no `allow_failure:` of its own, so `phpstan:`'s
+key reaches it), and `<strict>` `0` keeps `--strict` from applying (the
+Decisions: variant results are unaffected by it).
 
 **`--strict` / `--no-strict` / `MODULE_DEVELOPER_STRICT`** — strict mode turns only
 step 4 into `0` (shown as `✗ … (--strict; CI allows this failure by default)`).
@@ -283,7 +288,7 @@ in step 1 for phpunit; when it is set, `checks` prints a notice pointing to
 `allow_failure:` on the `phpunit:` job. Bonus checks always use allow_failure = 0;
 they have no GitLab CI job counterpart.
 
-### CI variants (report only)
+### CI variants
 
 `checks` sources `ci-versions.sh` after finding `CI_YML` and calls
 `ddev_module_developer_ci_versions_load "${CI_YML}"` once, before Phase 1. It
@@ -291,22 +296,51 @@ sets `DDEV_MODULE_DEVELOPER_CONNECT_TIMEOUT=2` and `DDEV_MODULE_DEVELOPER_MAX_TI
 first (defaults 5 and 30, used by `variants list`), so an offline run that has to try the
 network costs about 2s at most. A cached run adds about 0.15s.
 
-- **Variant lines.** For each row with `opted_in` = `1` (not `current`),
-  one `  -  <Tool> (<variant> · <core> · PHP <php>)  (<note>)` line per job
-  from `ddev_module_developer_ci_versions_jobs <variant>` (main.yml's
-  phpstan/phpunit jobs; previous minor has no phpstan job). Variant phpstan
-  lines go right after the site PHPStan line, phpunit lines after PHPUnit.
-  `?`/`-` core or PHP is left out of the label. The note follows the CI job's
-  rule order: `not run in CI — CORE_… is blank`, then `skipped — SKIP_PHPSTAN`
-  / `SKIP_PHPUNIT` (the variant jobs carry the skip rules too), then
-  `versions unknown — upstream files unavailable`, then
-  `not run in CI — CORE_PHP_MAX equals …`, then any other skip reason
-  (`PHP 8.1 not in image`) as is, else `not built`.
-- **Never the exit code.** Variant lines are added to `results` directly,
-  never through `run_check`, and don't touch `pass`/`warn`/`fail`/`skip_count`.
+- **Entries.** For each row with `opted_in` = `1` (not `current`), or named
+  in `--variants=`, one `variant_jobs` entry per job from
+  `ddev_module_developer_ci_versions_jobs <variant>` (main.yml's
+  phpstan/phpunit jobs; previous minor has no phpstan job):
+  `variant tool job label note php`, separated by `\x1f` (`read` collapses
+  empty tab-separated fields, and `note` is often empty). The label is
+  `<variant> · <core> · PHP <php>`; `?`/`-` core or PHP is left out. The
+  note follows the CI job's rule order: `not run in CI — CORE_… is blank`,
+  then `skipped — SKIP_PHPSTAN` / `SKIP_PHPUNIT` (the variant jobs carry
+  the skip rules too), then `versions unknown — upstream files unavailable`,
+  then `not run in CI — CORE_PHP_MAX equals …` (blank for a named variant:
+  it was asked for), then any other skip reason (`PHP 8.1 not in image`) as
+  is. A blank note means "runs if the build is fresh".
+- **Build states.** `_variant_builds`, before Phase 1 and before
+  `--fresh-current`'s build, sources `variants.sh`, finds the module root of
+  `TARGET` (none: every runnable entry says `not run — no module at …`),
+  loads its `.gitlab-ci.yml` when it differs from `CI_YML` (as
+  `_fresh_current_build` does) and records `VARIANT_STATUS`, `_REASON`,
+  `_INSTALLED` and `_DIR` per variant from
+  `ddev_module_developer_variant_status`, with the upstream scripts' hashes
+  from the cache only. It never builds. Step 10's prompt is meant to hook in
+  here.
+- **`_variant_jobs <tool>`**, after the site PHPStan (and after PHPUnit for
+  `phpunit`), records each entry: a note gives `-  <Tool> (<label>)
+  (<note>)`; `VARIANTS=0` gives `not run — --no-variants` (or
+  `MODULE_DEVELOPER_VARIANTS is 0`); otherwise by status: `stale build —
+  <reasons>; 'ddev variants build <v>' rebuilds it`, `build failed — <error>;
+  see 'ddev variants list'`, `being built right now`, `not built`. A fresh
+  phpstan entry runs through `run_check` with `RUN_ENV=(MODULE_DEVELOPER_DRUPAL_ROOT=<build>
+  MODULE_DEVELOPER_PHP=)` (the machinery `--fresh-current` and `variants
+  run` use), labelled `PHPStan (<variant> · <installed core> · PHP <V>)`,
+  with `_allow_failure "<job>" _PHPSTAN_ALLOW_FAILURE 1 1 phpstan 0`. Its
+  result counts in `pass`/`warn`/`fail`, so a `✗` exits 1 and gates the
+  site PHPUnit like any hard failure. A fresh phpunit entry says `not run
+  — checks doesn't run variant PHPUnit yet; …` until Step 11. `-` lines
+  never touch the counts or the exit code.
+- **`--variants` / `--variants=a,b` / `--no-variants` /
+  `MODULE_DEVELOPER_VARIANTS`** (`0`, `1` (default), or a list as for
+  `=`). A flag beats the variable, so `--variants` alone drops the
+  variable's list. Names are checked against
+  `DDEV_MODULE_DEVELOPER_VARIANTS`; an unknown one or `current` exits 2. A
+  named variant that isn't opted in is named on a header line.
 - **Quiet by default.** No opt-ins means no extra output. A
   `CI variant versions: OFFLINE, using the cache from …` header line appears
-  only when the status is `offline-cache` *and* there are variant lines. With
+  only when the status is `offline-cache` *and* there are variant entries. With
   status `unavailable`, one `  -  CI variants  (unknown — …)` line follows the
   phpunit lines.
 - **`OPT_IN_TEST_CURRENT`.** When the `current` row's `opted_in` is `0` (CI's
@@ -315,7 +349,7 @@ network costs about 2s at most. A cached run adds about 0.15s.
   OPT_IN_TEST_CURRENT is "0"`), counted as skipped. It comes before
   `SKIP_*` and the "preceding checks failed" gate, as the rule comes first in
   CI. `?` (upstream unavailable and the file doesn't set it) keeps them
-  running. Lint jobs are unaffected.
+  running. Lint jobs and the variant jobs are unaffected.
 
 ### Environment warnings
 
@@ -624,9 +658,9 @@ variant (`current`, `max-php`, `previous-minor`, `previous-major`,
 `next-minor`, `next-major`): opted in or not, core constraint, PHP version,
 stability, a status (always `not built` for now; `unknown` when upstream is
 unavailable) and a note saying why CI would skip the variant or why it can't
-run here. `checks` reports the same rows (see "CI variants (report only)" under
-`checks`); it doesn't run variant builds yet, and builds only `current`,
-with `--fresh-current`. The build subcommands are
+run here. `checks` reports the same rows and runs phpstan against the
+fresh builds of opted-in variants (see "CI variants" under `checks`); it
+builds only `current`, with `--fresh-current`. The build subcommands are
 described under "Variant builds" below.
 
 The logic lives in `module-developer/lib/ci-versions.sh`, sourced after
@@ -640,6 +674,10 @@ phpstan/phpunit jobs as `tool<TAB>job name` (e.g. `phpstan (next minor)`);
 `ddev_module_developer_ci_versions_min_php` prints the lowest PHP CI uses (see
 "phpcompat specifics"); `ddev_module_developer_env_warnings [<with_db>] [<build>]` prints
 the environment lines (see "Environment warnings" under `checks`);
+`ci-versions.sh` and `variants.sh` are sourced inside functions too
+(`ddev_module_developer_drupal_root`, `_variant_builds`), so their
+associative arrays are `declare -gA`: a plain `declare -A` would be local to
+the sourcing function and gone when it returns.
 `ddev_module_developer_ci_versions_names <variant>` lists every variable name a
 variant's composer job can see; `ddev_module_developer_ci_versions_scripts`
 fetches `scripts/expand_composer_json.php` and `scripts/symlink_project.php`
@@ -886,7 +924,27 @@ exit code passes straight through. Nothing here builds.
   only when the folder has no `phpstan.neon` / `.neon.dist` / `.dist.neon`
   (PHPStan finds those itself, as in CI). The project-root config shortcut,
   the global mglaman injection and the extension neutralising are skipped.
-  Other subcommands run as given.
+  Other subcommands run as given. For `next-major`, `analyse` isn't
+  `exec`ed: an EXIT trap (INT and TERM exit through it) calls
+  `ddev_module_developer_variant_amend_restore`, then
+  `ddev_module_developer_variant_amend_next_major` makes CI's
+  `.amend-core-requirements-next-major` rewrite (see below), and the exit code
+  is phpstan's.
+- **Next major's rewrite** (`variants.sh`, for Step 11's phpunit too). The
+  `find -L . -name '*.info.yml'` list under `_BUILD_PROJECT` is collected
+  first. Each file CI's exact `sed` expression (`DRUPAL_NEXT_MAJOR` from
+  `ddev_module_developer_ci_versions_var next-major`, exit 1 when blank)
+  would change is replaced. Every linked directory on its path becomes a
+  real directory of relative links to that directory's entries, and the
+  file's link (or a copied file, after a backup to
+  `.module-developer/next-major-backup/`) becomes the patched copy. It
+  refuses a file whose directory doesn't resolve inside the build. Each
+  change goes to `.module-developer/next-major-amend` (journal: `link
+  <path> <target>` / `file <path> <backup>`) before it is made. Restore
+  replays it in reverse (`rm -rf` the path, which never follows links, and
+  relink, or move the backup back), then removes it. A journal left by a
+  killed run is replayed before the next rewrite. `flock` on
+  `.module-developer/next-major-amend.lock` serialises runs on one build.
 - **phpunit** (`.phpunit-base-script`, `_PHPUNIT_CONCURRENT: 0`): `cd <build>`
   (CI's `$CI_PROJECT_DIR`, not the module folder, so a root `phpunit.xml` is
   found), `php${V} <build>/vendor/bin/phpunit`. A module
@@ -910,7 +968,9 @@ exit code passes straight through. Nothing here builds.
   follow symlinked directories at `.` (verified: it silently skipped a
   symlinked `src/`), and the build's module folder is made of them. CI runs
   it in `$CI_PROJECT_DIR` for the same reason.
-- **Tests.** `tests/binary-precedence.bats` and `tests/host-path-args.bats`
+- **Tests.** `tests/binary-precedence.bats`, `tests/host-path-args.bats`
+  and the variant-phpstan tests in `tests/checks-variants.bats` (its
+  `SHIM_SHOW_INFO` / `SHIM_KILL_PARENT` hooks check next major's rewrite)
   use `fake_build` from `tests/helpers.bash`: a hand-made build in the
   volume, with `vendor/bin` shims, links back to the module, and a stamp from
   the add-on's own `_mdv_inputs` (fresh, with the file:// upstream fixtures).

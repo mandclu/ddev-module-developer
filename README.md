@@ -147,7 +147,7 @@ Result: passed  (1 skipped, 6 passed)
 
 `ddev checks` exits 0 when every check passes or every failure is a warning (`⚠`), and 1 when any check fails hard (`✗`). As in CI, most lint failures are warnings by default; see [Warnings and allow_failure](#warnings-and-allow_failure) and `--strict`.
 
-If your `.gitlab-ci.yml` opts into CI variants (`OPT_IN_TEST_NEXT_MINOR` and so on), the summary also lists each variant's PHPStan and PHPUnit jobs as `-` lines. These are report-only and never change the exit code. `OPT_IN_TEST_CURRENT: "0"` skips the site PHPStan and PHPUnit. See [Variants in `ddev checks`](#variants-in-ddev-checks).
+If your `.gitlab-ci.yml` opts into CI variants (`OPT_IN_TEST_NEXT_MINOR` and so on), the summary also has a line for each variant's PHPStan and PHPUnit jobs. A variant you have built with `ddev variants build` gets a real PHPStan run against its build, with CI's `allow_failure` for that job. The others are `-` lines, which never change the exit code. `OPT_IN_TEST_CURRENT: "0"` skips the site PHPStan and PHPUnit. See [Variants in `ddev checks`](#variants-in-ddev-checks).
 
 Just before the summary, `ddev checks` warns when your site's PHP, Drupal core or database differ from what CI uses, since local results may then differ from CI's. See [Environment warnings](#environment-warnings).
 
@@ -221,6 +221,17 @@ Only `true` and `false` are understood. GitLab's `allow_failure: {exit_codes: �
 2. `_ALL_VALIDATE_ALLOW_FAILURE` (not for phpunit)
 3. The job-level `allow_failure:` in the active `.gitlab-ci.yml`
 4. The template default (above)
+
+**Variant PHPStan jobs** (`phpstan (max PHP version)`, `phpstan (previous major)`, `phpstan (next minor)`, `phpstan (next major)`; see [Variants in `ddev checks`](#variants-in-ddev-checks)) follow the same rules with `_PHPSTAN_ALLOW_FAILURE`. In step 3, the variant job's own `allow_failure:` comes first, then the one on `phpstan:`, because each variant job `extends: phpstan` in CI. So this makes current and max PHP fail hard and leaves next minor a warning:
+
+```yaml
+phpstan:
+  allow_failure: false
+phpstan (next minor):
+  allow_failure: true
+```
+
+`--strict` doesn't apply to variant jobs.
 
 **`_PHPUNIT_ALLOW_FAILURE` is deprecated.** It isn't a Drupal GitLab CI variable. It still works (and takes precedence over a job-level key on `phpunit:`), but `ddev checks` prints a notice. Use `allow_failure: true` on the `phpunit:` job instead, which CI also understands.
 
@@ -424,7 +435,7 @@ next-major       no        main-dev       8.5   dev        not built  -         
 
 ### Building variants
 
-`ddev variants build <variant>` builds a variant's codebase the way CI's `composer` job does, so you can inspect it and run parallel-lint, phpstan and phpunit against it (see [Running tools against a build](#running-tools-against-a-build)). Building is always explicit: no other command builds anything, and `ddev checks` doesn't use builds yet.
+`ddev variants build <variant>` builds a variant's codebase the way CI's `composer` job does, so you can inspect it and run parallel-lint, phpstan and phpunit against it (see [Running tools against a build](#running-tools-against-a-build)). Building is always explicit: no other command builds anything. `ddev checks` runs PHPStan against the builds of the variants you opt into (see [Variants in `ddev checks`](#variants-in-ddev-checks)), and builds only `current`, with `--fresh-current`.
 
 ```sh
 cd web/modules/custom/mymodule
@@ -496,6 +507,8 @@ Paths you pass are translated into the build. A file or directory in your module
 How each tool runs:
 
 - **phpstan** runs as CI's phpstan jobs do: from the module's folder in the build, as `php8.x vendor/bin/phpstan analyse <path> --autoload-file=<build>/vendor/autoload.php`. PHPStan finds your module's own `phpstan.neon`, `phpstan.neon.dist` or `phpstan.dist.neon` there. Without one, the add-on's copy of CI's default config is used. The site's root `phpstan.neon` doesn't apply, and nothing is added or switched off (see [PHPStan extensions your site has but CI doesn't](#phpstan-extensions-your-site-has-but-ci-doesnt)), because the build has only the extensions CI has.
+
+  For **next major**, CI's `phpstan (next major)` job first claims compatibility: in every `*.info.yml` of the module (submodules included), a `core_version_requirement` that doesn't already contain `^<next major>` becomes `core_version_requirement: ^<next major>` (`^12` today). The same happens here, on copies in the build. The links to those files (and to the directories on their way) are replaced with patched copies for the run and put back afterwards, also when phpstan fails or is interrupted, and a run that was killed is undone by the next one. Your files are never changed. The files it changed are listed before phpstan's output.
 - **phpunit** runs from the build root, with the build's `web/core/tests/bootstrap.php`. If your module has its own `phpunit.xml` or `phpunit.xml.dist`, a copy of it at the build root is used, so its relative paths resolve from there, as in CI. The copy is removed afterwards. Otherwise phpunit runs as CI's default job does, through `run-tests.sh`: with the build's core `phpunit.xml.dist` and its core version's deprecation flags (see [PHPUnit prerequisites](#phpunit-prerequisites)), and with your module's `.deprecation-ignore.txt`, if it has one, merged with core's at the build root, as CI merges them. Your site's `phpunit.xml`, `SIMPLETEST_DB` and `SIMPLETEST_BASE_URL` don't apply. For now, Kernel tests use an SQLite database inside the build (`web/sites/default/files/db.sqlite`).
 
   Only **Unit and Kernel** tests run against a build: Functional and FunctionalJavascript tests need a web server, and nothing serves the build over HTTP yet. Given a directory (the module, by default), phpunit runs its `tests/src/Unit` and `tests/src/Kernel` directories, including submodules', and prints how many other test classes it left out. A test file, or a directory inside `tests/src/`, runs as given. See [TROUBLESHOOTING.md](TROUBLESHOOTING.md#functional-tests-dont-run-against-a-build).
@@ -514,26 +527,42 @@ ddev exec 'cd web/modules/custom/mymodule && MODULE_DEVELOPER_DRUPAL_ROOT=/var/l
 
 ### Variants in `ddev checks`
 
-`ddev checks` reads the same opt-ins. It doesn't run variants yet, and it never builds one (only `current`, with [`--fresh-current`](#a-fresh-current-build---fresh-current)), so each opted-in variant is listed as a `-` line in the summary (still `(not built)`, even after `ddev variants build`), one for each CI job the variant has, after the site's own job of that tool. Previous minor has no phpstan job in CI, so it gets a PHPUnit line only:
+`ddev checks` reads the same opt-ins and has a line for each CI job of each opted-in variant, after the site's own job of that tool. Previous minor has no phpstan job in CI, so it gets a PHPUnit line only. It never builds a variant (only `current`, with [`--fresh-current`](#a-fresh-current-build---fresh-current)): build the ones you want with `ddev variants build`.
+
+**PHPStan runs against built variants.** For a variant whose build is fresh, PHPStan runs against the build, exactly as [`ddev variants run <variant> phpstan`](#running-tools-against-a-build) does (next major's `core_version_requirement` rewrite included), right after the site's PHPStan. The label names the core version installed in the build:
 
 ```
   ⚠  PHPStan  (warning — allowed to fail by default, as in CI; --strict makes this ✗)
-  -  PHPStan (max PHP · ~11.0 · PHP 8.5)  (not built)
+  ✗  PHPStan (max PHP · 11.4.14 · PHP 8.5)
   -  PHPStan (previous major · ~10.0 · PHP 8.1)  (PHP 8.1 not in image)
-  -  PHPStan (next minor · 11.5.x-dev · PHP 8.3)  (not built)
+  ⚠  PHPStan (next minor · 11.5.0-dev · PHP 8.3)  (warning — allow_failure: true on the 'phpstan (next minor)' job)
+  -  PHPStan (next major · main-dev · PHP 8.5)  (not built)
   ✓  ESLint
   …
   ✓  PHPUnit
-  -  PHPUnit (max PHP · ~11.0 · PHP 8.5)  (not built)
+  -  PHPUnit (max PHP · ~11.0 · PHP 8.5)  (not run — checks doesn't run variant PHPUnit yet; 'ddev variants run max-php phpunit' does)
   -  PHPUnit (previous minor · ~11.3.0 · PHP 8.3)  (not built)
-  -  PHPUnit (previous major · ~10.0 · PHP 8.1)  (PHP 8.1 not in image)
-  -  PHPUnit (next minor · 11.5.x-dev · PHP 8.3)  (not built)
+  …
 ```
 
-- A variant CI wouldn't run says why: `(not run in CI — CORE_PREVIOUS_MINOR is blank)`, `(not run in CI — CORE_PHP_MAX equals CORE_PHP_MIN (8.3))`. `SKIP_PHPSTAN` and `SKIP_PHPUNIT` skip the variant jobs too, as they do in CI.
-- **These lines never change the exit code**, and they aren't counted in the `Result:` line. That includes when the versions can't be downloaded.
+- A variant PHPStan result counts like any other check, with CI's `allow_failure` for that job (see [Warnings and allow_failure](#warnings-and-allow_failure)). By default the variant jobs are warnings, as in CI. A `✗` makes `ddev checks` exit 1, and, like any hard failure, skips the site's PHPUnit.
+- A build that is missing, stale, failed or being built isn't used. Its line is a `-` that says so, for example `(stale build — composer.json changed; 'ddev variants build next-minor' rebuilds it)`.
+- Variant PHPUnit jobs aren't run by `ddev checks` yet. Run them with `ddev variants run <variant> phpunit`.
+- A variant CI wouldn't run says why: `(not run in CI — CORE_PREVIOUS_MINOR is blank)`, `(not run in CI — CORE_PHP_MAX equals CORE_PHP_MIN (8.3))`. `SKIP_PHPSTAN` and `SKIP_PHPUNIT` skip the variant jobs too, as they do in CI. A variant that can't run here (`(PHP 8.1 not in image)`) says so.
+- **`-` lines never change the exit code**, and they aren't counted in the `Result:` line. That includes when the versions can't be downloaded.
 - With nothing opted in, `ddev checks` prints nothing extra.
 - Offline, the cached versions are used, and one `CI variant versions: OFFLINE, using the cache from …` line under the header says so. With nothing cached either, the opted-in variants are listed without versions (`versions unknown`), followed by one `-  CI variants  (unknown — …)` line. Downloads from `ddev checks` give up after 2 seconds without a connection, so an offline run isn't held up.
+
+**Choosing variants.**
+
+```sh
+ddev checks --no-variants                   # list the variant jobs, but run none
+ddev checks --variants=next-minor,max-php   # also run these, if built, even if not opted in
+```
+
+- `--no-variants` lists every variant job as `(not run — --no-variants)`.
+- `--variants=a,b` also runs the named variants that the `.gitlab-ci.yml` doesn't opt into, when they're built. A line under the header names them, since CI doesn't run them. A named variant runs even when CI would skip it because `CORE_PHP_MAX` equals `CORE_PHP_MIN`. The names are those of `ddev variants list`. An unknown name, or `current` (use `--fresh-current`), exits 2.
+- `MODULE_DEVELOPER_VARIANTS` sets the default under `web_environment` (in any of the files listed under [Strict mode](#strict-mode)), then `ddev restart`: `1` (the default) runs the opted-in variants, `0` is `--no-variants`, and a list such as `next-minor,max-php` is `--variants=next-minor,max-php`. A flag always beats the variable, so `--variants` alone runs only the opted-in variants.
 
 **Opting out of current.** `OPT_IN_TEST_CURRENT: "0"` (CI's rule treats any value other than `"1"` the same) turns off CI's current `phpstan` and `phpunit` jobs. `ddev checks` then skips the site PHPStan and PHPUnit too:
 

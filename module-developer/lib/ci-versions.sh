@@ -39,7 +39,7 @@
 # Variant names, in the order main.yml defines the composer jobs.
 DDEV_MODULE_DEVELOPER_VARIANTS=(current max-php previous-minor previous-major next-minor next-major)
 
-declare -A _MD_VARIANT_JOB=(
+declare -gA _MD_VARIANT_JOB=(
   [current]="composer"
   [max-php]="composer (max PHP version)"
   [previous-minor]="composer (previous minor)"
@@ -49,7 +49,7 @@ declare -A _MD_VARIANT_JOB=(
 )
 
 # The opt-in variable each job's `.opt-in-*-rule` tests.
-declare -A _MD_VARIANT_OPT_IN=(
+declare -gA _MD_VARIANT_OPT_IN=(
   [current]="OPT_IN_TEST_CURRENT"
   [max-php]="OPT_IN_TEST_MAX_PHP"
   [previous-minor]="OPT_IN_TEST_PREVIOUS_MINOR"
@@ -61,7 +61,7 @@ declare -A _MD_VARIANT_OPT_IN=(
 # The CORE_* variable whose blank value suppresses the variant (the
 # `|| $CORE_… == ""` half of its `.opt-in-*-rule`). current and max PHP have
 # none; max PHP has `.check-max-php-version-rule` instead.
-declare -A _MD_VARIANT_BLANK_CHECK=(
+declare -gA _MD_VARIANT_BLANK_CHECK=(
   [previous-minor]="CORE_PREVIOUS_MINOR"
   [previous-major]="CORE_PREVIOUS_STABLE"
   [next-minor]="CORE_NEXT_MINOR"
@@ -71,7 +71,7 @@ declare -A _MD_VARIANT_BLANK_CHECK=(
 # The phpstan and phpunit jobs main.yml defines for each variant (`phpstan
 # (next minor)` etc.; plain `phpstan` / `phpunit` for current). Previous minor
 # has no phpstan job.
-declare -A _MD_VARIANT_TOOLS=(
+declare -gA _MD_VARIANT_TOOLS=(
   [current]="phpstan phpunit"
   [max-php]="phpstan phpunit"
   [previous-minor]="phpunit"
@@ -125,8 +125,8 @@ DDEV_MODULE_DEVELOPER_UPSTREAM_FETCHED_AT=""
 # Why a download failed, or why the cache couldn't be used/written.
 DDEV_MODULE_DEVELOPER_UPSTREAM_NOTE=""
 
-declare -A _MD_UPSTREAM_VARS=()
-declare -A _MD_PROJECT_VARS=()
+declare -gA _MD_UPSTREAM_VARS=()
+declare -gA _MD_PROJECT_VARS=()
 
 # ---------------------------------------------------------------------------
 # Templates repo and ref

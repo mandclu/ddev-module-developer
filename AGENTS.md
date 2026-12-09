@@ -255,8 +255,10 @@ Both temp files are deleted after PHPStan exits.
 CI builds is `drupal/core-dev` (which brings `mglaman/phpstan-drupal`,
 `phpstan-deprecation-rules` and `phpstan-phpunit`), merged with the module's own
 `require`/`require-dev` (`scripts/expand_composer_json.php` in GitLab
-Templates). In the no-config path the command therefore neutralises two
-extensions that change results on ordinary Drupal code:
+Templates). Unless the project root has a config, the command therefore
+neutralises two extensions that change results on ordinary Drupal code, with
+the bundled config and with a module's own `phpstan.neon` (`.neon.dist`,
+`.dist.neon`) in the current directory alike:
 
 - **phpstan-strict-rules**: its `strictRules:` block is copied from the
   installed `rules.neon` with every leaf set to `false`. The core parameters it
@@ -269,7 +271,13 @@ extensions that change results on ordinary Drupal code:
   Pre-0.13 versions have no `detect:` and get identifier `ignoreErrors` instead.
 
 Each block goes in its own temp neon (so the copied indentation never mixes)
-included after the bundled config. A package is only neutralised when:
+included after the bundled config, or after the module's config: the temp
+config is then `includes: [<module>/phpstan.neon, <neutralising neons…>]`, and
+PHPStan resolves the relative paths in an included file from its directory, so
+the module's `excludePaths` and baseline keep working. When nothing needs
+neutralising, the module config is passed as `--configuration=./<file>`, as
+before (and the unused temp config is removed before `exec`). A package is
+only neutralised when:
 
 - the project-local binary runs;
 - `GeneratedConfig.php` lists the package;
@@ -277,8 +285,8 @@ included after the bundled config. A package is only neutralised when:
 
 PHPStan rejects parameters no loaded extension declares, so they can't be added
 unconditionally. `phpstan-prophecy` (type extension only) and `phpat` (inactive
-until tests are registered) are harmless and left alone. The project-config
-paths are never altered.
+until tests are registered) are harmless and left alone. A project-root config
+is never altered: it is the site's own, and decides what runs.
 
 
 ## phpcompat specifics

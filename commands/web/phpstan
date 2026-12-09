@@ -38,21 +38,26 @@ for config in phpstan.neon phpstan.neon.dist phpstan.dist.neon; do
   fi
 done
 
-# If the current directory (e.g. a module) has its own phpstan config, use it
-# with --autoload-file pointing at the project vendor. This matches exactly what
+# If the current directory (e.g. a module) has its own phpstan config, it is
+# used with --autoload-file pointing at the project vendor. This matches what
 # the Drupal GitLab CI template does: cd into the module dir and run
 # phpstan analyze . --autoload-file=<project>/vendor/autoload.php
 # The --autoload-file flag also lets mglaman/phpstan-drupal detect the Drupal
 # root by walking up from the autoload path, which is required for class stubs.
+# The site-only extensions below are switched off for it too, through a
+# temporary config that includes it; with none to switch off, it is passed as
+# it is.
+MODULE_CONFIG=""
 for config in phpstan.neon phpstan.neon.dist phpstan.dist.neon; do
   if [ -f "./${config}" ]; then
-    exec "${PHPSTAN}" --configuration="./${config}" --autoload-file="${DDEV_APPROOT}/vendor/autoload.php" "$@"
+    MODULE_CONFIG="${config}"
+    break
   fi
 done
 
-# No config found at the project root or current directory. Build a temporary
-# neon that wires up mglaman/phpstan-drupal (pre-installed globally; in CI it
-# comes from the Docker image) and our bundled defaults.
+# Without a config in the current directory, build a temporary neon that wires
+# up mglaman/phpstan-drupal (pre-installed globally; in CI it comes from the
+# Docker image) and our bundled defaults.
 #
 # Use --autoload-file instead of a bootstrapFiles neon: it loads the project's
 # vendor/autoload.php before analysis so InstalledVersions knows about
@@ -71,7 +76,7 @@ TMPFILES=("${TMPCONFIG}")
 #
 # phpstan/extension-installer registers every PHPStan extension in the site's
 # vendor/ through GeneratedConfig.php, whatever config file is passed, so the
-# temporary config built here gets them too. A site may need some of them for
+# temporary config built here, and a module's own phpstan.neon, get them too. A site may need some of them for
 # other work (Canvas's own phpstan.neon uses strict-rules and the dead-code
 # detector), but the project CI builds for a module only contains drupal/core-dev
 # plus the module's own composer.json requirements. Rule sets present locally
@@ -238,21 +243,39 @@ if _should_neutralise shipmonk/dead-code-detector; then
   fi
 fi
 
-# If the project vendor already has mglaman/phpstan-drupal, phpstan/extension-installer
-# will auto-register it via GeneratedConfig.php. Including the global copy on top of
-# that produces duplicate ServiceMap services and a DI container error.
-{
-  echo "includes:"
-  if [ ! -f "${VENDOR_DIR}/mglaman/phpstan-drupal/extension.neon" ]; then
-    echo "  - ${MGLAMAN_EXT}"
-    echo "  - ${MGLAMAN_RULES}"
+if [ -n "${MODULE_CONFIG}" ]; then
+  # The module's own config: as it is when nothing needs switching off.
+  if [ "${#TMPFILES[@]}" -eq 1 ]; then
+    rm -f "${TMPCONFIG}"
+    exec "${PHPSTAN}" --configuration="./${MODULE_CONFIG}" --autoload-file="${DDEV_APPROOT}/vendor/autoload.php" "$@"
   fi
-  echo "  - ${BUNDLED_CONFIG}"
-  # Neutralising files come last so their parameters win.
-  for file in "${TMPFILES[@]:1}"; do
-    echo "  - ${file}"
-  done
-} > "${TMPCONFIG}"
+  # Otherwise included first, then the neutralising files. PHPStan resolves
+  # the relative paths in an included file (excludePaths, a baseline include,
+  # ignoreErrors paths) from that file's directory, so they work unchanged.
+  {
+    echo "includes:"
+    echo "  - $(pwd)/${MODULE_CONFIG}"
+    for file in "${TMPFILES[@]:1}"; do
+      echo "  - ${file}"
+    done
+  } > "${TMPCONFIG}"
+else
+  # If the project vendor already has mglaman/phpstan-drupal, phpstan/extension-installer
+  # will auto-register it via GeneratedConfig.php. Including the global copy on top of
+  # that produces duplicate ServiceMap services and a DI container error.
+  {
+    echo "includes:"
+    if [ ! -f "${VENDOR_DIR}/mglaman/phpstan-drupal/extension.neon" ]; then
+      echo "  - ${MGLAMAN_EXT}"
+      echo "  - ${MGLAMAN_RULES}"
+    fi
+    echo "  - ${BUNDLED_CONFIG}"
+    # Neutralising files come last so their parameters win.
+    for file in "${TMPFILES[@]:1}"; do
+      echo "  - ${file}"
+    done
+  } > "${TMPCONFIG}"
+fi
 
 "${PHPSTAN}" --configuration="${TMPCONFIG}" --autoload-file="${DDEV_APPROOT}/vendor/autoload.php" "$@"
 EXIT_CODE=$?

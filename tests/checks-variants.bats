@@ -740,7 +740,8 @@ NM_SOURCE="/var/www/html/${FAKE_MODULE}"
   assert_success
   refute_output --partial "BUILD_PHPSTAN"
   assert_line "  -  PHPStan (max PHP · ~11.0 · PHP 8.5)  (build failed — composer install failed; see 'ddev variants list')"
-  assert_line "  -  PHPStan (next minor · 11.5.x-dev · PHP 8.3)  (stale build — composer.json changed; 'ddev variants build next-minor' rebuilds it)"
+  # No terminal: the prompt acts as skip.
+  assert_line "  -  PHPStan (next minor · 11.5.x-dev · PHP 8.3)  (stale build — composer.json changed; skipped — no terminal to ask on; --stale-builds=rebuild or --stale-builds=use runs it)"
   assert_line "  -  PHPStan (next major · main-dev · PHP 8.5)  (not built)"
   assert_line "Result: passed  (3 skipped, 4 passed)"
 }
@@ -963,4 +964,397 @@ _assert_next_major_restored() {
   assert_success
   assert_line "INFO:clean_module.info.yml:build:core_version_requirement: ^12"
   _assert_next_major_restored
+}
+
+# ---------------------------------------------------------------------------
+# Stale and never-built builds: the prompt, --stale-builds, the age limit
+# ---------------------------------------------------------------------------
+#
+# The prompt is answered on a pseudo-terminal: .md-shims/tty-run.sh runs the
+# checks script under util-linux `script`, typing the answers, and keeps its
+# input open until the script ends (on EOF `script` would end the input
+# before the prompt reads it). Carriage returns from the terminal are
+# removed. Rebuilds run the real build function with _build_shims's
+# composer, git and php shims, so _installs counts them.
+
+_tty_setup() {
+  _build_shims
+  cat > "${TESTDIR}/.md-shims/tty-run.sh" <<'SCRIPT'
+#!/usr/bin/env bash
+# tty-run.sh <answers> <command> [<args>…]: <answers> as printf %b, e.g. 'u\ny\n'.
+# `script` exits only once its input ends, and ending the input before the
+# command reads it would answer EOF; so the input stays open until the
+# command, when it ends, removes the marker file. `script -e` then returns 0
+# whatever the command's exit code was, so the code goes through a file.
+answers="$1"
+shift
+open="$(mktemp)"
+code="${open}.rc"
+script -q -c "$(printf '%q ' "$@"); echo \$? > $(printf '%q' "${code}"); rm -f $(printf '%q' "${open}")" /dev/null \
+  < <(printf '%b' "${answers}"; while [ -e "${open}" ]; do sleep 0.2; done) | tr -d '\r'
+rc="$(cat "${code}" 2>/dev/null || echo 125)"
+rm -f "${open}" "${code}"
+exit "${rc}"
+SCRIPT
+  chmod +x "${TESTDIR}/.md-shims/tty-run.sh"
+  ddev mutagen sync >/dev/null 2>&1 || true
+  # Cache the upstream scripts, so fake_build's stamps hash them.
+  in_container_run "${MODULE}" "" variants list >/dev/null
+}
+
+# Run checks on the module on a pseudo-terminal, typing <answers>.
+# Usage: _tty_checks <answers> "<VAR=value …>" [<args>…]
+_tty_checks() {
+  local answers="$1" env="$2"
+  shift 2
+  ddev mutagen sync >/dev/null 2>&1 || true
+  ddev exec "cd /var/www/html && bash ${FAKE_SHIMS}/tty-run.sh '${answers}' env BASH_ENV= PATH=${FAKE_SHIMS}:\$PATH MODULE_DEVELOPER_TEMPLATES_BASE_URL=${BASE_URL} ${env} bash .ddev/commands/web/checks $* ${MODULE}"
+}
+
+# Make the module's builds stale: a changed composer.json.
+_make_stale() {
+  echo '{"name": "drupal/clean_module", "type": "drupal-module"}' > "${MODULE}/composer.json"
+  ddev mutagen sync >/dev/null 2>&1 || true
+}
+
+# Move <variant>'s build time <days> days back.
+_backdate() {
+  ddev exec "f=${FAKE_BUILD}/$1/.module-developer/stamp.json && jq '.built_at -= $2 * 86400' \$f > \$f.tmp && mv \$f.tmp \$f"
+}
+
+# The line number of the first output line containing <text>.
+_line_of() {
+  printf '%s\n' "${output}" | grep -n -F -- "$1" | head -1 | cut -d: -f1
+}
+
+@test "prompt: Enter rebuilds a stale build after the lint checks, then phpstan runs on it; the summary order is unchanged" {
+  _tty_setup
+  _ci_yml '  OPT_IN_TEST_NEXT_MINOR: "1"' '  OPT_IN_TEST_MAX_PHP: "1"'
+  _fake_build next-minor
+  _fake_build max-php
+  _make_stale
+  run _tty_checks '\n' ""
+  assert_success
+  assert_output --partial "── CI variant builds ──"
+  assert_output --partial "Stale builds:"
+  assert_line "  next minor  (composer.json changed)"
+  assert_line "  max PHP  (composer.json changed)"
+  assert_output --partial "[R]ebuild and run (default) / [u]se stale / [s]kip: "
+  # Nothing is never-built, so there is no second question.
+  refute_output --partial "Never built:"
+  assert_output --partial "Variant builds after the lint checks: max PHP, next minor"
+  assert_output --partial "── Build next minor ──"
+  assert_output --partial "Building next-minor for clean_module (stale: composer.json changed)…"
+  assert_output --regexp "Built next-minor for clean_module: Drupal 11\.9\.1, PHP 8\.3 \([0-9]+s\)\."
+  assert_output --regexp "Built max-php for clean_module: Drupal 11\.9\.1, PHP 8\.5 \([0-9]+s\)\."
+  # The prompt comes before any check; the builds after the site's lint
+  # checks; the variant phpstan runs after the builds; PHPUnit last.
+  [ "$(_line_of "[R]ebuild")" -lt "$(_line_of "── PHP Lint")" ]
+  [ "$(_line_of "── PHPStan ──")" -lt "$(_line_of "── Build max PHP")" ]
+  [ "$(_line_of "── Build next minor")" -lt "$(_line_of "── PHPStan (max PHP")" ]
+  [ "$(_line_of "── PHPStan (next minor")" -lt "$(_line_of "── PHPUnit")" ]
+
+  run _summary
+  assert_line --index 1 "  ✓  PHP Lint"
+  assert_line --index 2 "  ✓  PHP CodeSniffer"
+  assert_line --index 3 "  ✓  PHPStan"
+  assert_line --index 4 "  ✓  PHPStan (max PHP · 11.9.1 · PHP 8.5)"
+  assert_line --index 5 "  ✓  PHPStan (next minor · 11.9.1 · PHP 8.3)"
+  assert_line --index 6 "  -  ESLint  (skipped — SKIP_ESLINT)"
+  assert_line "  ✓  PHPUnit"
+  assert_line "Result: passed  (3 skipped, 6 passed)"
+  run _installs
+  assert_output "2"
+
+  # Now fresh: no prompt, no build.
+  run _tty_checks '' ""
+  assert_success
+  refute_output --partial "CI variant builds"
+  assert_line "  ✓  PHPStan (next minor · 11.9.1 · PHP 8.3)"
+  run _installs
+  assert_output "2"
+}
+
+@test "prompt: r and rebuild rebuild too; an unknown answer is asked again" {
+  _tty_setup
+  _ci_yml '  OPT_IN_TEST_NEXT_MINOR: "1"'
+  _fake_build next-minor
+  _make_stale
+  run _tty_checks 'x\nR\n' ""
+  assert_success
+  assert_output --partial "Answer r, u or s."
+  assert_line "  ✓  PHPStan (next minor · 11.9.1 · PHP 8.3)"
+  run _installs
+  assert_output "1"
+}
+
+@test "prompt: u runs the stale build, labelled (stale build), with CI's allow_failure, and its failure counts" {
+  _tty_setup
+  _ci_yml '  OPT_IN_TEST_NEXT_MINOR: "1"'
+  _fake_build next-minor
+  _make_stale
+  run _tty_checks 'u\n' ""
+  assert_success
+  refute_output --partial "Variant builds after the lint checks"
+  assert_output --partial "── PHPStan (next minor · 11.9.1 · PHP 8.3) (stale build) ──"
+  assert_output --partial "BUILD_PHPSTAN"
+  # The tool's own warning.
+  assert_output --partial "Warning: the next-minor build of clean_module is stale (composer.json changed)."
+  run _summary
+  assert_line --index 4 "  ✓  PHPStan (next minor · 11.9.1 · PHP 8.3) (stale build)"
+  assert_line "Result: passed  (3 skipped, 5 passed)"
+  run _installs
+  assert_output "0"
+
+  # The template default is a warning, as for a fresh build.
+  run _tty_checks 'use\n' "SHIM_EXIT=1"
+  assert_success
+  assert_line "  ⚠  PHPStan (next minor · 11.9.1 · PHP 8.3) (stale build)  (warning — allowed to fail by default, as in CI; --strict makes this ✗)"
+
+  # A hard failure is ✗, exits 1 and gates the site's PHPUnit.
+  _ci_yml '  OPT_IN_TEST_NEXT_MINOR: "1"' '  _PHPSTAN_ALLOW_FAILURE: "0"'
+  run _tty_checks 'u\n' "SHIM_EXIT=1"
+  assert_failure 1
+  assert_line "  ✗  PHPStan (next minor · 11.9.1 · PHP 8.3) (stale build)"
+  assert_line "  -  PHPUnit  (skipped — preceding checks failed)"
+}
+
+@test "prompt: s skips; its phpunit line says the same" {
+  _tty_setup
+  _ci_yml '  OPT_IN_TEST_NEXT_MINOR: "1"'
+  _fake_build next-minor
+  _make_stale
+  run _tty_checks 's\n' ""
+  assert_success
+  refute_output --partial "BUILD_PHPSTAN"
+  assert_line "  -  PHPStan (next minor · 11.5.x-dev · PHP 8.3)  (stale build — composer.json changed; skipped — as answered)"
+  assert_line "  -  PHPUnit (next minor · 11.5.x-dev · PHP 8.3)  (stale build — composer.json changed; skipped — as answered)"
+  assert_line "Result: passed  (3 skipped, 4 passed)"
+  run _installs
+  assert_output "0"
+}
+
+@test "prompt: never-built variants are asked about separately and default to No; y builds and runs them" {
+  _tty_setup
+  _ci_yml '  OPT_IN_TEST_NEXT_MINOR: "1"' '  OPT_IN_TEST_NEXT_MAJOR: "1"'
+  _fake_build next-minor
+  _make_stale
+
+  # Enter twice: the stale one is rebuilt, the never-built one isn't.
+  run _tty_checks '\n\n' ""
+  assert_success
+  assert_output --partial "Never built:"
+  assert_line "  next major · main-dev · PHP 8.5"
+  assert_output --partial "Build and run them? [y/N]: "
+  assert_output --partial "Variant builds after the lint checks: next minor"
+  assert_line "  ✓  PHPStan (next minor · 11.9.1 · PHP 8.3)"
+  assert_line "  -  PHPStan (next major · main-dev · PHP 8.5)  (not built)"
+  run _installs
+  assert_output "1"
+
+  # Only the never-built one is left; y builds it.
+  run _tty_checks 'y\n' ""
+  assert_success
+  refute_output --partial "Stale builds:"
+  refute_output --partial "[R]ebuild"
+  assert_output --partial "Variant builds after the lint checks: next major"
+  assert_output --partial "Building next-major for clean_module (not built yet)…"
+  assert_line "  ✓  PHPStan (next major · 11.9.1 · PHP 8.5)"
+  run _installs
+  assert_output "2"
+}
+
+@test "prompt: one answer each: skip the stale ones, build the never-built ones" {
+  _tty_setup
+  _ci_yml '  OPT_IN_TEST_NEXT_MINOR: "1"' '  OPT_IN_TEST_NEXT_MAJOR: "1"'
+  _fake_build next-minor
+  _make_stale
+  run _tty_checks 's\ny\n' ""
+  assert_success
+  assert_output --partial "Variant builds after the lint checks: next major"
+  assert_line "  -  PHPStan (next minor · 11.5.x-dev · PHP 8.3)  (stale build — composer.json changed; skipped — as answered)"
+  assert_line "  ✓  PHPStan (next major · 11.9.1 · PHP 8.5)"
+  run _installs
+  assert_output "1"
+}
+
+@test "prompt: a failed rebuild is a - line with the reason, and doesn't change the exit code" {
+  _tty_setup
+  _ci_yml '  OPT_IN_TEST_NEXT_MINOR: "1"'
+  _fake_build next-minor
+  _make_stale
+  run _tty_checks 'r\n' "SHIM_COMPOSER_FAIL=1"
+  assert_success
+  assert_output --partial "Building next-minor for clean_module FAILED: composer install failed"
+  assert_output --partial "  | shim: composer install failed"
+  refute_output --partial "BUILD_PHPSTAN"
+  assert_line "  -  PHPStan (next minor · 11.5.x-dev · PHP 8.3)  (build failed — composer install failed; see 'ddev variants list')"
+  assert_line "Result: passed  (3 skipped, 4 passed)"
+}
+
+@test "prompt: no question when nothing is stale or missing, or when variant phpstan wouldn't run" {
+  _tty_setup
+  _ci_yml '  OPT_IN_TEST_NEXT_MINOR: "1"'
+  _fake_build next-minor
+  run _tty_checks '' ""
+  assert_success
+  refute_output --partial "CI variant builds"
+
+  # previous minor has no phpstan job, so it isn't asked about until checks
+  # runs variant phpunit; SKIP_PHPSTAN leaves nothing to run either.
+  _ci_yml '  OPT_IN_TEST_PREVIOUS_MINOR: "1"'
+  run _tty_checks '' ""
+  assert_success
+  refute_output --partial "CI variant builds"
+  _ci_yml '  OPT_IN_TEST_NEXT_MAJOR: "1"' '  SKIP_PHPSTAN: "1"'
+  run _tty_checks '' ""
+  assert_success
+  refute_output --partial "CI variant builds"
+}
+
+@test "stale-builds: rebuild, use and skip answer without asking; never-built variants are never built" {
+  _tty_setup
+  _ci_yml '  OPT_IN_TEST_NEXT_MINOR: "1"' '  OPT_IN_TEST_NEXT_MAJOR: "1"'
+  _fake_build next-minor
+  _make_stale
+
+  # On a terminal too: the setting answers, so nothing is asked.
+  run _tty_checks '' "" --stale-builds=skip
+  assert_success
+  refute_output --partial "CI variant builds"
+  assert_line "  -  PHPStan (next minor · 11.5.x-dev · PHP 8.3)  (stale build — composer.json changed; skipped — --stale-builds=skip)"
+  assert_line "  -  PHPStan (next major · main-dev · PHP 8.5)  (not built)"
+
+  run _fc_checks "" --stale-builds=use
+  assert_success
+  assert_line "  ✓  PHPStan (next minor · 11.9.1 · PHP 8.3) (stale build)"
+  assert_line "  -  PHPStan (next major · main-dev · PHP 8.5)  (not built)"
+  run _installs
+  assert_output "0"
+
+  run _fc_checks "" --stale-builds=rebuild
+  assert_success
+  assert_output --partial "Variant builds after the lint checks: next minor"
+  assert_line "  ✓  PHPStan (next minor · 11.9.1 · PHP 8.3)"
+  assert_line "  -  PHPStan (next major · main-dev · PHP 8.5)  (not built)"
+  run _installs
+  assert_output "1"
+}
+
+@test "stale-builds: the flag beats MODULE_DEVELOPER_STALE_BUILDS; bad values" {
+  _tty_setup
+  _ci_yml '  OPT_IN_TEST_NEXT_MINOR: "1"'
+  _fake_build next-minor
+  _make_stale
+
+  run _fc_checks "MODULE_DEVELOPER_STALE_BUILDS=use"
+  assert_success
+  assert_line "  ✓  PHPStan (next minor · 11.9.1 · PHP 8.3) (stale build)"
+  run _fc_checks "MODULE_DEVELOPER_STALE_BUILDS=skip"
+  assert_success
+  assert_line "  -  PHPStan (next minor · 11.5.x-dev · PHP 8.3)  (stale build — composer.json changed; skipped — MODULE_DEVELOPER_STALE_BUILDS is skip)"
+  run _fc_checks "MODULE_DEVELOPER_STALE_BUILDS=skip" --stale-builds=use
+  assert_success
+  assert_line "  ✓  PHPStan (next minor · 11.9.1 · PHP 8.3) (stale build)"
+  # --stale-builds=prompt beats the variable: on a terminal it asks.
+  run _tty_checks 's\n' "MODULE_DEVELOPER_STALE_BUILDS=use" --stale-builds=prompt
+  assert_success
+  assert_output --partial "[R]ebuild and run (default)"
+  assert_line "  -  PHPStan (next minor · 11.5.x-dev · PHP 8.3)  (stale build — composer.json changed; skipped — as answered)"
+  # The variable set to prompt asks too.
+  run _tty_checks 's\n' "MODULE_DEVELOPER_STALE_BUILDS=prompt"
+  assert_success
+  assert_output --partial "[R]ebuild and run (default)"
+  run _installs
+  assert_output "0"
+
+  run _fc_checks "" --stale-builds=always
+  [ "${status}" -eq 2 ]
+  assert_output --partial "--stale-builds: unknown value 'always'. Use prompt, rebuild, use or skip."
+  refute_output --partial "SHIM_"
+  run _fc_checks "" --stale-builds
+  [ "${status}" -eq 2 ]
+  # A bad variable falls back to prompt (here: no terminal, so skip).
+  run _fc_checks "MODULE_DEVELOPER_STALE_BUILDS=always"
+  assert_success
+  assert_output --partial "MODULE_DEVELOPER_STALE_BUILDS: unknown value 'always', so 'prompt' is used."
+  assert_output --partial "skipped — no terminal to ask on"
+}
+
+@test "stale-builds: --no-variants asks nothing and builds nothing; --variants=a,b asks about the named ones" {
+  _tty_setup
+  _ci_yml '  OPT_IN_TEST_NEXT_MINOR: "1"'
+  _fake_build next-minor
+  _make_stale
+  run _tty_checks '' "" --no-variants --stale-builds=rebuild
+  assert_success
+  refute_output --partial "CI variant builds"
+  assert_line "  -  PHPStan (next minor · 11.5.x-dev · PHP 8.3)  (not run — --no-variants)"
+  run _tty_checks '' "MODULE_DEVELOPER_VARIANTS=0"
+  assert_success
+  refute_output --partial "CI variant builds"
+  run _installs
+  assert_output "0"
+
+  # A named variant that isn't opted in and was never built is asked about.
+  run _tty_checks 's\n\n' "" --variants=max-php
+  assert_success
+  assert_output --partial "Never built:"
+  assert_line "  max PHP · ~11.0 · PHP 8.5"
+  assert_line "  -  PHPStan (max PHP · ~11.0 · PHP 8.5)  (not built)"
+}
+
+@test "age limit: a -dev build older than MODULE_DEVELOPER_DEV_BUILD_MAX_AGE days is stale; 0 turns it off; a release build doesn't age" {
+  _tty_setup
+  _ci_yml '  OPT_IN_TEST_NEXT_MINOR: "1"' '  OPT_IN_TEST_MAX_PHP: "1"'
+  # next minor's core is 11.5.x-dev; max PHP's ~11.0 installed a release.
+  _fake_build next-minor
+  _fake_build max-php
+  _backdate next-minor 8
+  _backdate max-php 30
+
+  run _fc_checks "" --stale-builds=skip
+  assert_success
+  assert_line "  -  PHPStan (next minor · 11.5.x-dev · PHP 8.3)  (stale build — -dev build is 8 days old (limit 7, MODULE_DEVELOPER_DEV_BUILD_MAX_AGE); skipped — --stale-builds=skip)"
+  assert_line "  ✓  PHPStan (max PHP · 11.9.1 · PHP 8.5)"
+
+  # ddev variants list and run see the same.
+  run in_container_run "${MODULE}" "" variants list
+  assert_success
+  assert_output --partial "-dev build is 8 days old (limit 7, MODULE_DEVELOPER_DEV_BUILD_MAX_AGE)"
+  run in_container_run "${MODULE}" "" variants run next-minor phpstan
+  assert_success
+  assert_output --partial "Warning: the next-minor build of clean_module is stale (-dev build is 8 days old"
+
+  # A longer limit, or 0, keeps it fresh.
+  run _fc_checks "MODULE_DEVELOPER_DEV_BUILD_MAX_AGE=9"
+  assert_success
+  assert_line "  ✓  PHPStan (next minor · 11.9.1 · PHP 8.3)"
+  run _fc_checks "MODULE_DEVELOPER_DEV_BUILD_MAX_AGE=0"
+  assert_success
+  assert_line "  ✓  PHPStan (next minor · 11.9.1 · PHP 8.3)"
+  # A value that isn't a whole number counts as 7.
+  run _fc_checks "MODULE_DEVELOPER_DEV_BUILD_MAX_AGE=soon" --stale-builds=skip
+  assert_success
+  assert_output --partial "(stale build — -dev build is 8 days old (limit 7,"
+
+  # Rebuilding resets the age.
+  run _tty_checks '\n' ""
+  assert_success
+  assert_output --partial "Building next-minor for clean_module (stale: -dev build is 8 days old"
+  assert_line "  ✓  PHPStan (next minor · 11.9.1 · PHP 8.3)"
+  run _fc_checks ""
+  assert_success
+  assert_line "  ✓  PHPStan (next minor · 11.9.1 · PHP 8.3)"
+}
+
+@test "age limit: an age-stale build is stale with changed inputs too, and both reasons are given" {
+  _tty_setup
+  _ci_yml '  OPT_IN_TEST_NEXT_MINOR: "1"'
+  _fake_build next-minor
+  _backdate next-minor 10
+  _make_stale
+  run _fc_checks "" --stale-builds=skip
+  assert_success
+  assert_line "  -  PHPStan (next minor · 11.5.x-dev · PHP 8.3)  (stale build — composer.json changed; -dev build is 10 days old (limit 7, MODULE_DEVELOPER_DEV_BUILD_MAX_AGE); skipped — --stale-builds=skip)"
 }

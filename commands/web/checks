@@ -2,8 +2,8 @@
 #ddev-generated
 
 ## Description: Run all Drupal GitLab CI code quality checks locally
-## Usage: checks [--bonus] [--strict|--no-strict] [--env-warnings|--no-env-warnings] [--fresh-current|--no-fresh-current] [--variants[=a,b]|--no-variants] [path]
-## Example: "ddev checks" or "ddev checks --bonus web/modules/custom/mymodule" or "ddev checks --strict" or "ddev checks --fresh-current" or "ddev checks --variants=next-major"
+## Usage: checks [--bonus] [--strict|--no-strict] [--env-warnings|--no-env-warnings] [--fresh-current|--no-fresh-current] [--variants[=a,b]|--no-variants] [--stale-builds=prompt|rebuild|use|skip] [path]
+## Example: "ddev checks" or "ddev checks --bonus web/modules/custom/mymodule" or "ddev checks --strict" or "ddev checks --fresh-current" or "ddev checks --variants=next-major" or "ddev checks --stale-builds=rebuild"
 ## ExecRaw: true
 ## HostWorkingDir: true
 
@@ -35,6 +35,7 @@ ENV_WARNINGS_FLAG=""
 FRESH_CURRENT_FLAG=""
 VARIANTS_FLAG=""
 VARIANTS_LIST_FLAG=""
+STALE_BUILDS_FLAG=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --bonus)     BONUS=1 ;;
@@ -47,6 +48,11 @@ while [ "$#" -gt 0 ]; do
     --variants)    VARIANTS_FLAG=1; VARIANTS_LIST_FLAG="" ;;
     --variants=*)  VARIANTS_FLAG=1; VARIANTS_LIST_FLAG="${1#--variants=}" ;;
     --no-variants) VARIANTS_FLAG=0; VARIANTS_LIST_FLAG="" ;;
+    --stale-builds=*) STALE_BUILDS_FLAG="${1#--stale-builds=}" ;;
+    --stale-builds)
+      echo "--stale-builds needs a value: --stale-builds=prompt, rebuild, use or skip." >&2
+      exit 2
+      ;;
     --*)         ;; # Ignore unrecognised flags.
     *)           TARGET="$1" ;;
   esac
@@ -102,6 +108,34 @@ else
   VARIANTS_OFF="MODULE_DEVELOPER_VARIANTS is 0"
 fi
 : "${VARIANTS_LIST:=}"
+
+# --stale-builds: what to do with a variant whose build is stale: ask
+# (prompt, the default), rebuild it after the site's lint checks and run it
+# (rebuild), run the stale build, labelled "(stale build)" (use), or list it
+# as not run (skip). Without a terminal to ask on, prompt acts as skip. Only
+# an answer to the prompt builds a never-built variant. STALE_BUILDS_FROM
+# names the setting, for the summary.
+if [ -n "${STALE_BUILDS_FLAG}" ]; then
+  case "${STALE_BUILDS_FLAG}" in
+    prompt | rebuild | use | skip) ;;
+    *)
+      echo "--stale-builds: unknown value '${STALE_BUILDS_FLAG}'. Use prompt, rebuild, use or skip." >&2
+      exit 2
+      ;;
+  esac
+  STALE_BUILDS="${STALE_BUILDS_FLAG}"
+  STALE_BUILDS_FROM="--stale-builds=${STALE_BUILDS}"
+else
+  STALE_BUILDS="${MODULE_DEVELOPER_STALE_BUILDS:-prompt}"
+  case "${STALE_BUILDS}" in
+    prompt | rebuild | use | skip) ;;
+    *)
+      echo "MODULE_DEVELOPER_STALE_BUILDS: unknown value '${STALE_BUILDS}', so 'prompt' is used. Use prompt, rebuild, use or skip." >&2
+      STALE_BUILDS=prompt
+      ;;
+  esac
+  STALE_BUILDS_FROM="MODULE_DEVELOPER_STALE_BUILDS is ${STALE_BUILDS}"
+fi
 
 # ---------------------------------------------------------------------------
 # .gitlab-ci.yml helpers
@@ -179,7 +213,9 @@ _allow_failure() {
 # when the variant is built and fresh (`ddev variants build`), against the
 # build, with CI's allow_failure for that job; otherwise, and for the phpunit
 # jobs, the line is a `-` with the reason, which changes neither the exit
-# code nor the counts. Nothing here builds.
+# code nor the counts. A stale or never-built build is rebuilt only when the
+# prompt is answered that way, or with --stale-builds=rebuild (see "Stale
+# and never-built variant builds" below).
 #
 # Upstream files are cached in the module-developer volume (24h by default).
 # Use short download timeouts here, so an offline run that has to try the
@@ -283,6 +319,7 @@ done < <(ddev_module_developer_ci_versions_rows)
 # runs.
 declare -A VARIANT_STATUS=() VARIANT_REASON=() VARIANT_INSTALLED=() VARIANT_DIR=()
 VARIANT_NO_MODULE=""
+VARIANT_ROOT=""
 _variant_builds() {
   local entry v root build_yml scripts
   local -A seen=()
@@ -293,6 +330,7 @@ _variant_builds() {
     VARIANT_NO_MODULE="no module at ${TARGET} (no *.info.yml or recipe.yml)"
     return 0
   fi
+  VARIANT_ROOT="${root}"
   build_yml="$(ddev_module_developer_find_ci_yml "${root}")"
   [ "${build_yml}" = "${CI_YML}" ] || ddev_module_developer_ci_versions_load "${build_yml}"
   ddev_module_developer_variants_project "${root}"
@@ -312,6 +350,156 @@ _variant_builds() {
     VARIANT_DIR["${v}"]="$(ddev_module_developer_variant_dir "${v}")"
   done
   DDEV_MODULE_DEVELOPER_SCRIPTS_DIR=""
+  [ "${build_yml}" = "${CI_YML}" ] || ddev_module_developer_ci_versions_load "${CI_YML}"
+}
+
+# ---------------------------------------------------------------------------
+# Stale and never-built variant builds
+# ---------------------------------------------------------------------------
+#
+# Before any check runs, one prompt lists the variants checks would run
+# whose build is stale or has never been built. Stale builds: [R]ebuild and
+# run (default) / [u]se stale / [s]kip, one answer for all of them.
+# Never-built ones: build and run them? [y/N]. --stale-builds=rebuild|use|skip
+# (or MODULE_DEVELOPER_STALE_BUILDS) answers the first question without
+# asking, and never builds a never-built variant; without a terminal,
+# prompt acts as skip. Builds run after the site's lint checks
+# (_variant_rebuilds), so their results come first; the variant phpstan runs
+# follow them, with their summary lines after the site PHPStan line.
+
+# Whether checks runs <tool> against variant builds. phpunit is Step 11.
+_variant_runs_tool() {
+  [ "${1}" = "phpstan" ]
+}
+
+# What this run does with each variant's build, set by _variant_prompt:
+#   rebuild, build  built after the site's lint checks, then run
+#   use             the stale build runs, labelled "(stale build)"
+#   skip            listed as not run; VARIANT_SKIP_WHY says why
+# Unset: as its status says (fresh runs; the others are `-` lines).
+declare -A VARIANT_ACTION=()
+VARIANT_SKIP_WHY=""
+
+# The variants checks would run, in main.yml's order, as "<variant>\x1f<label>"
+# lines: opted in (or named in --variants), a job checks runs with no reason
+# not to, and a module to build for.
+_variants_wanted() {
+  local entry v tool job label note php
+  local -A seen=()
+  [ "${VARIANTS}" != "0" ] && [ -z "${VARIANT_NO_MODULE}" ] || return 0
+  for entry in "${variant_jobs[@]}"; do
+    IFS=$'\x1f' read -r v tool job label note php <<< "${entry}"
+    [ -z "${note}" ] && _variant_runs_tool "${tool}" || continue
+    [ -z "${seen[${v}]:-}" ] || continue
+    seen["${v}"]=1
+    printf '%s\x1f%s\n' "${v}" "${label}"
+  done
+}
+
+_variant_prompt() {
+  local v label line answer mode="${STALE_BUILDS}" build_missing=0
+  local -a stale=() missing=() todo=()
+  local -A labels=()
+  while IFS=$'\x1f' read -r v label; do
+    labels["${v}"]="${label}"
+    case "${VARIANT_STATUS[${v}]:-not-built}" in
+      stale)     stale+=("${v}") ;;
+      not-built) missing+=("${v}") ;;
+    esac
+  done < <(_variants_wanted)
+  [ "${#stale[@]}" -gt 0 ] || [ "${#missing[@]}" -gt 0 ] || return 0
+
+  if [ "${mode}" != "prompt" ]; then
+    VARIANT_SKIP_WHY="${STALE_BUILDS_FROM}"
+  elif [ ! -t 0 ]; then
+    mode=skip
+    VARIANT_SKIP_WHY="no terminal to ask on; --stale-builds=rebuild or --stale-builds=use runs it"
+  else
+    # The prompt goes to stderr, so it shows even when stdout is redirected.
+    {
+      printf "\n── %s ─────────────────────────────────────────────\n" "CI variant builds"
+      [ "${#stale[@]}" -eq 0 ] || printf 'Stale builds:\n'
+      for v in "${stale[@]}"; do
+        printf '  %s  (%s)\n' "$(_variant_label "${v}")" "${VARIANT_REASON[${v}]}"
+      done
+    } >&2
+    if [ "${#stale[@]}" -gt 0 ]; then
+      while :; do
+        printf '[R]ebuild and run (default) / [u]se stale / [s]kip: ' >&2
+        if ! read -r answer; then
+          printf '\n' >&2
+          mode=skip
+          VARIANT_SKIP_WHY="no answer"
+          break
+        fi
+        case "${answer,,}" in
+          "" | r | rebuild) mode=rebuild; break ;;
+          u | use)          mode=use; break ;;
+          s | skip)         mode=skip; VARIANT_SKIP_WHY="as answered"; break ;;
+        esac
+        printf 'Answer r, u or s.\n' >&2
+      done
+    fi
+    if [ "${#missing[@]}" -gt 0 ]; then
+      {
+        printf 'Never built:\n'
+        for v in "${missing[@]}"; do
+          printf '  %s\n' "${labels[${v}]}"
+        done
+        printf 'Build and run them? [y/N]: '
+      } >&2
+      if read -r answer; then
+        case "${answer,,}" in y | yes) build_missing=1 ;; esac
+      else
+        printf '\n' >&2
+      fi
+    fi
+  fi
+
+  for v in "${stale[@]}"; do
+    VARIANT_ACTION["${v}"]="${mode}"
+  done
+  if [ "${build_missing}" = "1" ]; then
+    for v in "${missing[@]}"; do
+      VARIANT_ACTION["${v}"]="build"
+    done
+  fi
+  # In the order _variant_rebuilds builds them.
+  while IFS=$'\x1f' read -r v label; do
+    case "${VARIANT_ACTION[${v}]:-}" in rebuild | build) todo+=("$(_variant_label "${v}")") ;; esac
+  done < <(_variants_wanted)
+  if [ "${#todo[@]}" -gt 0 ]; then
+    printf "Variant builds after the lint checks: %s\n" "$(printf '%s, ' "${todo[@]}" | sed 's/, $//')"
+  fi
+}
+
+# Build each variant _variant_prompt marked rebuild or build, in main.yml's
+# order, and update its VARIANT_* state. A build that fails leaves its
+# variant `failed`, a `-` line with the reason; it doesn't change the exit
+# code.
+_variant_rebuilds() {
+  local v label build_yml
+  local -a todo=()
+  while IFS=$'\x1f' read -r v label; do
+    case "${VARIANT_ACTION[${v}]:-}" in rebuild | build) todo+=("${v}") ;; esac
+  done < <(_variants_wanted)
+  [ "${#todo[@]}" -gt 0 ] || return 0
+  build_yml="$(ddev_module_developer_find_ci_yml "${VARIANT_ROOT}")"
+  [ "${build_yml}" = "${CI_YML}" ] || ddev_module_developer_ci_versions_load "${build_yml}"
+  ddev_module_developer_variants_project "${VARIANT_ROOT}"
+  for v in "${todo[@]}"; do
+    printf "\n── %s ─────────────────────────────────────────────\n" "Build $(_variant_label "${v}")"
+    _quiet_build "${VARIANT_ROOT}" "${v}"
+    if [ -n "${QB_FAILED}" ]; then
+      VARIANT_STATUS["${v}"]="failed"
+      VARIANT_REASON["${v}"]="${QB_FAILED}"
+    else
+      VARIANT_STATUS["${v}"]="fresh"
+      VARIANT_REASON["${v}"]=""
+      VARIANT_INSTALLED["${v}"]="${QB_INSTALLED}"
+      VARIANT_DIR["${v}"]="${QB_DIR}"
+    fi
+  done
   [ "${build_yml}" = "${CI_YML}" ] || ddev_module_developer_ci_versions_load "${CI_YML}"
 }
 
@@ -436,10 +624,77 @@ _build_label() {
   fi
 }
 
+# _quiet_build <root> <variant>
+#   Build <variant> for the module at <root> when it is missing, failed or
+#   stale (a no-op when it is fresh), with ddev_module_developer_variant_build,
+#   as `ddev variants build` does; after ddev_module_developer_variants_project
+#   and with the module root's .gitlab-ci.yml loaded. The build's output goes
+#   to a temp file (BUILD_OUT, removed by the EXIT trap too) and its own
+#   build.log; only a summary is printed, plus the last 20 lines on failure.
+#   Sets QB_DIR, QB_INSTALLED and QB_PHP when there is a fresh build
+#   afterwards, else QB_FAILED with the reason (and QB_DIR blank).
+_quiet_build() {
+  local root="$1" v="$2" started rc reason
+  QB_DIR="$(ddev_module_developer_variant_dir "${v}")"
+  QB_FAILED="" QB_INSTALLED="" QB_PHP=""
+
+  # Say what is about to happen. The script hashes come from the cache here;
+  # the build itself downloads them and decides.
+  DDEV_MODULE_DEVELOPER_SCRIPTS_DIR="$(ddev_module_developer_ci_versions_scripts_cache_dir)"
+  [ -s "${DDEV_MODULE_DEVELOPER_SCRIPTS_DIR}/expand_composer_json.php" ] || DDEV_MODULE_DEVELOPER_SCRIPTS_DIR=""
+  ddev_module_developer_variant_status "${root}" "${v}"
+  case "${MDV_STATUS}" in
+    fresh) ;;
+    stale)     printf 'Building %s for %s (stale: %s)…\n' "${v}" "${MDV_PROJECT_NAME}" "${MDV_REASON}" ;;
+    failed)    printf 'Building %s for %s (the last build failed)…\n' "${v}" "${MDV_PROJECT_NAME}" ;;
+    *)         printf 'Building %s for %s (not built yet)…\n' "${v}" "${MDV_PROJECT_NAME}" ;;
+  esac
+  [ "${MDV_STATUS}" = "fresh" ] || printf '  Log: %s/.module-developer/build.log\n' "${QB_DIR}"
+
+  BUILD_OUT="$(mktemp)"
+  started="${SECONDS}"
+  rc=0
+  ddev_module_developer_variant_build "${root}" "${v}" 0 > "${BUILD_OUT}" 2>&1 || rc=$?
+  DDEV_MODULE_DEVELOPER_SCRIPTS_DIR=""
+  ddev_module_developer_variant_status "${root}" "${v}"
+
+  if [ "${rc}" -eq 0 ] && [ "${MDV_STATUS}" = "fresh" ]; then
+    QB_INSTALLED="${MDV_INSTALLED}"
+    QB_PHP="$(jq -r '.inputs.php // ""' "${QB_DIR}/.module-developer/stamp.json" 2>/dev/null)"
+    if grep -q 'is already built and up to date' "${BUILD_OUT}"; then
+      printf '%s for %s is up to date (Drupal %s, PHP %s, built %s ago).\n' "${v}" "${MDV_PROJECT_NAME}" \
+        "${QB_INSTALLED:-?}" "${QB_PHP:-?}" "$(_md_human_age $(( $(date +%s) - ${MDV_TIME:-$(date +%s)} )))"
+    else
+      printf 'Built %s for %s: Drupal %s, PHP %s (%s).\n' "${v}" "${MDV_PROJECT_NAME}" \
+        "${QB_INSTALLED:-?}" "${QB_PHP:-?}" "$(_md_human_age $(( SECONDS - started )))"
+    fi
+  else
+    # The reason: a build that can't start says so in one line; else the
+    # stamp's error; else the last line of output.
+    reason="$(sed -n "s/^Can't build ${v} for [^:]*: //p" "${BUILD_OUT}" | head -1)"
+    case "${rc}:${MDV_STATUS}" in
+      0:stale) [ -n "${reason}" ] || reason="the new build already reads as stale (${MDV_REASON})" ;;
+      *:failed) [ -n "${reason}" ] || reason="${MDV_REASON}" ;;
+    esac
+    [ -n "${reason}" ] || reason="$(grep -v '^[[:space:]]*$' "${BUILD_OUT}" | tail -n 1)"
+    QB_FAILED="${reason:-unknown error}"
+    printf 'Building %s for %s FAILED: %s\n' "${v}" "${MDV_PROJECT_NAME}" "${QB_FAILED}"
+    printf '  Last lines of output:\n'
+    tail -n 20 "${BUILD_OUT}" | sed 's/^/  | /'
+    # A build that couldn't start leaves the previous build's log.
+    if ! grep -q "^Can't build ${v} for " "${BUILD_OUT}" && [ -f "${QB_DIR}/.module-developer/build.log" ]; then
+      printf '  Log: %s/.module-developer/build.log\n' "${QB_DIR}"
+    fi
+    QB_DIR=""
+  fi
+  rm -f "${BUILD_OUT}"
+  BUILD_OUT=""
+}
+
 # Build (or confirm) current for the module at TARGET, and set BUILD_DIR and
 # BUILD_LABEL, or BUILD_FAILED.
 _fresh_current_build() {
-  local root build_yml started rc reason php
+  local root build_yml
   # shellcheck source=../../module-developer/lib/variants.sh
   source "${DDEV_MODULE_DEVELOPER_DIR}/lib/variants.sh"
   printf "\n── %s ─────────────────────────────────────────────\n" "Current build (--fresh-current)"
@@ -453,59 +708,14 @@ _fresh_current_build() {
   build_yml="$(ddev_module_developer_find_ci_yml "${root}")"
   [ "${build_yml}" = "${CI_YML}" ] || ddev_module_developer_ci_versions_load "${build_yml}"
   ddev_module_developer_variants_project "${root}"
-  BUILD_DIR="$(ddev_module_developer_variant_dir current)"
-
-  # Say what is about to happen. The script hashes come from the cache here;
-  # the build itself downloads them and decides.
-  DDEV_MODULE_DEVELOPER_SCRIPTS_DIR="$(ddev_module_developer_ci_versions_scripts_cache_dir)"
-  [ -s "${DDEV_MODULE_DEVELOPER_SCRIPTS_DIR}/expand_composer_json.php" ] || DDEV_MODULE_DEVELOPER_SCRIPTS_DIR=""
-  ddev_module_developer_variant_status "${root}" current
-  case "${MDV_STATUS}" in
-    fresh) ;;
-    stale)     printf 'Building current for %s (stale: %s)…\n' "${MDV_PROJECT_NAME}" "${MDV_REASON}" ;;
-    failed)    printf 'Building current for %s (the last build failed)…\n' "${MDV_PROJECT_NAME}" ;;
-    *)         printf 'Building current for %s (not built yet)…\n' "${MDV_PROJECT_NAME}" ;;
-  esac
-  [ "${MDV_STATUS}" = "fresh" ] || printf '  Log: %s/.module-developer/build.log\n' "${BUILD_DIR}"
-
-  BUILD_OUT="$(mktemp)"
-  started="${SECONDS}"
-  rc=0
-  ddev_module_developer_variant_build "${root}" current 0 > "${BUILD_OUT}" 2>&1 || rc=$?
-  DDEV_MODULE_DEVELOPER_SCRIPTS_DIR=""
-  ddev_module_developer_variant_status "${root}" current
-
-  if [ "${rc}" -eq 0 ] && [ "${MDV_STATUS}" = "fresh" ]; then
-    php="$(jq -r '.inputs.php // ""' "${BUILD_DIR}/.module-developer/stamp.json" 2>/dev/null)"
-    BUILD_LABEL="current build${MDV_INSTALLED:+ · ${MDV_INSTALLED}}${php:+ · PHP ${php}}"
-    if grep -q 'is already built and up to date' "${BUILD_OUT}"; then
-      printf 'current for %s is up to date (Drupal %s, PHP %s, built %s ago).\n' "${MDV_PROJECT_NAME}" \
-        "${MDV_INSTALLED:-?}" "${php:-?}" "$(_md_human_age $(( $(date +%s) - ${MDV_TIME:-$(date +%s)} )))"
-    else
-      printf 'Built current for %s: Drupal %s, PHP %s (%s).\n' "${MDV_PROJECT_NAME}" \
-        "${MDV_INSTALLED:-?}" "${php:-?}" "$(_md_human_age $(( SECONDS - started )))"
-    fi
-  else
-    # The reason: a build that can't start says so in one line; else the
-    # stamp's error; else the last line of output.
-    reason="$(sed -n "s/^Can't build current for [^:]*: //p" "${BUILD_OUT}" | head -1)"
-    case "${rc}:${MDV_STATUS}" in
-      0:stale) [ -n "${reason}" ] || reason="the new build already reads as stale (${MDV_REASON})" ;;
-      *:failed) [ -n "${reason}" ] || reason="${MDV_REASON}" ;;
-    esac
-    [ -n "${reason}" ] || reason="$(grep -v '^[[:space:]]*$' "${BUILD_OUT}" | tail -n 1)"
-    BUILD_FAILED="${reason:-unknown error}"
-    printf 'Building current for %s FAILED: %s\n' "${MDV_PROJECT_NAME}" "${BUILD_FAILED}"
-    printf '  Last lines of output:\n'
-    tail -n 20 "${BUILD_OUT}" | sed 's/^/  | /'
-    # A build that couldn't start leaves the previous build's log.
-    if ! grep -q "^Can't build current for " "${BUILD_OUT}" && [ -f "${BUILD_DIR}/.module-developer/build.log" ]; then
-      printf '  Log: %s/.module-developer/build.log\n' "${BUILD_DIR}"
-    fi
+  _quiet_build "${root}" current
+  if [ -n "${QB_FAILED}" ]; then
+    BUILD_FAILED="${QB_FAILED}"
     BUILD_DIR=""
+  else
+    BUILD_DIR="${QB_DIR}"
+    BUILD_LABEL="current build${QB_INSTALLED:+ · ${QB_INSTALLED}}${QB_PHP:+ · PHP ${QB_PHP}}"
   fi
-  rm -f "${BUILD_OUT}"
-  BUILD_OUT=""
   [ "${build_yml}" = "${CI_YML}" ] || ddev_module_developer_ci_versions_load "${CI_YML}"
 }
 
@@ -540,7 +750,7 @@ _build_check() {
 # ---------------------------------------------------------------------------
 
 _variant_jobs() {
-  local want="${1}" entry v tool job label note php tool_label status installed
+  local want="${1}" entry v tool job label note php tool_label status installed suffix
   for entry in "${variant_jobs[@]}"; do
     IFS=$'\x1f' read -r v tool job label note php <<< "${entry}"
     [ "${tool}" = "${want}" ] || continue
@@ -548,6 +758,7 @@ _variant_jobs() {
       phpstan) tool_label="PHPStan" ;;
       phpunit) tool_label="PHPUnit" ;;
     esac
+    suffix=""
     if [ -z "${note}" ]; then
       if [ "${VARIANTS}" = "0" ]; then
         note="not run — ${VARIANTS_OFF}"
@@ -555,13 +766,19 @@ _variant_jobs() {
         note="not run — ${VARIANT_NO_MODULE}"
       else
         status="${VARIANT_STATUS[${v}]:-not-built}"
+        if [ "${status}" = "stale" ]; then
+          case "${VARIANT_ACTION[${v}]:-}" in
+            use)  suffix=" (stale build)" ;;
+            skip) note="stale build — ${VARIANT_REASON[${v}]}; skipped — ${VARIANT_SKIP_WHY}" ;;
+            *)    note="stale build — ${VARIANT_REASON[${v}]}; 'ddev variants build ${v}' rebuilds it" ;;
+          esac
+        fi
         case "${status}" in
-          fresh)
-            if [ "${tool}" = "phpunit" ]; then
+          fresh | stale)
+            if [ -z "${note}" ] && ! _variant_runs_tool "${tool}"; then
               note="not run — checks doesn't run variant PHPUnit yet; 'ddev variants run ${v} phpunit' does"
             fi
             ;;
-          stale)    note="stale build — ${VARIANT_REASON[${v}]}; 'ddev variants build ${v}' rebuilds it" ;;
           failed)   note="build failed${VARIANT_REASON[${v}]:+ — ${VARIANT_REASON[${v}]}}; see 'ddev variants list'" ;;
           building) note="being built right now" ;;
           *)        note="not built" ;;
@@ -572,11 +789,15 @@ _variant_jobs() {
       results+=("  -  ${tool_label} (${label})  (${note})")
       continue
     fi
-    # The label names the core version that is installed in the build.
+    # The label names the core version that is installed in the build, and
+    # the PHP it was built for (a stale build's may differ from CI's now).
     installed="${VARIANT_INSTALLED[${v}]}"
+    if [ -n "${suffix}" ]; then
+      php="$(jq -r '.inputs.php // ""' "${VARIANT_DIR[${v}]}/.module-developer/stamp.json" 2>/dev/null)"
+    fi
     label="$(_variant_label "${v}")${installed:+ · ${installed}}${php:+ · PHP ${php}}"
     RUN_ENV=(MODULE_DEVELOPER_DRUPAL_ROOT="${VARIANT_DIR[${v}]}" MODULE_DEVELOPER_PHP=)
-    run_check "${tool_label} (${label})" "$(_allow_failure "${job}" _PHPSTAN_ALLOW_FAILURE 1 1 phpstan 0)" phpstan "${TARGET}"
+    run_check "${tool_label} (${label})${suffix}" "$(_allow_failure "${job}" _PHPSTAN_ALLOW_FAILURE 1 1 phpstan 0)" phpstan "${TARGET}"
     RUN_ENV=()
   done
 }
@@ -609,6 +830,7 @@ if [ "${#variants_not_opted[@]}" -gt 0 ]; then
     "$(printf '%s, ' "${variants_not_opted[@]}" | sed 's/, $//')"
 fi
 _variant_builds
+_variant_prompt
 if [ "${FRESH_CURRENT}" = "1" ]; then
   if _fresh_current_needed; then
     _fresh_current_build
@@ -645,7 +867,9 @@ elif [ "$(_is_skip SKIP_PHPSTAN)" = "1" ]; then
 else
   _build_check "${PHPSTAN_LABEL}" "$(_allow_failure phpstan _PHPSTAN_ALLOW_FAILURE 1)" phpstan "${TARGET}"
 fi
-_variant_jobs phpstan
+# The variant phpstan lines go here in the summary; they run after the lint
+# checks and any variant builds.
+VARIANT_PHPSTAN_AT="${#results[@]}"
 ci_check "ESLint"         SKIP_ESLINT     eslint     _ESLINT_ALLOW_FAILURE     1       eslint    "${TARGET}"
 ci_check "Stylelint"       SKIP_STYLELINT  stylelint  _STYLELINT_ALLOW_FAILURE  1       stylelint "${TARGET}/**/*.css"
 ci_check "CSpell"          SKIP_CSPELL     cspell     _CSPELL_ALLOW_FAILURE     1       cspell    "${TARGET}"
@@ -658,6 +882,19 @@ if [ "${BONUS}" = "1" ]; then
   run_check "PHP Mess Detector" 0 phpmd     "${TARGET}" text
   run_check "PHP Compatibility" 0 phpcompat "${TARGET}"
 fi
+
+# ---------------------------------------------------------------------------
+# Variant builds asked for, then the variant phpstan jobs. Their results count
+# before PHPUnit's gate, as before; their summary lines are put back after
+# the site PHPStan line.
+# ---------------------------------------------------------------------------
+
+_variant_rebuilds
+_site_results=("${results[@]}")
+results=()
+_variant_jobs phpstan
+results=("${_site_results[@]:0:${VARIANT_PHPSTAN_AT}}" "${results[@]}" "${_site_results[@]:${VARIANT_PHPSTAN_AT}}")
+unset _site_results
 
 # ---------------------------------------------------------------------------
 # Phase 3: PHPUnit — runs only when all preceding hard failures are zero.

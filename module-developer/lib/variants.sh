@@ -271,6 +271,25 @@ _mdv_stale_reasons() {
     ] | join("; ")'
 }
 
+# Print why the build whose stamp is <stamp> is too old, or nothing. Only a
+# build of a -dev core goes stale with age: its branch moves, while a build
+# pinned to a release changes only when its inputs do. A build is -dev when
+# its core constraint (inputs.core) or the core it installed is one
+# (`11.5.x-dev`, `dev-main`, `^11@dev`). The limit is
+# MODULE_DEVELOPER_DEV_BUILD_MAX_AGE days (default 7; 0 turns it off; any
+# value that isn't a whole number counts as the default).
+_mdv_dev_age_reason() {
+  local stamp="$1" max="${MODULE_DEVELOPER_DEV_BUILD_MAX_AGE:-7}"
+  [[ "${max}" =~ ^[0-9]+$ ]] || max=7
+  max=$((10#${max}))
+  [ "${max}" -gt 0 ] || return 0
+  jq -r --argjson now "$(date +%s)" --argjson max "${max}" '
+    if (((.inputs.core // "") + " " + (.installed_core // "")) | test("-dev|dev-|@dev"))
+       and (.built_at | type) == "number" and ($now - .built_at) > ($max * 86400)
+    then "-dev build is \((($now - .built_at) / 86400) | floor) days old (limit \($max), MODULE_DEVELOPER_DEV_BUILD_MAX_AGE)"
+    else empty end' "${stamp}" 2>/dev/null
+}
+
 # Set the status of <variant>'s build of the module at <root> (after
 # ddev_module_developer_variants_project):
 #   MDV_STATUS       not-built | fresh | stale | failed | building
@@ -282,7 +301,7 @@ _mdv_stale_reasons() {
 #
 # Usage: ddev_module_developer_variant_status <root> <variant> [<dir>]
 ddev_module_developer_variant_status() {
-  local root="$1" variant="$2" dir="${3:-}" stamp status inputs lock
+  local root="$1" variant="$2" dir="${3:-}" stamp status inputs lock age
   [ -n "${dir}" ] || dir="$(ddev_module_developer_variant_dir "${variant}")"
   stamp="${dir}/.module-developer/stamp.json"
   MDV_STATUS="not-built"
@@ -298,6 +317,8 @@ ddev_module_developer_variant_status() {
     built)
       inputs="$(jq -c '.inputs' "${stamp}" 2>/dev/null)"
       MDV_REASON="$(_mdv_stale_reasons "${inputs}" "$(_mdv_inputs "${root}" "${variant}")" 2>/dev/null)"
+      age="$(_mdv_dev_age_reason "${stamp}")"
+      [ -z "${age}" ] || MDV_REASON="${MDV_REASON:+${MDV_REASON}; }${age}"
       if [ -n "${MDV_REASON}" ]; then MDV_STATUS="stale"; else MDV_STATUS="fresh"; fi
       ;;
     building)

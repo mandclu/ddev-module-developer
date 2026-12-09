@@ -147,7 +147,7 @@ Result: passed  (1 skipped, 6 passed)
 
 `ddev checks` exits 0 when every check passes or every failure is a warning (`⚠`), and 1 when any check fails hard (`✗`). As in CI, most lint failures are warnings by default; see [Warnings and allow_failure](#warnings-and-allow_failure) and `--strict`.
 
-If your `.gitlab-ci.yml` opts into CI variants (`OPT_IN_TEST_NEXT_MINOR` and so on), the summary also has a line for each variant's PHPStan and PHPUnit jobs. A variant you have built with `ddev variants build` gets a real PHPStan run against its build, with CI's `allow_failure` for that job. The others are `-` lines, which never change the exit code. `OPT_IN_TEST_CURRENT: "0"` skips the site PHPStan and PHPUnit. See [Variants in `ddev checks`](#variants-in-ddev-checks).
+If your `.gitlab-ci.yml` opts into CI variants (`OPT_IN_TEST_NEXT_MINOR` and so on), the summary also has a line for each variant's PHPStan and PHPUnit jobs. A variant you have built with `ddev variants build` gets a real PHPStan run against its build, with CI's `allow_failure` for that job. When a build is stale or missing, `ddev checks` first asks whether to rebuild it (see [Stale and never-built builds](#stale-and-never-built-builds)). The others are `-` lines, which never change the exit code. `OPT_IN_TEST_CURRENT: "0"` skips the site PHPStan and PHPUnit. See [Variants in `ddev checks`](#variants-in-ddev-checks).
 
 Just before the summary, `ddev checks` warns when your site's PHP, Drupal core or database differ from what CI uses, since local results may then differ from CI's. See [Environment warnings](#environment-warnings).
 
@@ -325,7 +325,7 @@ They run as [`ddev variants run current <tool>`](#running-tools-against-a-build)
 - Only Unit and Kernel tests run against the build, because nothing serves it over HTTP. When the module has other tests (Functional, FunctionalJavascript), one `-` line says how many weren't run; it counts as skipped. CI runs them, so run them against your site with `ddev phpunit`. See [TROUBLESHOOTING.md](TROUBLESHOOTING.md#functional-tests-dont-run-against-a-build).
 - `--bonus` checks and the variant lines are unchanged.
 
-Building needs the network the first time; later builds use Composer's cache. Nothing else in `ddev checks` builds. To make it the default, set `MODULE_DEVELOPER_FRESH_CURRENT=1` under `web_environment` (in any of the files listed under [Strict mode](#strict-mode)), then run `ddev restart`. `--no-fresh-current` turns it off for one run; a flag always beats the variable.
+Building needs the network the first time; later builds use Composer's cache. `--fresh-current` builds without asking; otherwise `ddev checks` builds only the variants you agree to at its [prompt](#stale-and-never-built-builds). To make it the default, set `MODULE_DEVELOPER_FRESH_CURRENT=1` under `web_environment` (in any of the files listed under [Strict mode](#strict-mode)), then run `ddev restart`. `--no-fresh-current` turns it off for one run; a flag always beats the variable.
 
 ```yaml
 web_environment:
@@ -435,7 +435,7 @@ next-major       no        main-dev       8.5   dev        not built  -         
 
 ### Building variants
 
-`ddev variants build <variant>` builds a variant's codebase the way CI's `composer` job does, so you can inspect it and run parallel-lint, phpstan and phpunit against it (see [Running tools against a build](#running-tools-against-a-build)). Building is always explicit: no other command builds anything. `ddev checks` runs PHPStan against the builds of the variants you opt into (see [Variants in `ddev checks`](#variants-in-ddev-checks)), and builds only `current`, with `--fresh-current`.
+`ddev variants build <variant>` builds a variant's codebase the way CI's `composer` job does, so you can inspect it and run parallel-lint, phpstan and phpunit against it (see [Running tools against a build](#running-tools-against-a-build)). Building is always explicit. `ddev checks` runs PHPStan against the builds of the variants you opt into (see [Variants in `ddev checks`](#variants-in-ddev-checks)). It builds a variant only when you answer its prompt that way or pass `--stale-builds=rebuild`, and builds `current` with `--fresh-current`. No other command builds anything.
 
 ```sh
 cd web/modules/custom/mymodule
@@ -474,7 +474,7 @@ next-major       no        main-dev       8.5   dev        not built  -         
 ```
 
 - **fresh**: built from the same inputs as now.
-- **stale**: something that goes into the build changed since it was built. NOTE says what: your `composer.json`, `composer.lock` or patches file, the core constraint, PHP version, stability, `_LENIENT_ALLOW_LIST`, `COMPOSER_EXTRA`, the templates ref, or the upstream `expand_composer_json.php` / `symlink_project.php`. `ddev variants build` rebuilds a stale build without `--force`. Your module's other files don't make a build stale, because the build links to them.
+- **stale**: something that goes into the build changed since it was built. NOTE says what: your `composer.json`, `composer.lock` or patches file, the core constraint, PHP version, stability, `_LENIENT_ALLOW_LIST`, `COMPOSER_EXTRA`, the templates ref, or the upstream `expand_composer_json.php` / `symlink_project.php`. A build of a `-dev` core (next minor's `11.5.x-dev`, next major's `main-dev`) also goes stale after `MODULE_DEVELOPER_DEV_BUILD_MAX_AGE` days (default 7), since its branch keeps moving: NOTE then says `-dev build is 9 days old (limit 7, MODULE_DEVELOPER_DEV_BUILD_MAX_AGE)`. Set it to `0` to turn this off, under `web_environment` (see [Strict mode](#strict-mode) for where), then `ddev restart`. A build of a released core goes stale only when its inputs change. `ddev variants build` rebuilds a stale build without `--force`. Your module's other files don't make a build stale, because the build links to them.
 - **failed**: the last build failed. NOTE says where; the full output is in the build's `.module-developer/build.log`, and `ddev variants shell` opens the partial build. A variant that can't be built here (its PHP isn't in the image, or CI has no core version for it) is also `failed`, unless a good build already exists, which is then left alone.
 
 `ddev variants build` exits 0 when the build succeeds or is already fresh, and 1 when it fails.
@@ -527,9 +527,9 @@ ddev exec 'cd web/modules/custom/mymodule && MODULE_DEVELOPER_DRUPAL_ROOT=/var/l
 
 ### Variants in `ddev checks`
 
-`ddev checks` reads the same opt-ins and has a line for each CI job of each opted-in variant, after the site's own job of that tool. Previous minor has no phpstan job in CI, so it gets a PHPUnit line only. It never builds a variant (only `current`, with [`--fresh-current`](#a-fresh-current-build---fresh-current)): build the ones you want with `ddev variants build`.
+`ddev checks` reads the same opt-ins and has a line for each CI job of each opted-in variant, after the site's own job of that tool. Previous minor has no phpstan job in CI, so it gets a PHPUnit line only. It builds a variant only when you ask it to at its prompt (see [Stale and never-built builds](#stale-and-never-built-builds)), or `current` with [`--fresh-current`](#a-fresh-current-build---fresh-current). You can also build them yourself with `ddev variants build`.
 
-**PHPStan runs against built variants.** For a variant whose build is fresh, PHPStan runs against the build, exactly as [`ddev variants run <variant> phpstan`](#running-tools-against-a-build) does (next major's `core_version_requirement` rewrite included), right after the site's PHPStan. The label names the core version installed in the build:
+**PHPStan runs against built variants.** For a variant whose build is fresh, PHPStan runs against the build, exactly as [`ddev variants run <variant> phpstan`](#running-tools-against-a-build) does (next major's `core_version_requirement` rewrite included). The variant runs come after the site's lint checks (CSpell, and the `--bonus` checks) and any builds you asked for, so the lint results come first. Their lines in the summary still follow the site's PHPStan. The label names the core version installed in the build:
 
 ```
   ⚠  PHPStan  (warning — allowed to fail by default, as in CI; --strict makes this ✗)
@@ -546,7 +546,7 @@ ddev exec 'cd web/modules/custom/mymodule && MODULE_DEVELOPER_DRUPAL_ROOT=/var/l
 ```
 
 - A variant PHPStan result counts like any other check, with CI's `allow_failure` for that job (see [Warnings and allow_failure](#warnings-and-allow_failure)). By default the variant jobs are warnings, as in CI. A `✗` makes `ddev checks` exit 1, and, like any hard failure, skips the site's PHPUnit.
-- A build that is missing, stale, failed or being built isn't used. Its line is a `-` that says so, for example `(stale build — composer.json changed; 'ddev variants build next-minor' rebuilds it)`.
+- A stale or missing build is used only as you answer at the prompt (below). A failed build, or one being built, isn't used. Its line is a `-` that says so, for example `(build failed — composer install failed; see 'ddev variants list')`.
 - Variant PHPUnit jobs aren't run by `ddev checks` yet. Run them with `ddev variants run <variant> phpunit`.
 - A variant CI wouldn't run says why: `(not run in CI — CORE_PREVIOUS_MINOR is blank)`, `(not run in CI — CORE_PHP_MAX equals CORE_PHP_MIN (8.3))`. `SKIP_PHPSTAN` and `SKIP_PHPUNIT` skip the variant jobs too, as they do in CI. A variant that can't run here (`(PHP 8.1 not in image)`) says so.
 - **`-` lines never change the exit code**, and they aren't counted in the `Result:` line. That includes when the versions can't be downloaded.
@@ -563,6 +563,33 @@ ddev checks --variants=next-minor,max-php   # also run these, if built, even if 
 - `--no-variants` lists every variant job as `(not run — --no-variants)`.
 - `--variants=a,b` also runs the named variants that the `.gitlab-ci.yml` doesn't opt into, when they're built. A line under the header names them, since CI doesn't run them. A named variant runs even when CI would skip it because `CORE_PHP_MAX` equals `CORE_PHP_MIN`. The names are those of `ddev variants list`. An unknown name, or `current` (use `--fresh-current`), exits 2.
 - `MODULE_DEVELOPER_VARIANTS` sets the default under `web_environment` (in any of the files listed under [Strict mode](#strict-mode)), then `ddev restart`: `1` (the default) runs the opted-in variants, `0` is `--no-variants`, and a list such as `next-minor,max-php` is `--variants=next-minor,max-php`. A flag always beats the variable, so `--variants` alone runs only the opted-in variants.
+
+**Stale and never-built builds.** Before the first check, `ddev checks` lists the variants it would run whose build is stale (with the reason) or has never been built, and asks:
+
+```
+── CI variant builds ─────────────────────────────────────────────
+Stale builds:
+  next minor  (-dev build is 9 days old (limit 7, MODULE_DEVELOPER_DEV_BUILD_MAX_AGE))
+  next major  (composer.json changed)
+[R]ebuild and run (default) / [u]se stale / [s]kip: 
+Never built:
+  max PHP · ~11.0 · PHP 8.5
+Build and run them? [y/N]: 
+Variant builds after the lint checks: next minor, next major
+```
+
+- One answer covers all the stale builds. **Rebuild** (Enter, `r`) rebuilds them, then runs them. **Use stale** (`u`) runs the stale builds as they are; their results are labelled `(stale build)`, as in `⚠  PHPStan (next minor · 11.5.0-dev · PHP 8.3) (stale build)  (warning — …)`, and count like any other result, with CI's `allow_failure` for the job. **Skip** (`s`) lists them as `-` lines: `(stale build — composer.json changed; skipped — as answered)`.
+- Never-built variants get their own question, which defaults to **No**. `y` builds them, then runs them. Otherwise they stay `(not built)`.
+- Builds happen after the site's lint checks, so you see those results first. A build prints one summary line, and its Composer output goes to its `build.log`, as with [`--fresh-current`](#a-fresh-current-build---fresh-current). A build that fails is a `-` line with the reason (`(build failed — …)`), which doesn't change the exit code.
+- Only variants whose PHPStan job `ddev checks` would run are listed. So the list leaves out previous minor (no phpstan job), anything `SKIP_PHPSTAN` or a reason in its line stops, failed builds, and everything under `--no-variants`. `--variants=a,b` adds the named variants.
+- **Without a terminal** (in a script, a git hook, or with the output piped, as in `ddev checks | tee checks.log`), nothing is asked and stale builds are skipped: `(stale build — …; skipped — no terminal to ask on; --stale-builds=rebuild or --stale-builds=use runs it)`.
+
+`--stale-builds=prompt|rebuild|use|skip` answers the stale-build question for one run without asking: `rebuild`, `use` or `skip`, or `prompt` (the default) to ask. It never builds a never-built variant; only `y` at the prompt, or `ddev variants build`, does that. To change the default, set `MODULE_DEVELOPER_STALE_BUILDS` under `web_environment` (see [Strict mode](#strict-mode) for where), then `ddev restart`. A flag always beats the variable. An unknown value exits 2 for the flag; for the variable it is reported and `prompt` is used. `--no-variants` beats both: nothing is asked or built.
+
+```sh
+ddev checks --stale-builds=rebuild   # rebuild stale builds without asking
+ddev checks --stale-builds=use       # run stale builds as they are
+```
 
 **Opting out of current.** `OPT_IN_TEST_CURRENT: "0"` (CI's rule treats any value other than `"1"` the same) turns off CI's current `phpstan` and `phpunit` jobs. `ddev checks` then skips the site PHPStan and PHPUnit too:
 

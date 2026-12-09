@@ -38,7 +38,7 @@ command running inside the web container.
 
 | Command        | Tool                                     | Language  |
 | -------------- | ---------------------------------------- | --------- |
-| `checks`       | Orchestrator — runs all CI checks, plus phpstan against built opted-in variants (`--variants`); `--fresh-current`: three of them against a CI-style `current` build | all       |
+| `checks`       | Orchestrator — runs all CI checks, plus phpstan against built opted-in variants (`--variants`), asking first to rebuild stale and build missing ones (`--stale-builds`); `--fresh-current`: three of them against a CI-style `current` build | all       |
 | `checks-fixes` | Orchestrator — runs all auto-fixers      | all       |
 | `parallel-lint`| php-parallel-lint (PHP syntax)           | PHP       |
 | `phpcs`        | PHP_CodeSniffer                          | PHP       |
@@ -316,22 +316,65 @@ network costs about 2s at most. A cached run adds about 0.15s.
   `_fresh_current_build` does) and records `VARIANT_STATUS`, `_REASON`,
   `_INSTALLED` and `_DIR` per variant from
   `ddev_module_developer_variant_status`, with the upstream scripts' hashes
-  from the cache only. It never builds. Step 10's prompt is meant to hook in
-  here.
-- **`_variant_jobs <tool>`**, after the site PHPStan (and after PHPUnit for
-  `phpunit`), records each entry: a note gives `-  <Tool> (<label>)
-  (<note>)`; `VARIANTS=0` gives `not run — --no-variants` (or
-  `MODULE_DEVELOPER_VARIANTS is 0`); otherwise by status: `stale build —
-  <reasons>; 'ddev variants build <v>' rebuilds it`, `build failed — <error>;
-  see 'ddev variants list'`, `being built right now`, `not built`. A fresh
-  phpstan entry runs through `run_check` with `RUN_ENV=(MODULE_DEVELOPER_DRUPAL_ROOT=<build>
-  MODULE_DEVELOPER_PHP=)` (the machinery `--fresh-current` and `variants
-  run` use), labelled `PHPStan (<variant> · <installed core> · PHP <V>)`,
-  with `_allow_failure "<job>" _PHPSTAN_ALLOW_FAILURE 1 1 phpstan 0`. Its
-  result counts in `pass`/`warn`/`fail`, so a `✗` exits 1 and gates the
-  site PHPUnit like any hard failure. A fresh phpunit entry says `not run
-  — checks doesn't run variant PHPUnit yet; …` until Step 11. `-` lines
-  never touch the counts or the exit code.
+  from the cache only. It never builds. It saves the module root as
+  `VARIANT_ROOT`.
+- **The prompt.** `_variant_prompt`, right after `_variant_builds` (so
+  before `--fresh-current`'s build and any check), takes the variants from
+  `_variants_wanted`: those with an entry whose note is blank and whose tool
+  `_variant_runs_tool` accepts (`phpstan` only; Step 11 adds `phpunit`),
+  unless `VARIANTS=0` or there is no module. Of those, the `stale` ones get
+  one question, `[R]ebuild and run (default) / [u]se stale / [s]kip` (an
+  unknown answer asks again; EOF is skip), and the `not-built` ones a
+  second, `Build and run them? [y/N]`. Both go to stderr and are read from
+  stdin, only when `[ -t 0 ]`. DDEV gives a custom command a TTY only
+  when its stdout is a terminal too (verified for Step 10), so `ddev
+  checks | tee …` doesn't ask. `VARIANT_ACTION[<v>]` becomes `rebuild`,
+  `use` or `skip` for each stale one, `build` for each never-built one
+  answered `y`; `VARIANT_SKIP_WHY` says why skip applied (`as answered`,
+  `no answer`, `no terminal to ask on; …`, or `STALE_BUILDS_FROM`, the
+  setting). Not asked about, and unchanged: `failed`, `building`, and
+  variants whose entries all have notes (previous minor, `SKIP_PHPSTAN`).
+- **`--stale-builds=prompt|rebuild|use|skip` / `MODULE_DEVELOPER_STALE_BUILDS`**
+  (default `prompt`). `rebuild`/`use`/`skip` answer the first question
+  without asking, on a terminal or not; nothing answers the second, so a
+  never-built variant is built only by `y`. `prompt` without a TTY is
+  `skip`. A flag beats the variable; an unknown flag value (or a bare
+  `--stale-builds`) exits 2, an unknown variable value warns and is
+  `prompt`. `VARIANTS=0` comes first: nothing is asked or built.
+- **Builds.** `_variant_rebuilds` runs after Phase 2 (the site's lint and
+  `--bonus` checks), before Phase 3. It loads `VARIANT_ROOT`'s
+  `.gitlab-ci.yml` when it differs from `CI_YML` (reloading afterwards),
+  and calls `_quiet_build <root> <variant>` for each `rebuild`/`build`, in
+  main.yml's order, under a `── Build <variant> ──` heading. `_quiet_build`
+  is `_fresh_current_build`'s build half, shared: the status line,
+  `ddev_module_developer_variant_build <root> <v> 0` into `BUILD_OUT`
+  (the EXIT trap removes it), the summary or the reason and last 20 lines;
+  it sets `QB_DIR`/`QB_INSTALLED`/`QB_PHP` or `QB_FAILED`. A success sets
+  the variant's state to `fresh`; a failure to `failed` with the reason
+  (also when the preflight left an older built stamp in place).
+- **`_variant_jobs <tool>`** records each entry: a note gives `-  <Tool>
+  (<label>)  (<note>)`; `VARIANTS=0` gives `not run — --no-variants` (or
+  `MODULE_DEVELOPER_VARIANTS is 0`); otherwise by status and action: stale
+  with `skip` `stale build — <reasons>; skipped — <VARIANT_SKIP_WHY>`,
+  stale and not asked about `stale build — <reasons>; 'ddev variants build
+  <v>' rebuilds it`, `build failed — <error>; see 'ddev variants list'`,
+  `being built right now`, `not built`. A fresh phpstan entry, or a stale
+  one with `use`, runs through `run_check` with
+  `RUN_ENV=(MODULE_DEVELOPER_DRUPAL_ROOT=<build> MODULE_DEVELOPER_PHP=)`
+  (the machinery `--fresh-current` and `variants run` use), labelled
+  `PHPStan (<variant> · <installed core> · PHP <V>)`, plus ` (stale build)`
+  with the stamp's `inputs.php` for a stale one, with `_allow_failure
+  "<job>" _PHPSTAN_ALLOW_FAILURE 1 1 phpstan 0` either way. Its result
+  counts in `pass`/`warn`/`fail`, so a `✗` exits 1 and gates the site
+  PHPUnit like any hard failure. A fresh (or `use`d) phpunit entry says
+  `not run — checks doesn't run variant PHPUnit yet; …` until Step 11.
+  `-` lines never touch the counts or the exit code.
+- **Order.** `_variant_jobs phpstan` runs after `_variant_rebuilds`, so
+  every variant phpstan run (fresh ones too) follows the lint checks. Its
+  lines are recorded into an empty `results` and spliced back in at
+  `VARIANT_PHPSTAN_AT`, the index just after the site PHPStan's line, so
+  the summary order is as before. `_variant_jobs phpunit` follows the site
+  PHPUnit.
 - **`--variants` / `--variants=a,b` / `--no-variants` /
   `MODULE_DEVELOPER_VARIANTS`** (`0`, `1` (default), or a list as for
   `=`). A flag beats the variable, so `--variants` alone drops the
@@ -789,9 +832,11 @@ project folder is `<_WEB_ROOT>/<type>s/custom/<name>` or
 `recipe.yml` (`ddev_module_developer_variants_module_root`).
 
 **Explicit builds are the intended exception to "No per-start
-installation"**, like `core-js-install`: only `ddev variants build` and
-`checks --fresh-current` (explicitly requested, `current` only) install
-anything. Nothing else may call `ddev_module_developer_variant_build`.
+installation"**, like `core-js-install`: only `ddev variants build`,
+`checks --fresh-current` (explicitly requested, `current` only) and
+`checks`' variant builds (an answer at its prompt, or
+`--stale-builds=rebuild` for stale builds) install anything. Nothing else
+may call `ddev_module_developer_variant_build`.
 
 `ddev_module_developer_variant_build` follows `.composer-base` in `main.yml`
 (read at `default-ref` commit `36d594cc`), in order:
@@ -858,8 +903,15 @@ upstream scripts), `input_hash`, `started_at`, and for `built`
 the stamp's inputs with the current ones: `fresh`, `stale` with
 `_mdv_stale_reasons`, `failed`, or `building` (a `building` stamp whose lock
 isn't held reads as `failed`, `interrupted`). The script hashes are compared
-only when the scripts are known (cache or download). Age limits for `-dev`
-builds are Step 10.
+only when the scripts are known (cache or download). A `built` build of a
+`-dev` core (`inputs.core` or `installed_core` matching `-dev`, `dev-` or
+`@dev`) whose `built_at` is more than `MODULE_DEVELOPER_DEV_BUILD_MAX_AGE`
+days ago (default 7; `0` off; not a whole number: 7) is also `stale`, with
+`-dev build is N days old (limit M, MODULE_DEVELOPER_DEV_BUILD_MAX_AGE)`
+after any input reasons (`_mdv_dev_age_reason`). Being in the status,
+it applies to `variants list`, `variants run`, `variants build` (which
+rebuilds it without `--force`) and `checks` alike. A release build never
+ages.
 
 **Other subcommands.** `clean <variant>` removes one build (refused while it
 builds); `clean --all` removes every variant's build of the current module
@@ -974,6 +1026,14 @@ exit code passes straight through. Nothing here builds.
   use `fake_build` from `tests/helpers.bash`: a hand-made build in the
   volume, with `vendor/bin` shims, links back to the module, and a stamp from
   the add-on's own `_mdv_inputs` (fresh, with the file:// upstream fixtures).
+  The prompt tests there (Step 10) answer on a pseudo-terminal through
+  `.md-shims/tty-run.sh`, which runs the command under util-linux `script`
+  in the container. Two of `script`'s habits shape it. It sends EOF as soon
+  as its input ends, which can come before the prompt reads, so the input
+  stays open until the command removes a marker file. And when the command
+  ends with the input still open, `script -e` returns 0, so the exit code
+  goes through a file. Answers typed early are echoed before the prompt
+  prints, so the line after a prompt can share its line.
 
 ## stylelint specifics
 
@@ -1029,8 +1089,10 @@ corresponding file here.
 - **No per-start installation.** All tools must be installed in `web-build/Dockerfile.module-developer`.
   Commands must not `composer require` or `npm install` at runtime. The intended
   exceptions are commands whose whole job is installing, run only on explicit
-  request: `core-js-install`, `variants build` and `checks --fresh-current`.
-  Nothing may call them as a side effect.
+  request: `core-js-install`, `variants build`, `checks --fresh-current`,
+  and the variant builds `checks` makes when its prompt is answered that way
+  (or `--stale-builds=rebuild`, for stale builds). Nothing may call them as
+  a side effect.
 - **Project-local binary wins.** When the project vendors a tool (e.g. phpcs via
   `drupal/coder`), that binary takes precedence over the globally installed one.
 - **`HostWorkingDir: true` is set on every command** so the container's working

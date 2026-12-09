@@ -44,7 +44,8 @@ there.
   — commit 73e5acc "Run phpstan against built CI variants in checks; add --variants"; upstream re-read at `default-ref` (36d594cc, unchanged); as planned, plus: a variant job without its own `allow_failure:` inherits `phpstan:`'s (`extends: phpstan`), which is what makes Smart Date's max PHP ✗; the next-major rewrite is in phpstan's build branch (journalled, restored by an EXIT trap, a killed run undone by the next), so `ddev variants run next-major phpstan` gets it too; `--variants=` names run even when CI's max-PHP check would skip them, and an unknown name or `current` exits 2; built variants' phpunit lines say "not run" until Step 11; ci-versions.sh arrays are now `declare -gA` (they were local when sourced inside a function); Smart Date commits 2–5 match CI in every cell.
 - [x] Step 10: stale-build and missing-build prompt; age limit
   — commit d2b9dba "Ask before running stale or missing variant builds in checks; age out -dev builds"; verified that DDEV custom web commands get a TTY on stdin/stdout/stderr from a terminal (and none at all when stdout is piped, so `ddev checks | tee` doesn't ask); as planned, plus: one prompt with two questions, `[R]ebuild/[u]se/[s]kip` for all stale builds and `[y/N]` for never-built ones; `--stale-builds=rebuild|use|skip` answers only the first, so only a `y` builds a never-built variant; only variants whose phpstan job checks would run are asked about (not previous minor until Step 11, not failed builds); builds run after Phase 2 and before Phase 3, and every variant phpstan run now follows them (lines spliced back after the site PHPStan), so a variant ✗ still gates the site PHPUnit; a `use`d stale build counts with CI's allow_failure, labelled `(stale build)`; a failed rebuild is a `-` line; a `-dev` build is one whose `inputs.core` or `installed_core` is dev, aged in `ddev_module_developer_variant_status` so `variants list`/`run`/`build` see it; `_fresh_current_build`'s quiet build is now the shared `_quiet_build`.
-- [ ] Step 11: variant phpunit (Unit and Kernel)
+- [x] Step 11: variant phpunit (Unit and Kernel)
+  — upstream re-read at `default-ref` (36d594cc, unchanged); choices agreed with the maintainer: each build (current too) gets `variant_<module>__<variant>` on the project's own db server whatever its engine (a `⚠` in the env lines when it differs from CI), created as root and granted to `db` (DDEV's `db` can only use `db.*`; a grant outlives DROP DATABASE, so clean revokes it too; on Postgres `db` is a superuser and creates it); `_TARGET_DB_TYPE: sqlite` (globals, `phpunit:` or `phpunit (<v>)`) uses CI's SQLite path in the build, and a failure to create the database falls back to it with a warning; variant PHPUnit takes the site's "preceding checks failed" gate (snapshot after the site PHPUnit; variants don't gate each other); allow_failure from main.yml's job definitions, no variable (max PHP, next minor, next major `true`; previous minor/major inherit `phpunit:`); next major's dependency rewrite shares the info.yml journal; previous minor is now asked about in the prompt; variant ⚠ lines say "allowed to fail by default, as in CI" instead of mentioning `--strict`.
 - [ ] Step 12: variant Functional tests
 - [ ] Step 13: the Drupal CMS job
 
@@ -841,6 +842,19 @@ git submodule update --init
   is used. Offline, a name that can't be resolved should keep today's
   behaviour.
 - A MySQL 8 sidecar for exact database parity.
+- **Upstream sets `PHPUNIT_FAIL_ON_PHPUNIT_DEPRECATION: '0'`** in
+  `include.drupalci.variables.yml`, so CI's `run-tests.sh` doesn't add
+  `--fail-on-phpunit-deprecation`, while `_md_deprecations` adds it when the
+  variable is unset (it reads only `.gitlab-ci.yml` and the environment, not
+  the upstream defaults). A PHPUnit deprecation fails locally but not in CI.
+  Found in Step 11, for site and build runs alike.
+- `_md_deprecations` reads the `phpunit:` job's and the top-level
+  variables, not a variant's `phpunit (<v>)` job's. Found in Step 11.
+- CI's `.phpunit-tests-exist-rule` (`**/tests/**/*Test.php`) skips the
+  phpunit jobs of a module with no tests; `checks` runs phpunit anyway
+  (site and builds). Found in Step 11.
+- `ddev add-on remove` removes the volume but not the build databases
+  (`variant_…__…`) on the db server; `ddev delete` does. Found in Step 11.
 - Previous major's PHP 8.1, expected to resolve itself when upstream moves to
   Drupal 12.
 - Nightwatch variants.

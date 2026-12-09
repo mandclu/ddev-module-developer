@@ -219,7 +219,7 @@ _site_shims() {
   assert_output --partial " --no-progress ${FAKE_BUILD}/current/${FAKE_MODULE}"
 }
 
-@test "build: phpunit runs from the build root with its bootstrap and SQLite in the build" {
+@test "build: phpunit runs from the build root with its bootstrap and a database of its own" {
   _site_shims
   fake_build current
   run in_container_run "${FAKE_MODULE}" "SIMPLETEST_DB=mysql://db:db@db/db SIMPLETEST_BASE_URL=https://site.example" variants run current phpunit
@@ -230,10 +230,11 @@ _site_shims() {
   assert_line "PWD:${FAKE_BUILD}/current"
   assert_line "ARGS:--bootstrap=${FAKE_BUILD}/current/web/core/tests/bootstrap.php --display-all-issues ${FAKE_BUILD}/current/${FAKE_MODULE}"
   # The developer's SIMPLETEST_DB and base URL are for the site only.
-  assert_line "SIMPLETEST_DB:sqlite://localhost//var/lib/module-developer/clean_module/current/web/sites/default/files/db.sqlite"
+  assert_line "SIMPLETEST_DB:mysql://db:db@db/variant_clean_module__current"
   assert_line "SIMPLETEST_BASE_URL:unset"
   assert_line "BROWSERTEST_OUTPUT_DIRECTORY:${FAKE_BUILD}/current/web/sites/simpletest/browser_output"
-  assert_output --partial "Testing the current build with SQLite"
+  assert_output --regexp "Testing the current build with the (MariaDB|MySQL) [0-9.]+ database variant_clean_module__current"
+  ddev exec "mysql --no-defaults -h db -u root --password=root -e 'DROP DATABASE IF EXISTS variant_clean_module__current'"
 }
 
 @test "build: phpunit uses a copy of the module's phpunit.xml.dist at the build root, then removes it" {

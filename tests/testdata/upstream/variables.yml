@@ -20,6 +20,9 @@ variables:
   _LENIENT_ALLOW_LIST:
     value: ''
     description: "(shortened)"
+  _PHPUNIT_LENIENT_COMPATIBILITY:
+    value: '1'
+    description: "(shortened)"
   OPT_IN_TEST_CURRENT:
     value: '1'
     description: "(shortened)"

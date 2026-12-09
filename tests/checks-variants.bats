@@ -492,19 +492,19 @@ _installs() {
   assert_output "1"
 }
 
-@test "fresh-current: environment warnings leave out PHP and core, and compare the build's SQLite" {
+@test "fresh-current: environment warnings leave out PHP and core, and compare the build's database" {
   _build_shims
   _ci_yml
   run _fc_checks "" --fresh-current
   assert_success
   refute_output --partial "⚠  PHP "
   refute_output --partial "⚠  Drupal core"
-  assert_output --regexp "  ⚠  Database SQLite in the current build; CI uses MySQL [0-9.]+ \(_TARGET_DB_TYPE, _TARGET_DB_VERSION\)"
+  assert_output --regexp "  ⚠  Database [A-Za-z]+ [0-9.]+ for the current build; CI uses MySQL [0-9.]+ \(_TARGET_DB_TYPE, _TARGET_DB_VERSION\)"
 
   # Without the flag: the site's PHP (when it isn't CI's) and database.
   run _fc_checks ""
   assert_success
-  refute_output --partial "in the current build"
+  refute_output --partial "for the current build"
   assert_output --regexp "⚠  Database [A-Za-z]+ [0-9.]+ here; CI uses MySQL"
   if [ "$(ddev exec "php -r 'echo PHP_MAJOR_VERSION.\".\".PHP_MINOR_VERSION;'")" != "8.3" ]; then
     assert_output --regexp "⚠  PHP [0-9.]+ here; CI uses 8\.3 \(_TARGET_PHP\)"
@@ -723,10 +723,10 @@ NM_SOURCE="/var/www/html/${FAKE_MODULE}"
   assert_line --index 4 "  -  PHPStan (max PHP · ~11.0 · PHP 8.5)  (not built)"
   assert_line --index 5 "  -  PHPStan (previous major · ~10.0 · PHP 8.1)  (PHP 8.1 not in image)"
   assert_line --index 6 "  ✓  PHPStan (next minor · 11.9.1 · PHP 8.3)"
-  assert_line "  -  PHPUnit (next minor · 11.5.x-dev · PHP 8.3)  (not run — checks doesn't run variant PHPUnit yet; 'ddev variants run next-minor phpunit' does)"
+  assert_line "  ✓  PHPUnit (next minor · 11.9.1 · PHP 8.3)"
   assert_line "  -  PHPUnit (max PHP · ~11.0 · PHP 8.5)  (not built)"
   # A variant run is counted; the `-` lines aren't.
-  assert_line "Result: passed  (3 skipped, 5 passed)"
+  assert_line "Result: passed  (3 skipped, 6 passed)"
 }
 
 @test "variants: stale, failed and missing builds are listed with the reason and not run" {
@@ -848,10 +848,10 @@ NM_SOURCE="/var/www/html/${FAKE_MODULE}"
   _ci_yml '  OPT_IN_TEST_NEXT_MINOR: "1"'
   run _fc_checks "SHIM_EXIT=1"
   assert_success
-  assert_line "  ⚠  PHPStan (next minor · 11.9.1 · PHP 8.3)  (warning — allowed to fail by default, as in CI; --strict makes this ✗)"
+  assert_line "  ⚠  PHPStan (next minor · 11.9.1 · PHP 8.3)  (warning — allowed to fail by default, as in CI)"
   run _fc_checks "SHIM_EXIT=1" --strict
   assert_success
-  assert_line "  ⚠  PHPStan (next minor · 11.9.1 · PHP 8.3)  (warning — allowed to fail by default, as in CI; --strict makes this ✗)"
+  assert_line "  ⚠  PHPStan (next minor · 11.9.1 · PHP 8.3)  (warning — allowed to fail by default, as in CI)"
 
   # A key on `phpstan:` reaches the variant job, which extends it.
   printf '%sphpstan:\n  allow_failure: false\n' "${base}" > "${MODULE}/.gitlab-ci.yml"
@@ -887,7 +887,9 @@ NM_SOURCE="/var/www/html/${FAKE_MODULE}"
   run _fc_checks "SHIM_EXIT=1"
   [ "${status}" -eq 1 ]
   assert_line "  ✗  PHPStan (max PHP · 11.9.1 · PHP 8.5)"
-  assert_line "Result: FAILED  (1 failed, 0 warned, 4 skipped, 3 passed)"
+  # The variant's PHPUnit is gated like the site's.
+  assert_line "  -  PHPUnit (max PHP · 11.9.1 · PHP 8.5)  (skipped — preceding checks failed)"
+  assert_line "Result: FAILED  (1 failed, 0 warned, 5 skipped, 3 passed)"
 }
 
 # A submodule whose info.yml needs the rewrite, and one that already
@@ -931,7 +933,7 @@ _assert_next_major_restored() {
   run _fc_checks "SHIM_EXIT=1 SHIM_SHOW_INFO=1"
   assert_success
   assert_line "INFO:clean_module.info.yml:build:core_version_requirement: ^12"
-  assert_line "  ⚠  PHPStan (next major · 11.9.1 · PHP 8.5)  (warning — allowed to fail by default, as in CI; --strict makes this ✗)"
+  assert_line "  ⚠  PHPStan (next major · 11.9.1 · PHP 8.5)  (warning — allowed to fail by default, as in CI)"
   _assert_next_major_restored
 
   run in_container_run "${MODULE}" "SHIM_EXIT=3 SHIM_SHOW_INFO=1" variants run next-major phpstan
@@ -964,6 +966,243 @@ _assert_next_major_restored() {
   assert_success
   assert_line "INFO:clean_module.info.yml:build:core_version_requirement: ^12"
   _assert_next_major_restored
+}
+
+# ---------------------------------------------------------------------------
+# Variant PHPUnit: per-build databases, allow_failure, the gate, not-run
+# lines and next major's rewrites
+# ---------------------------------------------------------------------------
+#
+# The test project's db server is DDEV's default, so the per-build databases
+# are real ones; the root password is DDEV's.
+
+_sql() {
+  ddev exec "mysql --no-defaults -h db -u root --password=root -N -B --raw -e \"$1\""
+}
+
+# The build databases on the server, one per line, sorted.
+_build_dbs() {
+  _sql "SELECT schema_name FROM information_schema.schemata WHERE schema_name LIKE 'variant%' ORDER BY 1"
+}
+
+_drop_build_dbs() {
+  local d
+  for d in $(_build_dbs); do _sql "DROP DATABASE \\\`${d}\\\`" >/dev/null; done
+}
+
+@test "variant phpunit: runs Unit and Kernel tests against a database of its own; the summary order is unchanged" {
+  _variant_setup
+  _drop_build_dbs
+  _ci_yml '  OPT_IN_TEST_NEXT_MINOR: "1"' '  OPT_IN_TEST_PREVIOUS_MINOR: "1"' '  OPT_IN_TEST_MAX_PHP: "1"'
+  _fake_build next-minor
+  _fake_build previous-minor
+  # The developer's SIMPLETEST_DB is for the site only.
+  run _fc_checks "SIMPLETEST_DB=mysql://dev:dev@db/devdb"
+  assert_success
+  assert_output --partial "── PHPUnit (next minor · 11.9.1 · PHP 8.3) ──"
+  assert_output --partial "BUILD_PHPUNIT"
+  assert_output --partial "PWD:${FAKE_BUILD}/next-minor"
+  assert_output --partial "SIMPLETEST_DB:mysql://db:db@db/variant_clean_module__next_minor"
+  assert_output --partial "SIMPLETEST_DB:mysql://db:db@db/variant_clean_module__previous_minor"
+  assert_output --partial "SIMPLETEST_BASE_URL:unset"
+  # (The phpstan shim prints the environment it got too, so look at the
+  # phpunit runs only.)
+  printf '%s\n' "${output}" | sed -n '/^── PHPUnit (/,/^── [^P]/p' | grep -q 'SIMPLETEST_DB:mysql://db:db@db/variant_clean_module__next_minor'
+  ! printf '%s\n' "${output}" | sed -n '/^── PHPUnit (/,/^── [^P]/p' | grep -q 'devdb'
+  assert_output --regexp "Testing the next-minor build with the (MariaDB|MySQL) [0-9.]+ database variant_clean_module__next_minor"
+
+  run _summary
+  assert_line --index 3 "  ✓  PHPStan"
+  assert_line --index 4 "  -  PHPStan (max PHP · ~11.0 · PHP 8.5)  (not built)"
+  assert_line --index 5 "  ✓  PHPStan (next minor · 11.9.1 · PHP 8.3)"
+  assert_line --index 6 "  -  ESLint  (skipped — SKIP_ESLINT)"
+  assert_line --index 9 "  ✓  PHPUnit"
+  assert_line --index 10 "  -  PHPUnit (max PHP · ~11.0 · PHP 8.5)  (not built)"
+  assert_line --index 11 "  ✓  PHPUnit (previous minor · 11.9.1 · PHP 8.3)"
+  assert_line --index 12 "  ✓  PHPUnit (next minor · 11.9.1 · PHP 8.3)"
+  assert_line "Result: passed  (3 skipped, 7 passed)"
+
+  # Created as root, granted to db; nothing else.
+  run _build_dbs
+  assert_output $'variant_clean_module__next_minor\nvariant_clean_module__previous_minor'
+  run _sql "SHOW GRANTS FOR db@'%'"
+  assert_output --partial 'variant\_clean\_module\_\_next\_minor'
+
+  # The environment warnings name the builds that used the db server.
+  run _fc_checks ""
+  assert_output --regexp "  ⚠  Database (MariaDB|MySQL) [0-9.]+ for the previous minor and next minor builds; CI uses MySQL 8 \(_TARGET_DB_TYPE, _TARGET_DB_VERSION\)"
+  _drop_build_dbs
+}
+
+@test "variant phpunit: _TARGET_DB_TYPE sqlite (top-level or on the phpunit job) uses SQLite in the build" {
+  _variant_setup
+  _drop_build_dbs
+  _ci_yml '  OPT_IN_TEST_NEXT_MINOR: "1"' '  _TARGET_DB_TYPE: sqlite'
+  _fake_build next-minor
+  run _fc_checks ""
+  assert_success
+  assert_output --partial "SIMPLETEST_DB:sqlite://localhost//var/lib/module-developer/clean_module/next-minor/web/sites/default/files/db.sqlite"
+  assert_output --partial "Testing the next-minor build with the SQLite (/var/lib/module-developer/clean_module/next-minor/web/sites/default/files/db.sqlite), as _TARGET_DB_TYPE is sqlite"
+  refute_output --partial "for the next minor build"
+  run _build_dbs
+  assert_output ""
+
+  printf '%s\n' 'variables:' '  SKIP_ESLINT: "1"' '  SKIP_STYLELINT: "1"' '  SKIP_CSPELL: "1"' '  OPT_IN_TEST_NEXT_MINOR: "1"' \
+    "'phpunit (next minor)':" '  variables:' '    _TARGET_DB_TYPE: sqlite' > "${MODULE}/.gitlab-ci.yml"
+  _fake_build next-minor
+  run _fc_checks ""
+  assert_success
+  assert_output --partial "SIMPLETEST_DB:sqlite://localhost//var/lib/module-developer/clean_module/next-minor/web/sites/default/files/db.sqlite"
+  run _build_dbs
+  assert_output ""
+}
+
+@test "variant phpunit: --fresh-current and 'variants run current phpunit' use current's own database" {
+  _build_shims
+  _drop_build_dbs
+  _ci_yml
+  run _fc_checks "" --fresh-current
+  assert_success
+  assert_output --partial "database variant_clean_module__current (SIMPLETEST_DB=mysql://db:db@db/variant_clean_module__current)"
+  assert_output --regexp "  ⚠  Database (MariaDB|MySQL) [0-9.]+ for the current build; CI uses MySQL 8 \(_TARGET_DB_TYPE, _TARGET_DB_VERSION\)"
+  refute_output --partial "SQLite in the current build"
+  refute_output --partial " here; CI uses MySQL"
+  run in_container_run "${MODULE}" "" variants run current phpunit
+  assert_success
+  assert_output --partial "(SIMPLETEST_DB=mysql://db:db@db/variant_clean_module__current)"
+  run _build_dbs
+  assert_output "variant_clean_module__current"
+  _drop_build_dbs
+}
+
+@test "variant phpunit: allow_failure is CI's per job; phpunit:'s key reaches only previous minor and major; --strict and the alias don't apply" {
+  _variant_setup
+  _ci_yml '  OPT_IN_TEST_MAX_PHP: "1"' '  OPT_IN_TEST_PREVIOUS_MINOR: "1"' '  OPT_IN_TEST_NEXT_MINOR: "1"' '  OPT_IN_TEST_NEXT_MAJOR: "1"' '  SKIP_PHPSTAN: "1"'
+  for v in max-php previous-minor next-minor next-major; do _fake_build "${v}"; done
+  local opts=$'variables:\n  SKIP_ESLINT: "1"\n  SKIP_STYLELINT: "1"\n  SKIP_CSPELL: "1"\n  SKIP_PHPSTAN: "1"\n  OPT_IN_TEST_MAX_PHP: "1"\n  OPT_IN_TEST_PREVIOUS_MINOR: "1"\n  OPT_IN_TEST_NEXT_MINOR: "1"\n  OPT_IN_TEST_NEXT_MAJOR: "1"\n'
+
+  # The template defaults: true for max PHP, next minor and next major; false
+  # for previous minor. --strict changes nothing.
+  run _fc_checks "SHIM_EXIT=1"
+  [ "${status}" -eq 1 ]
+  assert_line "  ⚠  PHPUnit (max PHP · 11.9.1 · PHP 8.5)  (warning — allowed to fail by default, as in CI)"
+  assert_line "  ✗  PHPUnit (previous minor · 11.9.1 · PHP 8.3)"
+  assert_line "  ⚠  PHPUnit (next minor · 11.9.1 · PHP 8.3)  (warning — allowed to fail by default, as in CI)"
+  assert_line "  ⚠  PHPUnit (next major · 11.9.1 · PHP 8.5)  (warning — allowed to fail by default, as in CI)"
+  run _fc_checks "SHIM_EXIT=1" --strict
+  [ "${status}" -eq 1 ]
+  assert_line "  ⚠  PHPUnit (next minor · 11.9.1 · PHP 8.3)  (warning — allowed to fail by default, as in CI)"
+  assert_line "  ✗  PHPUnit (previous minor · 11.9.1 · PHP 8.3)"
+
+  # A key on phpunit: reaches previous minor (it extends phpunit and sets
+  # none), not the jobs that set their own.
+  printf '%sphpunit:\n  allow_failure: true\n' "${opts}" > "${MODULE}/.gitlab-ci.yml"
+  run _fc_checks "SHIM_EXIT=1"
+  assert_success
+  assert_line "  ⚠  PHPUnit (previous minor · 11.9.1 · PHP 8.3)  (warning — allow_failure: true on the 'phpunit' job)"
+  assert_line "  ⚠  PHPUnit (max PHP · 11.9.1 · PHP 8.5)  (warning — allowed to fail by default, as in CI)"
+  printf '%sphpunit:\n  allow_failure: false\n' "${opts}" > "${MODULE}/.gitlab-ci.yml"
+  run _fc_checks "SHIM_EXIT=1"
+  [ "${status}" -eq 1 ]
+  assert_line "  ⚠  PHPUnit (max PHP · 11.9.1 · PHP 8.5)  (warning — allowed to fail by default, as in CI)"
+
+  # The variant job's own key wins, in both directions.
+  printf "%s'phpunit (next minor)':\n  allow_failure: false\n'phpunit (previous minor)':\n  allow_failure: true\n" "${opts}" > "${MODULE}/.gitlab-ci.yml"
+  run _fc_checks "SHIM_EXIT=1"
+  [ "${status}" -eq 1 ]
+  assert_line "  ✗  PHPUnit (next minor · 11.9.1 · PHP 8.3)"
+  assert_line "  ⚠  PHPUnit (previous minor · 11.9.1 · PHP 8.3)  (warning — allow_failure: true on the 'phpunit (previous minor)' job)"
+
+  # _PHPUNIT_ALLOW_FAILURE isn't a CI variable: it doesn't reach variants.
+  printf '%s  _PHPUNIT_ALLOW_FAILURE: "1"\n' "${opts}" > "${MODULE}/.gitlab-ci.yml"
+  run _fc_checks "SHIM_EXIT=1"
+  [ "${status}" -eq 1 ]
+  assert_line "  ✗  PHPUnit (previous minor · 11.9.1 · PHP 8.3)"
+  _drop_build_dbs
+}
+
+@test "variant phpunit: skipped after a hard failure, as the site's is" {
+  _variant_setup
+  _ci_yml '  OPT_IN_TEST_NEXT_MINOR: "1"'
+  _fake_build next-minor
+  make_shim vendor/bin/parallel-lint SHIM_PARALLEL_LINT 1
+  run _fc_checks ""
+  [ "${status}" -eq 1 ]
+  assert_line "  ✗  PHP Lint"
+  assert_line "  -  PHPUnit  (skipped — preceding checks failed)"
+  assert_line "  -  PHPUnit (next minor · 11.9.1 · PHP 8.3)  (skipped — preceding checks failed)"
+  refute_output --partial "BUILD_PHPUNIT"
+}
+
+@test "variant phpunit: a line per variant for the test classes that need a web server" {
+  _variant_setup
+  mkdir -p "${MODULE}/tests/src/Unit" "${MODULE}/tests/src/Functional" "${MODULE}/tests/src/FunctionalJavascript"
+  printf '<?php\nclass AUnitTest {}\n' > "${MODULE}/tests/src/Unit/AUnitTest.php"
+  printf '<?php\nclass AFunctionalTest {}\n' > "${MODULE}/tests/src/Functional/AFunctionalTest.php"
+  printf '<?php\nclass BFunctionalTest {}\n' > "${MODULE}/tests/src/Functional/BFunctionalTest.php"
+  printf '<?php\nclass AJsTest {}\n' > "${MODULE}/tests/src/FunctionalJavascript/AJsTest.php"
+  _ci_yml '  OPT_IN_TEST_NEXT_MINOR: "1"' '  OPT_IN_TEST_PREVIOUS_MINOR: "1"'
+  _fake_build next-minor
+  _fake_build previous-minor
+  run _fc_checks ""
+  assert_success
+  run _summary
+  assert_line --index 8 "  ✓  PHPUnit"
+  assert_line --index 9 "  ✓  PHPUnit (previous minor · 11.9.1 · PHP 8.3)"
+  assert_line --index 10 "  -  PHPUnit Functional, FunctionalJavascript (previous minor)  (not run — 3 test classes need a web server; see TROUBLESHOOTING.md)"
+  assert_line --index 11 "  ✓  PHPUnit (next minor · 11.9.1 · PHP 8.3)"
+  assert_line --index 12 "  -  PHPUnit Functional, FunctionalJavascript (next minor)  (not run — 3 test classes need a web server; see TROUBLESHOOTING.md)"
+  rm -rf "${MODULE}/tests"
+  _drop_build_dbs
+}
+
+# A next-major build whose web root has the projects of a lenient allow list.
+_lenient_build() {
+  ddev exec "set -e; C=${FAKE_BUILD}/next-major/web/modules/contrib
+    mkdir -p \$C/dep_mod/modules/dep_mod_extra \$C/dep_mod/tests/modules/dep_mod_test \$C/other
+    printf 'name: Dep\ncore_version_requirement: ^10 || ^11\n' > \$C/dep_mod/dep_mod.info.yml
+    printf 'name: Extra\ncore_version_requirement: ^11\n' > \$C/dep_mod/modules/dep_mod_extra/dep_mod_extra.info.yml
+    printf 'name: Test\ncore_version_requirement: ^11\n' > \$C/dep_mod/tests/modules/dep_mod_test/dep_mod_test.info.yml
+    printf 'name: Other\ncore_version_requirement: ^11\n' > \$C/other/other.info.yml"
+}
+
+@test "next major: phpunit gets both of CI's rewrites, in the build only, and they are undone" {
+  _variant_setup
+  _next_major_module
+  _ci_yml '  OPT_IN_TEST_NEXT_MAJOR: "1"' '  _LENIENT_ALLOW_LIST: "dep_mod"' '  SKIP_PHPSTAN: "1"'
+  _fake_build next-major
+  _lenient_build
+  run _fc_checks "SHIM_EXIT=1 SHIM_SHOW_INFO=1"
+  assert_success
+  assert_output --partial "Next major: core_version_requirement set to ^12, as CI does, in clean_module.info.yml, modules/sub/sub.info.yml (copies in the build; the module is unchanged)"
+  assert_output --partial "Next major: core_version_requirement set to ^12 for the _LENIENT_ALLOW_LIST projects, as CI does (_PHPUNIT_LENIENT_COMPATIBILITY), in web/modules/contrib/dep_mod/dep_mod.info.yml, web/modules/contrib/dep_mod/modules/dep_mod_extra/dep_mod_extra.info.yml (copies in the build)"
+  # phpunit runs from the build root: the paths are the build's.
+  assert_line "INFO:web/modules/custom/clean_module/clean_module.info.yml:build:core_version_requirement: ^12"
+  assert_line "INFO:web/modules/contrib/dep_mod/dep_mod.info.yml:build:core_version_requirement: ^12"
+  assert_line "INFO:web/modules/contrib/dep_mod/modules/dep_mod_extra/dep_mod_extra.info.yml:build:core_version_requirement: ^12"
+  # Tests' modules and projects outside the list are left alone.
+  assert_line "INFO:web/modules/contrib/dep_mod/tests/modules/dep_mod_test/dep_mod_test.info.yml:build:core_version_requirement: ^11"
+  assert_line "INFO:web/modules/contrib/other/other.info.yml:build:core_version_requirement: ^11"
+  assert_line "  ⚠  PHPUnit (next major · 11.9.1 · PHP 8.5)  (warning — allowed to fail by default, as in CI)"
+  _assert_next_major_restored
+  run ddev exec "grep -h core_version_requirement ${FAKE_BUILD}/next-major/web/modules/contrib/dep_mod/dep_mod.info.yml ${FAKE_BUILD}/next-major/web/modules/contrib/dep_mod/modules/dep_mod_extra/dep_mod_extra.info.yml; ls -A ${FAKE_BUILD}/next-major/.module-developer"
+  assert_output $'core_version_requirement: ^10 || ^11\ncore_version_requirement: ^11\nnext-major-amend.lock\nstamp.json'
+
+  # _PHPUNIT_LENIENT_COMPATIBILITY "0": only the module's own files.
+  _ci_yml '  OPT_IN_TEST_NEXT_MAJOR: "1"' '  _LENIENT_ALLOW_LIST: "dep_mod"' '  SKIP_PHPSTAN: "1"' '  _PHPUNIT_LENIENT_COMPATIBILITY: "0"'
+  run _fc_checks "SHIM_SHOW_INFO=1"
+  assert_success
+  refute_output --partial "_LENIENT_ALLOW_LIST projects"
+  assert_line "INFO:web/modules/contrib/dep_mod/dep_mod.info.yml:build:core_version_requirement: ^10 || ^11"
+
+  # phpstan's job has only the first rewrite.
+  _ci_yml '  OPT_IN_TEST_NEXT_MAJOR: "1"' '  _LENIENT_ALLOW_LIST: "dep_mod"' '  SKIP_PHPUNIT: "1"'
+  run _fc_checks ""
+  assert_success
+  assert_output --partial "Next major: core_version_requirement set to ^12, as CI does, in clean_module.info.yml"
+  refute_output --partial "_LENIENT_ALLOW_LIST projects"
+  _assert_next_major_restored
+  _drop_build_dbs
 }
 
 # ---------------------------------------------------------------------------
@@ -1061,8 +1300,10 @@ _line_of() {
   assert_line --index 4 "  ✓  PHPStan (max PHP · 11.9.1 · PHP 8.5)"
   assert_line --index 5 "  ✓  PHPStan (next minor · 11.9.1 · PHP 8.3)"
   assert_line --index 6 "  -  ESLint  (skipped — SKIP_ESLINT)"
-  assert_line "  ✓  PHPUnit"
-  assert_line "Result: passed  (3 skipped, 6 passed)"
+  assert_line --index 9 "  ✓  PHPUnit"
+  assert_line --index 10 "  ✓  PHPUnit (max PHP · 11.9.1 · PHP 8.5)"
+  assert_line --index 11 "  ✓  PHPUnit (next minor · 11.9.1 · PHP 8.3)"
+  assert_line "Result: passed  (3 skipped, 8 passed)"
   run _installs
   assert_output "2"
 
@@ -1102,14 +1343,15 @@ _line_of() {
   assert_output --partial "Warning: the next-minor build of clean_module is stale (composer.json changed)."
   run _summary
   assert_line --index 4 "  ✓  PHPStan (next minor · 11.9.1 · PHP 8.3) (stale build)"
-  assert_line "Result: passed  (3 skipped, 5 passed)"
+  assert_line "  ✓  PHPUnit (next minor · 11.9.1 · PHP 8.3) (stale build)"
+  assert_line "Result: passed  (3 skipped, 6 passed)"
   run _installs
   assert_output "0"
 
   # The template default is a warning, as for a fresh build.
   run _tty_checks 'use\n' "SHIM_EXIT=1"
   assert_success
-  assert_line "  ⚠  PHPStan (next minor · 11.9.1 · PHP 8.3) (stale build)  (warning — allowed to fail by default, as in CI; --strict makes this ✗)"
+  assert_line "  ⚠  PHPStan (next minor · 11.9.1 · PHP 8.3) (stale build)  (warning — allowed to fail by default, as in CI)"
 
   # A hard failure is ✗, exits 1 and gates the site's PHPUnit.
   _ci_yml '  OPT_IN_TEST_NEXT_MINOR: "1"' '  _PHPSTAN_ALLOW_FAILURE: "0"'
@@ -1117,6 +1359,7 @@ _line_of() {
   assert_failure 1
   assert_line "  ✗  PHPStan (next minor · 11.9.1 · PHP 8.3) (stale build)"
   assert_line "  -  PHPUnit  (skipped — preceding checks failed)"
+  assert_line "  -  PHPUnit (next minor · 11.9.1 · PHP 8.3) (stale build)  (skipped — preceding checks failed)"
 }
 
 @test "prompt: s skips; its phpunit line says the same" {
@@ -1200,16 +1443,33 @@ _line_of() {
   assert_success
   refute_output --partial "CI variant builds"
 
-  # previous minor has no phpstan job, so it isn't asked about until checks
-  # runs variant phpunit; SKIP_PHPSTAN leaves nothing to run either.
+  # SKIP_PHPSTAN and SKIP_PHPUNIT leave nothing to run.
+  _ci_yml '  OPT_IN_TEST_NEXT_MAJOR: "1"' '  SKIP_PHPSTAN: "1"' '  SKIP_PHPUNIT: "1"'
+  run _tty_checks '' ""
+  assert_success
+  refute_output --partial "CI variant builds"
+}
+
+@test "prompt: previous minor (a phpunit job only) is asked about when stale or never built" {
+  _tty_setup
   _ci_yml '  OPT_IN_TEST_PREVIOUS_MINOR: "1"'
-  run _tty_checks '' ""
+  run _tty_checks '\n' ""
   assert_success
-  refute_output --partial "CI variant builds"
-  _ci_yml '  OPT_IN_TEST_NEXT_MAJOR: "1"' '  SKIP_PHPSTAN: "1"'
-  run _tty_checks '' ""
+  assert_output --partial "── CI variant builds ──"
+  assert_output --partial "Never built:"
+  assert_line --partial "  previous minor · ~11.3.0 · PHP 8.3"
+  assert_line "  -  PHPUnit (previous minor · ~11.3.0 · PHP 8.3)  (not built)"
+
+  # With SKIP_PHPSTAN, a variant with a phpunit job is still asked about.
+  _ci_yml '  OPT_IN_TEST_PREVIOUS_MINOR: "1"' '  SKIP_PHPSTAN: "1"'
+  _fake_build previous-minor
+  _make_stale
+  run _tty_checks 'u\n' ""
   assert_success
-  refute_output --partial "CI variant builds"
+  assert_output --partial "Stale builds:"
+  assert_line "  previous minor  (composer.json changed)"
+  assert_line "  ✓  PHPUnit (previous minor · 11.9.1 · PHP 8.3) (stale build)"
+  _drop_build_dbs
 }
 
 @test "stale-builds: rebuild, use and skip answer without asking; never-built variants are never built" {

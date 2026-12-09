@@ -545,6 +545,88 @@ _assert_row() {
   assert_output ""
 }
 
+# Run SQL as root on the test project's db server.
+_sql() {
+  ddev exec "mysql --no-defaults -h db -u root --password=root -N -B --raw -e \"$1\""
+}
+
+# Make the named databases, granted to db as phpunit's build runs do.
+_make_dbs() {
+  local d
+  for d in "$@"; do
+    _sql "CREATE DATABASE IF NOT EXISTS \\\`${d}\\\`; GRANT ALL PRIVILEGES ON \\\`${d//_/\\\\_}\\\`.* TO 'db'@'%'" >/dev/null
+  done
+}
+
+_dbs() {
+  _sql "SELECT schema_name FROM information_schema.schemata WHERE schema_name LIKE 'variant%' OR schema_name = 'keep_me' ORDER BY 1"
+}
+
+@test "clean: drops the build databases with their grants: one variant, --all, --everywhere" {
+  _make_dbs variant_clean_module__next_minor variant_clean_module__current variant_other_module__current
+  # Not a build database (no __<variant>): never dropped.
+  _sql "CREATE DATABASE IF NOT EXISTS variant_notes; CREATE DATABASE IF NOT EXISTS keep_me" >/dev/null
+
+  # No build left, but the database is dropped, and its grant revoked.
+  run _variants "" clean next-minor
+  assert_success
+  assert_output $'No next-minor build for clean_module; nothing to remove.\nDropped the database variant_clean_module__next_minor.'
+  run _sql "SHOW GRANTS FOR db@'%'"
+  refute_output --partial 'next\_minor'
+  assert_output --partial 'variant\_clean\_module\_\_current'
+
+  run _variants "" build current
+  assert_success
+  run _variants "" clean --all
+  assert_success
+  assert_line "Dropped the database variant_clean_module__current."
+  refute_output --partial "other_module"
+  run _dbs
+  assert_output $'keep_me\nvariant_notes\nvariant_other_module__current'
+
+  _make_dbs variant_clean_module__max_php
+  run _variants "" clean --everywhere
+  assert_success
+  assert_line "Dropped the database variant_clean_module__max_php."
+  assert_line "Dropped the database variant_other_module__current."
+  run _dbs
+  assert_output $'keep_me\nvariant_notes'
+  run _sql "SHOW GRANTS FOR db@'%'"
+  refute_output --partial 'variant'
+
+  _make_dbs variant_clean_module__next_major
+  run _variants "" clean --everywhere --everything
+  assert_success
+  assert_line "Dropped the database variant_clean_module__next_major."
+  run _dbs
+  assert_output $'keep_me\nvariant_notes'
+  _sql "DROP DATABASE variant_notes; DROP DATABASE keep_me" >/dev/null
+}
+
+@test "clean: an unreachable db server is a warning, not a failure" {
+  mkdir -p .md-shims/nodb
+  printf '#!/usr/bin/env bash\necho "ERROR 2002 (HY000): Can'"'"'t connect to server on '"'"'db'"'"'" >&2\nexit 1\n' > .md-shims/nodb/mysql
+  chmod +x .md-shims/nodb/mysql
+  ddev mutagen sync >/dev/null 2>&1 || true
+  run _variants "DDEV_DATABASE=mariadb:11.8 PATH=${SHIMS}/nodb:\$PATH" clean --all
+  assert_success
+  assert_line "No builds for clean_module; nothing to remove."
+  assert_line "Warning: couldn't reach the db server to drop the build databases (ERROR 2002 (HY000): Can't connect to server on 'db')."
+}
+
+@test "db name: variant_<module>__<variant>; long module names are shortened with a hash" {
+  run ddev exec "source /mnt/ddev_config/module-developer/lib/init.sh; source /mnt/ddev_config/module-developer/lib/ci-versions.sh; source /mnt/ddev_config/module-developer/lib/variants.sh
+    ddev_module_developer_variant_db_name clean_module next-minor; echo
+    ddev_module_developer_variant_db_name My-Theme current; echo
+    n=\$(ddev_module_developer_variant_db_name a_very_long_module_name_that_goes_on_and_on_and_on_forever previous-minor); echo \$n \${#n}
+    m=\$(ddev_module_developer_variant_db_name a_very_long_module_name_that_goes_on_and_on_and_on_forever_2 previous-minor); [ \"\$n\" != \"\$m\" ] && echo distinct"
+  assert_success
+  assert_line --index 0 "variant_clean_module__next_minor"
+  assert_line --index 1 "variant_my_theme__current"
+  assert_line --index 2 --regexp "^variant_a_very_long_module_name_that_g_[0-9a-f]{8}__previous_minor 63$"
+  assert_line --index 3 "distinct"
+}
+
 # ---------------------------------------------------------------------------
 # copy and shell
 # ---------------------------------------------------------------------------
@@ -600,7 +682,13 @@ _assert_row() {
 # ---------------------------------------------------------------------------
 
 # bats test_tags=release
-@test "release: a real build of current installs core with its test files" {
+@test "release: a real build of current installs core with its test files; Unit and Kernel tests run on its database" {
+  # The test classes from tests/testdata/phpunit_tests/ (passing ones first),
+  # in place before the build, which links the module's top-level entries.
+  mkdir -p "${MODULE}/tests/src"
+  cp -r "${DIR}/tests/testdata/phpunit_tests/clean/." "${MODULE}/tests/src/"
+  ddev mutagen sync >/dev/null 2>&1 || true
+
   # No shims and the real upstream: network, Packagist and github.com/drupal/core.
   run ddev exec "cd /var/www/html/${MODULE} && bash /var/www/html/.ddev/commands/web/variants build current"
   assert_success
@@ -611,4 +699,31 @@ _assert_row() {
   run ddev exec "cd /var/www/html/${MODULE} && bash /var/www/html/.ddev/commands/web/variants list"
   assert_success
   _assert_row current 'yes +[^ ]+ +[0-9.]+ +- +fresh +[0-9]+\.[0-9]+\.[0-9]+'
+
+  # The clean tests pass: Unit and Kernel, on the build's own database on
+  # the project's db server; the Functional class is counted, not run.
+  run ddev exec "cd /var/www/html/${MODULE} && bash /var/www/html/.ddev/commands/web/variants run current phpunit"
+  assert_success
+  assert_output --partial "database variant_clean_module__current (SIMPLETEST_DB=mysql://db:db@db/variant_clean_module__current)"
+  assert_output --partial "Not run against a build: 1 test classes in Functional"
+  # Core itself may trigger deprecations (11.4's KernelTestBase does), which
+  # only fail a run on core 11.5 and later; none of the tests may fail.
+  assert_output --regexp "OK \(2 tests, [0-9]+ assertions\)|Tests: 2, Assertions: [0-9]+, Deprecations: [0-9]+\."
+  run ddev exec "mysql --no-defaults -h db -u root --password=root -N -B -e \"SHOW DATABASES LIKE 'variant%'\""
+  assert_output "variant_clean_module__current"
+
+  # The dirty ones fail, both of them.
+  cp -r "${DIR}/tests/testdata/phpunit_tests/dirty/." "${MODULE}/tests/src/"
+  ddev mutagen sync >/dev/null 2>&1 || true
+  run ddev exec "cd /var/www/html/${MODULE} && bash /var/www/html/.ddev/commands/web/variants run current phpunit"
+  assert_failure
+  assert_output --regexp "Tests: 2, Assertions: [0-9]+, Failures: 2"
+
+  # clean drops the database and its grant.
+  run ddev exec "cd /var/www/html/${MODULE} && bash /var/www/html/.ddev/commands/web/variants clean current"
+  assert_success
+  assert_output --partial "Dropped the database variant_clean_module__current."
+  run ddev exec "mysql --no-defaults -h db -u root --password=root -N -B -e \"SHOW DATABASES LIKE 'variant%'; SHOW GRANTS FOR db@'%'\""
+  refute_output --partial "variant"
+  rm -rf "${MODULE}/tests"
 }

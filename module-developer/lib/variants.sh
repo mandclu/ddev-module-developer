@@ -704,6 +704,7 @@ ddev_module_developer_variant_clean() {
   lock="${dir%/*}/.${variant}.lock"
   if [ ! -e "${dir}" ]; then
     echo "No ${variant} build for ${MDV_PROJECT_NAME}; nothing to remove."
+    ddev_module_developer_variant_db_drop "$(ddev_module_developer_variant_db_name "${MDV_PROJECT_NAME}" "${variant}")"
     return 0
   fi
   if [ -f "${lock}" ] && ! flock -n "${lock}" true 2>/dev/null; then
@@ -714,12 +715,17 @@ ddev_module_developer_variant_clean() {
   rm -rf "${dir}" "${lock}"
   rmdir "${dir%/*}" 2>/dev/null
   echo "Removed the ${variant} build for ${MDV_PROJECT_NAME} (${size})."
+  ddev_module_developer_variant_db_drop "$(ddev_module_developer_variant_db_name "${MDV_PROJECT_NAME}" "${variant}")"
 }
 
 # Remove every variant's build of the current module. Refuses (returns 1)
 # while any of them is being built.
 ddev_module_developer_variant_clean_module() {
   local mdir v n=0 size
+  local -a dbs=()
+  for v in "${DDEV_MODULE_DEVELOPER_VARIANTS[@]}"; do
+    dbs+=("$(ddev_module_developer_variant_db_name "${MDV_PROJECT_NAME}" "${v}")")
+  done
   mdir="${DDEV_MODULE_DEVELOPER_DATA_DIR}/${MDV_PROJECT_NAME}"
   for v in "${DDEV_MODULE_DEVELOPER_VARIANTS[@]}"; do
     if [ -f "${mdir}/.${v}.lock" ] && ! flock -n "${mdir}/.${v}.lock" true 2>/dev/null; then
@@ -732,6 +738,7 @@ ddev_module_developer_variant_clean_module() {
   done
   if [ "${n}" -eq 0 ]; then
     echo "No builds for ${MDV_PROJECT_NAME}; nothing to remove."
+    ddev_module_developer_variant_db_drop "${dbs[@]}"
     return 0
   fi
   size="$(_mdv_size "${mdir}")"
@@ -741,6 +748,7 @@ ddev_module_developer_variant_clean_module() {
   # A module named "cache" shares its directory with the upstream cache.
   rmdir "${mdir}" 2>/dev/null
   echo "Removed ${n} build(s) for ${MDV_PROJECT_NAME} (${size})."
+  ddev_module_developer_variant_db_drop "${dbs[@]}"
 }
 
 # Remove every build in the volume, for every module. With <everything> 1,
@@ -762,6 +770,7 @@ ddev_module_developer_variants_clean_everywhere() {
   if [ "${everything}" = "1" ]; then
     find "${data}" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
     echo "Emptied the module-developer volume: every build of every module and the upstream cache (${size})."
+    ddev_module_developer_variant_db_drop_all
     return 0
   fi
   for m in "${data}"/*/; do
@@ -779,6 +788,7 @@ ddev_module_developer_variants_clean_everywhere() {
     rmdir "${m}" 2>/dev/null
   done
   echo "Removed ${n} build(s) for ${modules} module(s) from the module-developer volume; the upstream cache is kept. (Volume was ${size}.)"
+  ddev_module_developer_variant_db_drop_all
 }
 
 # The folder `copy` writes into, created with its own .gitignore.
@@ -902,6 +912,7 @@ RC
 # stderr, returns 1). A stale one is used, after a warning on stderr. Sets:
 #   DDEV_MODULE_DEVELOPER_BUILD           the build root (CI's $CI_PROJECT_DIR)
 #   DDEV_MODULE_DEVELOPER_BUILD_VARIANT   the variant
+#   DDEV_MODULE_DEVELOPER_BUILD_MODULE    the module (PROJECT_NAME) it is for
 #   DDEV_MODULE_DEVELOPER_BUILD_SOURCE    the live module root it was built from
 #   DDEV_MODULE_DEVELOPER_BUILD_PROJECT   the module's folder in the build
 #                                         (CI's $DRUPAL_PROJECT_FOLDER)
@@ -978,9 +989,231 @@ ddev_module_developer_variant_use() {
 
   DDEV_MODULE_DEVELOPER_BUILD="${dir}"
   DDEV_MODULE_DEVELOPER_BUILD_VARIANT="${variant}"
+  DDEV_MODULE_DEVELOPER_BUILD_MODULE="${module:-${MDV_PROJECT_NAME}}"
   DDEV_MODULE_DEVELOPER_BUILD_SOURCE="${source}"
   DDEV_MODULE_DEVELOPER_BUILD_PROJECT="${dir}/${folder}"
   DDEV_MODULE_DEVELOPER_BUILD_WEB="${dir}/${web}"
+}
+
+# ---------------------------------------------------------------------------
+# The database a build's phpunit runs use
+# ---------------------------------------------------------------------------
+#
+# CI gives each phpunit job a fresh database container of _TARGET_DB_TYPE
+# (mysql, mariadb, pgsql) or SQLite (`.simpletest-db` in main.yml). Here each
+# build gets a database of its own on the project's DDEV db server,
+# variant_<module>__<variant> (created as root for MySQL and MariaDB, then
+# granted to the `db` user Drupal connects as; DDEV's `db` user can't create
+# databases, and is a superuser on PostgreSQL), whatever the server's engine:
+# `checks` warns where it differs from CI's. _TARGET_DB_TYPE sqlite means
+# SQLite in the build, at CI's sites/default/files/db.sqlite. The developer's
+# SIMPLETEST_DB is never used. A database stays until `ddev variants clean`
+# drops it with its build.
+
+_MDV_DB_HOST="db"
+_MDV_DB_ROOT_PASS="root"   # DDEV's fixed MySQL/MariaDB root password
+_MDV_DB_USER="db"
+_MDV_DB_PASS="db"
+
+# Print the database name for <module>'s <variant> build:
+# variant_<module>__<variant>, lowercase, with anything but [a-z0-9_] as "_"
+# and "-" in the variant name as "_". Names longer than 63 characters (the
+# PostgreSQL limit; MySQL's is 64) keep the start of the module name and add
+# a hash of the whole of it, so they always end in __<variant>.
+#
+# Usage: ddev_module_developer_variant_db_name <module> <variant>
+ddev_module_developer_variant_db_name() {
+  local module v name hash keep
+  module="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9_]/_/g')"
+  v="${2//-/_}"
+  name="variant_${module}__${v}"
+  if [ "${#name}" -gt 63 ]; then
+    hash="$(printf '%s' "$1" | sha256sum | cut -c1-8)"
+    keep=$(( 63 - 19 - ${#v} ))
+    name="variant_${module:0:${keep}}_${hash}__${v}"
+  fi
+  printf '%s' "${name}"
+}
+
+# Print the project's DDEV database server as "<engine> <version>" (mysql,
+# mariadb or pgsql), from DDEV_DATABASE, or nothing when it isn't set.
+_mdv_db_server() {
+  if [[ "${DDEV_DATABASE:-}" =~ ^([a-z]+):([0-9][0-9.]*) ]]; then
+    case "${BASH_REMATCH[1]}" in
+      postgres) echo "pgsql ${BASH_REMATCH[2]}" ;;
+      *)        echo "${BASH_REMATCH[1]} ${BASH_REMATCH[2]}" ;;
+    esac
+  fi
+}
+
+# Run SQL on the db server as root (MySQL/MariaDB). The client's option files
+# (the web container's ~/.my.cnf logs in as db) are ignored.
+_mdv_mysql_root() {
+  mysql --no-defaults --connect-timeout=5 -h "${_MDV_DB_HOST}" -u root --password="${_MDV_DB_ROOT_PASS}" -N -B "$@"
+}
+
+# Run SQL on the db server as db (PostgreSQL), connected to the db database.
+_mdv_psql() {
+  PGPASSWORD="${_MDV_DB_PASS}" PGCONNECT_TIMEOUT=5 psql -h "${_MDV_DB_HOST}" -U "${_MDV_DB_USER}" -d db -v ON_ERROR_STOP=1 -tAq "$@"
+}
+
+# A database name as a GRANT/REVOKE pattern: "_" is a wildcard there.
+_mdv_grant_name() {
+  printf '%s' "${1//_/\\_}"
+}
+
+# Print a variable as <variant>'s phpunit job sees it: the project's
+# `variables:` for that job (`phpunit (next minor)`; `phpunit` for current),
+# else for `phpunit:`, which the variant jobs extend, else the pipeline's
+# globals (the project's top-level, main.yml's and upstream's). Call after
+# ddev_module_developer_ci_versions_load for <ci yml>.
+#
+# Usage: ddev_module_developer_variant_phpunit_var <ci yml> <variant> <NAME>
+ddev_module_developer_variant_phpunit_var() {
+  local yml="$1" variant="$2" name="$3" job value
+  job="$(ddev_module_developer_ci_versions_jobs "${variant}" 2>/dev/null | awk -F'\t' '$1 == "phpunit" {print $2}')"
+  for job in ${job:+"${job}"} phpunit; do
+    value="$(ddev_module_developer_ci_job_var "${yml}" "${job}" "${name}")"
+    if [ -n "${value}" ]; then
+      _md_expand "" "${value}"
+      return 0
+    fi
+  done
+  ddev_module_developer_ci_versions_var "" "${name}"
+}
+
+# Print the database <variant>'s phpunit runs use, as "<engine> <version>"
+# (sqlite -, or the db server's), for <ci yml>'s _TARGET_DB_TYPE. Nothing when
+# it isn't SQLite and DDEV_DATABASE isn't set.
+#
+# Usage: ddev_module_developer_variant_db_kind <ci yml> <variant>
+ddev_module_developer_variant_db_kind() {
+  if [ "$(ddev_module_developer_variant_phpunit_var "$1" "$2" _TARGET_DB_TYPE)" = "sqlite" ]; then
+    echo "sqlite -"
+  else
+    _mdv_db_server
+  fi
+}
+
+# Set up the database for phpunit runs against the build set up by
+# ddev_module_developer_variant_use, and set:
+#   MDV_DB_URL    the SIMPLETEST_DB to use
+#   MDV_DB_LABEL  what it is, for the run's first line
+# Creates the database when it doesn't exist. When the server can't be
+# reached, or the database can't be created, the build's SQLite file is used,
+# with a warning on stderr. Never fails.
+#
+# Usage: ddev_module_developer_variant_db <ci yml>
+ddev_module_developer_variant_db() {
+  local yml="$1" web="${DDEV_MODULE_DEVELOPER_BUILD_WEB}" server engine version name err="" grant
+  local sqlite="sqlite://localhost/${web}/sites/default/files/db.sqlite"
+  MDV_DB_URL="${sqlite}"
+  MDV_DB_LABEL="SQLite (${web}/sites/default/files/db.sqlite)"
+  if [ "$(ddev_module_developer_variant_phpunit_var "${yml}" "${DDEV_MODULE_DEVELOPER_BUILD_VARIANT}" _TARGET_DB_TYPE)" = "sqlite" ]; then
+    MDV_DB_LABEL+=", as _TARGET_DB_TYPE is sqlite"
+    return 0
+  fi
+  server="$(_mdv_db_server)"
+  if [ -z "${server}" ]; then
+    echo "Warning: DDEV_DATABASE isn't set, so the ${DDEV_MODULE_DEVELOPER_BUILD_VARIANT} build's tests use SQLite instead of a database on the db server." >&2
+    return 0
+  fi
+  engine="${server%% *}"
+  version="${server#* }"
+  name="$(ddev_module_developer_variant_db_name "${DDEV_MODULE_DEVELOPER_BUILD_MODULE}" "${DDEV_MODULE_DEVELOPER_BUILD_VARIANT}")"
+  case "${engine}" in
+    pgsql)
+      if ! command -v psql >/dev/null 2>&1; then
+        err="psql isn't installed in the web container"
+      elif [ "$(_mdv_psql -c "SELECT 1 FROM pg_database WHERE datname = '${name}'" 2>&1)" != "1" ]; then
+        err="$(_mdv_psql -c "CREATE DATABASE \"${name}\"" 2>&1)" && err=""
+      fi
+      [ -n "${err}" ] || MDV_DB_URL="pgsql://${_MDV_DB_USER}:${_MDV_DB_PASS}@${_MDV_DB_HOST}/${name}"
+      ;;
+    *)
+      grant="$(_mdv_grant_name "${name}")"
+      if ! command -v mysql >/dev/null 2>&1; then
+        err="mysql isn't installed in the web container"
+      else
+        err="$(_mdv_mysql_root -e "CREATE DATABASE IF NOT EXISTS \`${name}\`; GRANT ALL PRIVILEGES ON \`${grant}\`.* TO '${_MDV_DB_USER}'@'%';" 2>&1)" && err=""
+      fi
+      [ -n "${err}" ] || MDV_DB_URL="mysql://${_MDV_DB_USER}:${_MDV_DB_PASS}@${_MDV_DB_HOST}/${name}"
+      ;;
+  esac
+  if [ -n "${err}" ]; then
+    echo "Warning: couldn't create the database ${name} on the db server (${err##*$'\n'}), so the ${DDEV_MODULE_DEVELOPER_BUILD_VARIANT} build's tests use SQLite. See TROUBLESHOOTING.md in ddev-module-developer." >&2
+    return 0
+  fi
+  MDV_DB_LABEL="$(_md_db_label "${engine}") ${version} database ${name}"
+}
+
+# Drop the named build databases, and the grants on them, from the db
+# server; say which existed. Quiet when there is no db server to ask; a
+# warning (never a failure) when it can't be reached.
+#
+# Usage: ddev_module_developer_variant_db_drop <name>...
+ddev_module_developer_variant_db_drop() {
+  local server engine name existing out
+  [ "$#" -gt 0 ] || return 0
+  server="$(_mdv_db_server)"
+  [ -n "${server}" ] || return 0
+  engine="${server%% *}"
+  case "${engine}" in
+    pgsql)
+      command -v psql >/dev/null 2>&1 || return 0
+      if ! existing="$(_mdv_psql -c "SELECT datname FROM pg_database WHERE datname LIKE 'variant\_%'" 2>&1)"; then
+        echo "Warning: couldn't reach the db server to drop the build databases (${existing##*$'\n'})." >&2
+        return 0
+      fi
+      ;;
+    *)
+      command -v mysql >/dev/null 2>&1 || return 0
+      if ! existing="$(_mdv_mysql_root -e "SELECT schema_name FROM information_schema.schemata WHERE schema_name LIKE 'variant\\_%'" 2>&1)"; then
+        echo "Warning: couldn't reach the db server to drop the build databases (${existing##*$'\n'})." >&2
+        return 0
+      fi
+      ;;
+  esac
+  for name in "$@"; do
+    if [ "${engine}" != "pgsql" ]; then
+      # A grant outlives its database; revoke it whether or not the database
+      # is still there (an error just means there was none).
+      _mdv_mysql_root -e "REVOKE ALL PRIVILEGES ON \`$(_mdv_grant_name "${name}")\`.* FROM '${_MDV_DB_USER}'@'%'" >/dev/null 2>&1
+    fi
+    grep -qxF -- "${name}" <<< "${existing}" || continue
+    if [ "${engine}" = "pgsql" ]; then
+      out="$(_mdv_psql -c "DROP DATABASE IF EXISTS \"${name}\"" 2>&1)"
+    else
+      out="$(_mdv_mysql_root -e "DROP DATABASE IF EXISTS \`${name}\`" 2>&1)"
+    fi
+    if [ $? -eq 0 ]; then
+      echo "Dropped the database ${name}."
+    else
+      echo "Warning: couldn't drop the database ${name} (${out##*$'\n'})." >&2
+    fi
+  done
+}
+
+# Drop every build database on the db server: every variant_<…>__<variant>.
+ddev_module_developer_variant_db_drop_all() {
+  local server engine list v alt
+  local -a names=()
+  server="$(_mdv_db_server)"
+  [ -n "${server}" ] || return 0
+  engine="${server%% *}"
+  alt="$(printf '%s|' "${DDEV_MODULE_DEVELOPER_VARIANTS[@]//-/_}")"
+  alt="${alt%|}"
+  if [ "${engine}" = "pgsql" ]; then
+    command -v psql >/dev/null 2>&1 || return 0
+    list="$(_mdv_psql -c "SELECT datname FROM pg_database WHERE datname LIKE 'variant\_%'" 2>/dev/null)"
+  else
+    command -v mysql >/dev/null 2>&1 || return 0
+    list="$(_mdv_mysql_root -e "SELECT schema_name FROM information_schema.schemata WHERE schema_name LIKE 'variant\\_%'" 2>/dev/null)"
+  fi
+  while IFS= read -r v; do
+    [[ "${v}" =~ ^variant_.+__(${alt})$ ]] && names+=("${v}")
+  done <<< "${list}"
+  ddev_module_developer_variant_db_drop "${names[@]}"
 }
 
 # ---------------------------------------------------------------------------
@@ -1019,6 +1252,51 @@ _mdv_amend_unfold() {
   done < <(find "${real}" -mindepth 1 -maxdepth 1 -print0)
 }
 
+# Rewrite <base>/<rel> (a path in the build) with CI's sed expression for
+# <major>, journalled; the linked directories on its way become real ones.
+# Returns 0 when the file changed, 2 when the expression changes nothing,
+# and 1 (having said why on stderr) when it can't.
+#
+# Usage: _mdv_amend_file <base> <rel> <major>
+_mdv_amend_file() {
+  local base="$1" rel="$2" major="$3" build="${DDEV_MODULE_DEVELOPER_BUILD}" journal backup phys cur part file tmp n
+  local -a parts
+  journal="${build}/${_MDV_AMEND_JOURNAL}"
+  backup="${build}/${_MDV_AMEND_BACKUP}"
+  phys="$(realpath -e "${build}")" || return 1
+  file="${base}/${rel}"
+  tmp="${build}/.module-developer/tmp/next-major.info.yml"
+  sed "/\^${major}/! s/\(core_version_requirement\)\(.*\)/\1: \^${major}/" "${file}" > "${tmp}" || return 1
+  if cmp -s "${file}" "${tmp}"; then
+    rm -f "${tmp}"
+    return 2
+  fi
+  # Make every directory on the way a real one in the build.
+  IFS=/ read -r -a parts <<< "${rel}"
+  cur="${base}"
+  for part in "${parts[@]:0:${#parts[@]}-1}"; do
+    cur="${cur}/${part}"
+    if [ -L "${cur}" ]; then
+      _mdv_amend_unfold "${cur}" "${journal}" || { echo "Could not replace the link ${cur} in the build." >&2; return 1; }
+    fi
+  done
+  file="${cur}/${parts[-1]}"
+  case "$(realpath -e "${cur}")/" in
+    "${phys}/"*) ;;
+    *) echo "Refusing to change ${file}: it isn't inside the build." >&2; return 1 ;;
+  esac
+  if [ -L "${file}" ]; then
+    printf 'link\t%s\t%s\n' "${file}" "$(readlink "${file}")" >> "${journal}" || return 1
+  else
+    mkdir -p "${backup}" || return 1
+    n="$(find "${backup}" -mindepth 1 -maxdepth 1 | wc -l)"
+    n=$(( n + 1 ))
+    cp -p "${file}" "${backup}/${n}" || return 1
+    printf 'file\t%s\t%s\n' "${file}" "${backup}/${n}" >> "${journal}" || return 1
+  fi
+  mv -f "${tmp}" "${file}" || return 1
+}
+
 # Apply CI's next-major rewrite to the build set up by
 # ddev_module_developer_variant_use. Prints what changed. Returns 1 (having
 # said why on stderr) when it can't; the caller then restores. Call
@@ -1027,10 +1305,9 @@ _mdv_amend_unfold() {
 # Usage: ddev_module_developer_variant_amend_next_major
 ddev_module_developer_variant_amend_next_major() {
   local build="${DDEV_MODULE_DEVELOPER_BUILD}" folder="${DDEV_MODULE_DEVELOPER_BUILD_PROJECT}"
-  local major journal backup phys rel cur part file tmp n=0 fd
-  local -a parts changed=() infos=()
+  local major journal rel fd rc
+  local -a changed=() infos=()
   journal="${build}/${_MDV_AMEND_JOURNAL}"
-  backup="${build}/${_MDV_AMEND_BACKUP}"
   major="$(ddev_module_developer_ci_versions_var next-major DRUPAL_NEXT_MAJOR)"
   if [ -z "${major}" ]; then
     echo "DRUPAL_NEXT_MAJOR is unknown ($(ddev_module_developer_ci_versions_source)), so CI's core_version_requirement rewrite for next major can't be made." >&2
@@ -1045,48 +1322,63 @@ ddev_module_developer_variant_amend_next_major() {
   fi
   [ ! -f "${journal}" ] || ddev_module_developer_variant_amend_restore keep-lock || return 1
 
-  phys="$(realpath -e "${build}")" || return 1
   mkdir -p "${build}/.module-developer/tmp" || return 1
   : > "${journal}" || return 1
   # The whole list first: the loop below replaces links find would follow.
   mapfile -d '' -t infos < <(cd "${folder}" && find -L . -name '*.info.yml' -print0 2>/dev/null | sort -z)
   for rel in "${infos[@]}"; do
     rel="${rel#./}"
-    file="${folder}/${rel}"
-    tmp="${build}/.module-developer/tmp/next-major.info.yml"
-    sed "/\^${major}/! s/\(core_version_requirement\)\(.*\)/\1: \^${major}/" "${file}" > "${tmp}" || return 1
-    if cmp -s "${file}" "${tmp}"; then
-      rm -f "${tmp}"
-      continue
-    fi
-    # Make every directory on the way a real one in the build.
-    IFS=/ read -r -a parts <<< "${rel}"
-    cur="${folder}"
-    for part in "${parts[@]:0:${#parts[@]}-1}"; do
-      cur="${cur}/${part}"
-      if [ -L "${cur}" ]; then
-        _mdv_amend_unfold "${cur}" "${journal}" || { echo "Could not replace the link ${cur} in the build." >&2; return 1; }
-      fi
-    done
-    file="${cur}/${parts[-1]}"
-    case "$(realpath -e "${cur}")/" in
-      "${phys}/"*) ;;
-      *) echo "Refusing to change ${file}: it isn't inside the build." >&2; return 1 ;;
+    rc=0
+    _mdv_amend_file "${folder}" "${rel}" "${major}" || rc=$?
+    case "${rc}" in
+      0) changed+=("${rel}") ;;
+      2) ;;
+      *) return 1 ;;
     esac
-    if [ -L "${file}" ]; then
-      printf 'link\t%s\t%s\n' "${file}" "$(readlink "${file}")" >> "${journal}" || return 1
-    else
-      mkdir -p "${backup}" || return 1
-      n=$(( n + 1 ))
-      cp -p "${file}" "${backup}/${n}" || return 1
-      printf 'file\t%s\t%s\n' "${file}" "${backup}/${n}" >> "${journal}" || return 1
-    fi
-    mv -f "${tmp}" "${file}" || return 1
-    changed+=("${rel}")
   done
 
   if [ "${#changed[@]}" -gt 0 ]; then
     printf 'Next major: core_version_requirement set to ^%s, as CI does, in %s (copies in the build; the module is unchanged)\n' \
+      "${major}" "$(printf '%s, ' "${changed[@]}" | sed 's/, $//')"
+  fi
+}
+
+# CI's `phpunit (next major)` job then runs
+# `.amend-dependents-core-compatibility-next-major` (main.yml @ 36d594cc):
+# when _LENIENT_ALLOW_LIST is set and _PHPUNIT_LENIENT_COMPATIBILITY is "1",
+# the same expression is applied, from the web root, to
+#   find . -regextype egrep -iregex ".*/($PATTERN)[a-z_]*\.info\.yml" | grep -v '/tests/'
+# where PATTERN is the allow list without spaces, commas as "|". So the
+# projects the module depends on (and their submodules) claim next-major
+# compatibility too, and can be installed. Done the same way, on copies in
+# the build, in the same journal, after ddev_module_developer_variant_amend_next_major
+# (which takes the lock). phpstan's job doesn't have this step.
+#
+# Usage: ddev_module_developer_variant_amend_dependents <ci yml>
+ddev_module_developer_variant_amend_dependents() {
+  local yml="$1" web="${DDEV_MODULE_DEVELOPER_BUILD_WEB}" lenient compat major pattern rel rc
+  local -a changed=() infos=()
+  lenient="$(ddev_module_developer_variant_phpunit_var "${yml}" next-major _LENIENT_ALLOW_LIST)"
+  [ -n "${lenient}" ] || lenient="$(ddev_module_developer_variant_phpunit_var "${yml}" next-major LENIENT_ALLOW_LIST)"
+  compat="$(ddev_module_developer_variant_phpunit_var "${yml}" next-major _PHPUNIT_LENIENT_COMPATIBILITY)"
+  [ -n "${lenient}" ] && [ "${compat}" = "1" ] || return 0
+  major="$(ddev_module_developer_ci_versions_var next-major DRUPAL_NEXT_MAJOR)"
+  [ -n "${major}" ] || return 1
+  pattern="$(printf '%s' "${lenient}" | sed -e 's/ //g' -e 's/,/|/g')"
+  mapfile -t infos < <(cd "${web}" && find . -regextype egrep -iregex ".*/(${pattern})[a-z_]*\.info\.yml" 2>/dev/null | grep -v '/tests/' | sort)
+  for rel in "${infos[@]}"; do
+    [ -n "${rel}" ] || continue
+    rel="${rel#./}"
+    rc=0
+    _mdv_amend_file "${web}" "${rel}" "${major}" || rc=$?
+    case "${rc}" in
+      0) changed+=("${MDV_WEB_ROOT:-${web##*/}}/${rel}") ;;
+      2) ;;
+      *) return 1 ;;
+    esac
+  done
+  if [ "${#changed[@]}" -gt 0 ]; then
+    printf 'Next major: core_version_requirement set to ^%s for the _LENIENT_ALLOW_LIST projects, as CI does (_PHPUNIT_LENIENT_COMPATIBILITY), in %s (copies in the build)\n' \
       "${major}" "$(printf '%s, ' "${changed[@]}" | sed 's/, $//')"
   fi
 }

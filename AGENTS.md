@@ -38,7 +38,7 @@ command running inside the web container.
 
 | Command        | Tool                                     | Language  |
 | -------------- | ---------------------------------------- | --------- |
-| `checks`       | Orchestrator — runs all CI checks, plus phpstan against built opted-in variants (`--variants`), asking first to rebuild stale and build missing ones (`--stale-builds`); `--fresh-current`: three of them against a CI-style `current` build | all       |
+| `checks`       | Orchestrator — runs all CI checks, plus phpstan and phpunit against built opted-in variants (`--variants`), asking first to rebuild stale and build missing ones (`--stale-builds`); `--fresh-current`: three of them against a CI-style `current` build | all       |
 | `checks-fixes` | Orchestrator — runs all auto-fixers      | all       |
 | `parallel-lint`| php-parallel-lint (PHP syntax)           | PHP       |
 | `phpcs`        | PHP_CodeSniffer                          | PHP       |
@@ -275,7 +275,16 @@ Optional arguments 5 and 6 are for variant jobs: `<parent job>` is read in
 step 3 when the job itself has no key (every `phpstan (…)` variant
 `extends: phpstan` and sets no `allow_failure:` of its own, so `phpstan:`'s
 key reaches it), and `<strict>` `0` keeps `--strict` from applying (the
-Decisions: variant results are unaffected by it).
+Decisions: variant results are unaffected by it); a given `<strict>` makes
+the source `variant-default`, whose ⚠ line doesn't mention `--strict`. An
+empty `<VAR>` skips step 1. Variant phpunit jobs go through
+`_variant_phpunit_allow <job> <variant>` (main.yml @ 36d594cc):
+`phpunit (max PHP version)`, `(next minor)` and `(next major)` set
+`allow_failure: true` themselves, so `_allow_failure <job> "" 1 0 "" 0`
+(no parent: `phpunit:`'s key doesn't reach them); `(previous minor)` and
+`(previous major)` set none, so `_allow_failure <job> "" 0 0 phpunit 0`.
+No variable applies, not even the deprecated `_PHPUNIT_ALLOW_FAILURE`
+(CI has none).
 
 **`--strict` / `--no-strict` / `MODULE_DEVELOPER_STRICT`** — strict mode turns only
 step 4 into `0` (shown as `✗ … (--strict; CI allows this failure by default)`).
@@ -321,7 +330,8 @@ network costs about 2s at most. A cached run adds about 0.15s.
 - **The prompt.** `_variant_prompt`, right after `_variant_builds` (so
   before `--fresh-current`'s build and any check), takes the variants from
   `_variants_wanted`: those with an entry whose note is blank and whose tool
-  `_variant_runs_tool` accepts (`phpstan` only; Step 11 adds `phpunit`),
+  `_variant_runs_tool` accepts (`phpstan` and `phpunit`, so previous
+  minor, which has only a phpunit job, is asked about too),
   unless `VARIANTS=0` or there is no module. Of those, the `stale` ones get
   one question, `[R]ebuild and run (default) / [u]se stale / [s]kip` (an
   unknown answer asks again; EOF is skip), and the `not-built` ones a
@@ -333,7 +343,8 @@ network costs about 2s at most. A cached run adds about 0.15s.
   answered `y`; `VARIANT_SKIP_WHY` says why skip applied (`as answered`,
   `no answer`, `no terminal to ask on; …`, or `STALE_BUILDS_FROM`, the
   setting). Not asked about, and unchanged: `failed`, `building`, and
-  variants whose entries all have notes (previous minor, `SKIP_PHPSTAN`).
+  variants whose entries all have notes (`SKIP_PHPSTAN` and
+  `SKIP_PHPUNIT` together).
 - **`--stale-builds=prompt|rebuild|use|skip` / `MODULE_DEVELOPER_STALE_BUILDS`**
   (default `prompt`). `rebuild`/`use`/`skip` answer the first question
   without asking, on a terminal or not; nothing answers the second, so a
@@ -358,16 +369,25 @@ network costs about 2s at most. A cached run adds about 0.15s.
   with `skip` `stale build — <reasons>; skipped — <VARIANT_SKIP_WHY>`,
   stale and not asked about `stale build — <reasons>; 'ddev variants build
   <v>' rebuilds it`, `build failed — <error>; see 'ddev variants list'`,
-  `being built right now`, `not built`. A fresh phpstan entry, or a stale
-  one with `use`, runs through `run_check` with
+  `being built right now`, `not built`. A fresh entry, or a stale one
+  with `use`, runs through `run_check` with
   `RUN_ENV=(MODULE_DEVELOPER_DRUPAL_ROOT=<build> MODULE_DEVELOPER_PHP=)`
   (the machinery `--fresh-current` and `variants run` use), labelled
-  `PHPStan (<variant> · <installed core> · PHP <V>)`, plus ` (stale build)`
-  with the stamp's `inputs.php` for a stale one, with `_allow_failure
-  "<job>" _PHPSTAN_ALLOW_FAILURE 1 1 phpstan 0` either way. Its result
-  counts in `pass`/`warn`/`fail`, so a `✗` exits 1 and gates the site
-  PHPUnit like any hard failure. A fresh (or `use`d) phpunit entry says
-  `not run — checks doesn't run variant PHPUnit yet; …` until Step 11.
+  `<Tool> (<variant> · <installed core> · PHP <V>)`, plus ` (stale build)`
+  with the stamp's `inputs.php` for a stale one. phpstan gets
+  `_allow_failure "<job>" _PHPSTAN_ALLOW_FAILURE 1 1 phpstan 0`, phpunit
+  `_variant_phpunit_allow` (above). The result counts in
+  `pass`/`warn`/`fail`, so a `✗` exits 1; a variant phpstan `✗` gates the
+  site PHPUnit like any hard failure. A phpunit entry is
+  `-  PHPUnit (<label>)  (skipped — preceding checks failed)` (counted as
+  skipped) when `VARIANT_PHPUNIT_GATE`, `fail` taken just before
+  `_variant_jobs phpunit` (so after the site PHPUnit), is above 0: the
+  site's gate, chosen by the maintainer for variants too (CI has none).
+  Variant phpunit results don't gate each other. Each phpunit run is
+  followed by `_not_run_line <variant label>` (`-  PHPUnit <types>
+  (<variant>)  (not run — N test classes need a web server; …)`, the same
+  helper the current build's line uses) and adds the variant to
+  `PHPUNIT_BUILDS_RAN`, for the environment warnings.
   `-` lines never touch the counts or the exit code.
 - **Order.** `_variant_jobs phpstan` runs after `_variant_rebuilds`, so
   every variant phpstan run (fresh ones too) follows the lint checks. Its
@@ -422,6 +442,17 @@ Nothing is printed when everything matches; with any `⚠`, one
   `_TARGET_DB_VERSION` (globals). Local: `SIMPLETEST_DB=sqlite:…` →
   `sqlite`; else `DDEV_DATABASE` (`mariadb:11.8`, `mysql:8.0`,
   `postgres:16` → `pgsql`); else `SELECT VERSION()` / `SHOW server_version`.
+  Not with `<build>` 1 (the site's phpunit didn't run).
+- **Build databases**: the arguments after `<ci yml>` (the module root's)
+  are the builds whose phpunit ran (`PHPUNIT_BUILDS_RAN`: `current` for
+  `--fresh-current`, then the variants). Each compares
+  `ddev_module_developer_variant_db_kind` (`sqlite -` or the db server's
+  `DDEV_DATABASE`; never `SIMPLETEST_DB`) with `_TARGET_DB_TYPE` /
+  `_TARGET_DB_VERSION` as its phpunit job sees them
+  (`ddev_module_developer_variant_phpunit_var`), through `_md_db_diff`;
+  identical differences are grouped into one line, `Database <here> for the
+  <a>, <b> and <c> builds; CI uses <there> (…)`. variants.sh must be
+  sourced when any are passed (it is, whenever a build ran).
 - **Unavailable**: values the project sets literally are still compared;
   one `-  <names> not compared with CI  (CI versions unknown — upstream files
   unavailable)` line names the rest.
@@ -467,10 +498,11 @@ failure.
   `-  PHPUnit <types> (current build)  (not run — N test classes need a web
   server; …)` line follows, counted in `skip_count`.
 - **Environment warnings.** With a usable build,
-  `ddev_module_developer_env_warnings <with_db> 1` leaves out PHP and core
-  and compares SQLite (the build's phpunit database):
-  `Database SQLite in the current build; CI uses …`. With a failed build the
-  lines are the site's.
+  `ddev_module_developer_env_warnings <with_db> 1 …` leaves out PHP, core
+  and the site's database; when its phpunit ran, `current` is in
+  `PHPUNIT_BUILDS_RAN`, so the build's database is compared:
+  `Database MariaDB 11.8 for the current build; CI uses …`. With a failed
+  build the lines are the site's.
 - **Without the flag** nothing changes: `RUN_ENV` is empty and the labels are
   plain.
 
@@ -709,9 +741,10 @@ variant (`current`, `max-php`, `previous-minor`, `previous-major`,
 `next-minor`, `next-major`): opted in or not, core constraint, PHP version,
 stability, a status (always `not built` for now; `unknown` when upstream is
 unavailable) and a note saying why CI would skip the variant or why it can't
-run here. `checks` reports the same rows and runs phpstan against the
-fresh builds of opted-in variants (see "CI variants" under `checks`); it
-builds only `current`, with `--fresh-current`. The build subcommands are
+run here. `checks` reports the same rows and runs phpstan and phpunit
+against the fresh builds of opted-in variants (see "CI variants" under
+`checks`); it builds only when asked (its prompt, `--stale-builds=rebuild`,
+`--fresh-current`). The build subcommands are
 described under "Variant builds" below.
 
 The logic lives in `module-developer/lib/ci-versions.sh`, sourced after
@@ -723,7 +756,7 @@ any variable expanded as a variant's composer job (or the globals) sees it;
 `ddev_module_developer_ci_versions_jobs <variant>` prints the variant's
 phpstan/phpunit jobs as `tool<TAB>job name` (e.g. `phpstan (next minor)`);
 `ddev_module_developer_ci_versions_min_php` prints the lowest PHP CI uses (see
-"phpcompat specifics"); `ddev_module_developer_env_warnings [<with_db>] [<build>]` prints
+"phpcompat specifics"); `ddev_module_developer_env_warnings [<with_db>] [<build>] [<ci yml> <variant>…]` prints
 the environment lines (see "Environment warnings" under `checks`);
 `ci-versions.sh` and `variants.sh` are sourced inside functions too
 (`ddev_module_developer_drupal_root`, `_variant_builds`), so their
@@ -828,7 +861,8 @@ it and git never sees it.
 The logic lives in `module-developer/lib/variants.sh`, sourced after
 `ci-versions.sh` and `ddev_module_developer_ci_versions_load`. A build is
 CI's `$CI_PROJECT_DIR` for one module and variant, at
-`<volume>/<module>/<variant>/`, with its metadata in
+`<volume>/<module>/<variant>/` (and, for phpunit, a database
+`variant_<module>__<variant>` on the db server; see "Build databases"), with its metadata in
 `<build>/.module-developer/` (`stamp.json`, `build.log`, `composer-home/`) and
 `<volume>/<module>/.<variant>.lock` held (`flock`) while building. `<module>`
 is the `PROJECT_NAME` CI derives (`ddev_module_developer_variants_project`
@@ -921,7 +955,8 @@ it applies to `variants list`, `variants run`, `variants build` (which
 rebuilds it without `--force`) and `checks` alike. A release build never
 ages.
 
-**Other subcommands.** `clean <variant>` removes one build (refused while it
+**Other subcommands.** Every `clean` form also drops the build databases it
+covers (see "Build databases"). `clean <variant>` removes one build (refused while it
 builds); `clean --all` removes every variant's build of the current module
 only (builds are per module, so other modules' builds are never touched);
 `clean --everywhere` removes every `<module>/<variant>` in the volume and
@@ -990,7 +1025,7 @@ exit code passes straight through. Nothing here builds.
   `ddev_module_developer_variant_amend_next_major` makes CI's
   `.amend-core-requirements-next-major` rewrite (see below), and the exit code
   is phpstan's.
-- **Next major's rewrite** (`variants.sh`, for Step 11's phpunit too). The
+- **Next major's rewrite** (`variants.sh`, for phpstan and phpunit). The
   `find -L . -name '*.info.yml'` list under `_BUILD_PROJECT` is collected
   first. Each file CI's exact `sed` expression (`DRUPAL_NEXT_MAJOR` from
   `ddev_module_developer_ci_versions_var next-major`, exit 1 when blank)
@@ -1005,6 +1040,22 @@ exit code passes straight through. Nothing here builds.
   relink, or move the backup back), then removes it. A journal left by a
   killed run is replayed before the next rewrite. `flock` on
   `.module-developer/next-major-amend.lock` serialises runs on one build.
+  The per-file part is `_mdv_amend_file <base> <rel> <major>` (0 changed, 2
+  unchanged, 1 refused).
+- **Next major's dependency rewrite** (phpunit only, as in CI:
+  `.amend-dependents-core-compatibility-next-major`). When
+  `_LENIENT_ALLOW_LIST` (or `LENIENT_ALLOW_LIST`) is set and
+  `_PHPUNIT_LENIENT_COMPATIBILITY` is `"1"` (upstream default; both read
+  with `ddev_module_developer_variant_phpunit_var`, so a `phpunit (next
+  major)` / `phpunit` job variable counts),
+  `ddev_module_developer_variant_amend_dependents` runs CI's `find .
+  -regextype egrep -iregex ".*/($PATTERN)[a-z_]*\.info\.yml" | grep -v
+  '/tests/'` from `_BUILD_WEB` (no `-L`, as CI), PATTERN being the list
+  without spaces and with `|` for commas, and passes each file to
+  `_mdv_amend_file`, into the same journal (after the first rewrite took
+  the lock). Those files are mostly the build's own (Composer installed
+  them), so they take the backup path; restore moves the backups back.
+  Nothing outside the build is touched.
 - **phpunit** (`.phpunit-base-script`, `_PHPUNIT_CONCURRENT: 0`): `cd <build>`
   (CI's `$CI_PROJECT_DIR`, not the module folder, so a root `phpunit.xml` is
   found), `php${V} <build>/vendor/bin/phpunit`. A module
@@ -1018,10 +1069,46 @@ exit code passes straight through. Nothing here builds.
   the usual display flags; without core's `phpunit.xml.dist`, just those. `SIMPLETEST_DB` is
   `sqlite://localhost//<build>/<web>/sites/default/files/db.sqlite` (two
   slashes = absolute; a relative SQLite path would resolve from the working
-  directory) until the per-variant databases of Step 11.
+  directory) only when `_TARGET_DB_TYPE` is `sqlite`; otherwise the
+  build's own database on the db server (see "Build databases" below).
   `SIMPLETEST_BASE_URL` is unset and `BROWSERTEST_OUTPUT_DIRECTORY` is the
-  build's (CI's value). The site's are never used. `phpunit` runs with
-  `set -eu`, so the call is wrapped in `set +eu`.
+  build's (CI's value). The site's are never used. For `next-major`,
+  `ddev_module_developer_variant_amend_next_major` and then
+  `ddev_module_developer_variant_amend_dependents` run first (CI's
+  `phpunit (next major)` has both anchors). One EXIT trap
+  (`_md_build_cleanup`: the temp config, and the rewrite's restore) covers
+  every path; INT and TERM exit through it, so nothing in the build branch
+  `exec`s (`_md_build_run` runs phpunit and exits with its code). `phpunit`
+  runs with `set -eu`, so the library calls are wrapped in `set +eu`.
+- **Build databases** (`variants.sh`, Decisions: option B). CI's
+  `.simpletest-db` gives each phpunit job a fresh database container.
+  `ddev_module_developer_variant_db <ci yml>` (from phpunit's build branch)
+  sets `MDV_DB_URL` and `MDV_DB_LABEL`: with `_TARGET_DB_TYPE` `sqlite` (as
+  the variant's phpunit job sees it: `phpunit (<v>)`'s variables, then
+  `phpunit:`'s, then the globals, via
+  `ddev_module_developer_variant_phpunit_var`), SQLite in the build;
+  otherwise `ddev_module_developer_variant_db_name <module> <variant>`
+  (`variant_<module>__<variant>`: lowercase, `[^a-z0-9_]` and `-` as `_`;
+  over 63 characters, the module part is cut and an 8-hex sha256 of the
+  module name added, so it always ends `__<variant>`) on the db server, of
+  whatever engine `DDEV_DATABASE` says (`_mdv_db_server`; the
+  engine-mismatch choice was the maintainer's: use the project's server,
+  warn in the env lines). MySQL/MariaDB: `CREATE DATABASE IF NOT EXISTS` and
+  `GRANT ALL PRIVILEGES ON <name with _ escaped as \_>.* TO 'db'@'%'` as
+  root (`mysql --no-defaults`, so the container's `~/.my.cnf`, which logs
+  in as db, isn't read; DDEV's root password `root`; DDEV's `db` user can
+  only use `db.*`), and Drupal connects as `db`. PostgreSQL: `db` is a
+  superuser there and creates it (`psql`). The module comes from the
+  stamp (`DDEV_MODULE_DEVELOPER_BUILD_MODULE`, set by `variant_use`). It
+  persists between runs. No `DDEV_DATABASE`, or a failure to create it:
+  SQLite in the build, with a warning (never a failure).
+  `ddev_module_developer_variant_db_drop <name>…` drops those that exist
+  and revokes their grants (a grant outlives its database; REVOKE errors
+  when there is none, so each runs alone and errors are ignored), quiet
+  without a db server and a warning when it can't be reached;
+  `…_db_drop_all` drops every `^variant_.+__(<variant names>)$`.
+  `variants clean <v>` (also with no build left), `clean --all` and
+  `clean --everywhere` (both forms) call them after removing the builds.
 - **parallel-lint** (`composer-lint`) runs `php${V}
   <build>/vendor/bin/parallel-lint` (it lints with `PHP_BINARY`) with the
   site's arguments, on the **live** files, untranslated. parallel-lint doesn't
@@ -1029,8 +1116,10 @@ exit code passes straight through. Nothing here builds.
   symlinked `src/`), and the build's module folder is made of them. CI runs
   it in `$CI_PROJECT_DIR` for the same reason.
 - **Tests.** `tests/binary-precedence.bats`, `tests/host-path-args.bats`
-  and the variant-phpstan tests in `tests/checks-variants.bats` (its
-  `SHIM_SHOW_INFO` / `SHIM_KILL_PARENT` hooks check next major's rewrite)
+  and the variant phpstan and phpunit tests in `tests/checks-variants.bats`
+  (its `SHIM_SHOW_INFO` / `SHIM_KILL_PARENT` hooks check next major's
+  rewrites; the build databases are real ones, on the test project's db
+  server, checked with SQL as root)
   use `fake_build` from `tests/helpers.bash`: a hand-made build in the
   volume, with `vendor/bin` shims, links back to the module, and a stamp from
   the add-on's own `_mdv_inputs` (fresh, with the file:// upstream fixtures).

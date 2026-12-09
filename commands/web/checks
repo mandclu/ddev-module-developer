@@ -173,13 +173,17 @@ _is_skip() {
 #        sets its own)
 #     4. the template's job-level default; under --strict this becomes 0,
 #        unless <strict> is 0 (variant jobs: --strict doesn't apply to them)
-#   <source> is the variable name, "job <name>" or "default"/"strict".
+#   An empty <VAR> skips step 1 (the variant phpunit jobs have no variable).
+#   <source> is the variable name, "job <name>" or "default"/"strict"
+#   ("variant-default" when <strict> is given).
 _allow_failure() {
   local job="${1}" var="${2}" default="${3}" use_global="${4:-1}" parent="${5:-}" strict="${6:-${STRICT}}" val
-  val="$(_ci_var "${var}")"
-  case "${val}" in
-    1|0) echo "${val}:${var}"; return ;;
-  esac
+  if [ -n "${var}" ]; then
+    val="$(_ci_var "${var}")"
+    case "${val}" in
+      1|0) echo "${val}:${var}"; return ;;
+    esac
+  fi
   if [ "${use_global}" = "1" ]; then
     val="$(_ci_var _ALL_VALIDATE_ALLOW_FAILURE)"
     case "${val}" in
@@ -197,6 +201,9 @@ _allow_failure() {
   esac
   if [ "${default}" = "1" ] && [ "${strict}" = "1" ]; then
     echo "0:strict"
+  elif [ -n "${6:-}" ]; then
+    # A variant job, which --strict doesn't apply to.
+    echo "${default}:variant-default"
   else
     echo "${default}:default"
   fi
@@ -209,11 +216,11 @@ _allow_failure() {
 # Which variants the active .gitlab-ci.yml opts into, and the versions CI
 # would use, from module-developer/lib/ci-versions.sh (the same rows as
 # `ddev variants list`). Each opted-in variant's phpstan and phpunit jobs get
-# a line after the site job of the same tool. A variant phpstan job runs
-# when the variant is built and fresh (`ddev variants build`), against the
-# build, with CI's allow_failure for that job; otherwise, and for the phpunit
-# jobs, the line is a `-` with the reason, which changes neither the exit
-# code nor the counts. A stale or never-built build is rebuilt only when the
+# a line after the site job of the same tool. A variant phpstan or phpunit
+# job runs when the variant is built and fresh (`ddev variants build`),
+# against the build, with CI's allow_failure for that job; otherwise the line
+# is a `-` with the reason, which changes neither the exit code nor the
+# counts. A stale or never-built build is rebuilt only when the
 # prompt is answered that way, or with --stale-builds=rebuild (see "Stale
 # and never-built variant builds" below).
 #
@@ -367,9 +374,10 @@ _variant_builds() {
 # (_variant_rebuilds), so their results come first; the variant phpstan runs
 # follow them, with their summary lines after the site PHPStan line.
 
-# Whether checks runs <tool> against variant builds. phpunit is Step 11.
+# Whether checks runs <tool> against variant builds.
 _variant_runs_tool() {
-  [ "${1}" = "phpstan" ]
+  case "${1}" in phpstan | phpunit) return 0 ;; esac
+  return 1
 }
 
 # What this run does with each variant's build, set by _variant_prompt:
@@ -534,6 +542,7 @@ run_check() {
   elif [ "${allow}" = "1" ]; then
     case "${source}" in
       default) results+=("  ⚠  ${label}  (warning — allowed to fail by default, as in CI; --strict makes this ✗)") ;;
+      variant-default) results+=("  ⚠  ${label}  (warning — allowed to fail by default, as in CI)") ;;
       job\ *)  results+=("  ⚠  ${label}  (warning — allow_failure: true on the '${source#job }' job)") ;;
       ?*)      results+=("  ⚠  ${label}  (warning — allow_failure is set: ${source})") ;;
       *)       results+=("  ⚠  ${label}  (warning — allow_failure is set)") ;;
@@ -738,15 +747,58 @@ _build_check() {
   RUN_ENV=()
 }
 
+# Record the `-` line for the test classes a build's phpunit run leaves out
+# (only Unit and Kernel tests run against a build: no web server serves it,
+# and CI runs the rest), with "<suffix>" as the label's build part. The same
+# count phpunit makes for TARGET. It runs TARGET as given when it is inside a
+# tests/src/ directory, and runs everything the module's own
+# phpunit.xml(.dist) says when it has one.
+_not_run_line() {
+  local count="" types="" root
+  root="$(ddev_module_developer_variants_module_root "${TARGET}")"
+  if [ ! -f "${root}/phpunit.xml" ] && [ ! -f "${root}/phpunit.xml.dist" ]; then
+    case "$(realpath -m "${TARGET}")/" in
+      */tests/src/*) ;;
+      *) read -r count types <<<"$(ddev_module_developer_tests_not_run "${TARGET}")" ;;
+    esac
+  fi
+  if [ -n "${count}" ]; then
+    results+=("  -  PHPUnit ${types} (${1})  (not run — ${count} test classes need a web server; see TROUBLESHOOTING.md)")
+    skip_count=$((skip_count + 1))
+  fi
+}
+
+# _variant_phpunit_allow <job> <variant>: CI's allow_failure for a variant
+# phpunit job (main.yml @ 36d594cc). `phpunit (max PHP version)`, `(next
+# minor)` and `(next major)` set `allow_failure: true` themselves, so a key on
+# `phpunit:` doesn't reach them; `(previous minor)` and `(previous major)` set
+# none, so `phpunit:`'s key does (they extend it), and the default is false.
+# No variable applies (the deprecated _PHPUNIT_ALLOW_FAILURE alias isn't
+# CI's), nor does --strict.
+_variant_phpunit_allow() {
+  case "${2}" in
+    max-php | next-minor | next-major) _allow_failure "${1}" "" 1 0 "" 0 ;;
+    *)                                 _allow_failure "${1}" "" 0 0 phpunit 0 ;;
+  esac
+}
+
+# Builds whose phpunit ran, for the environment warnings' database lines.
+PHPUNIT_BUILDS_RAN=()
+# The hard failures before the variant PHPUnit runs: like the site's
+# PHPUnit, they don't run after one (a check of this add-on's, not CI's).
+VARIANT_PHPUNIT_GATE=0
+
 # ---------------------------------------------------------------------------
 # _variant_jobs <tool>
 #   Records the line for each variant job of <tool> (phpstan, phpunit): a
-#   variant phpstan job runs against the variant's build when it is fresh,
-#   through run_check with the build as MODULE_DEVELOPER_DRUPAL_ROOT, as
-#   `ddev variants run <variant> phpstan` does. Its allow_failure is CI's for
-#   that job (`phpstan (next minor)` etc., which extends `phpstan`), and
-#   --strict doesn't apply. Everything else is a `-` line with the reason,
-#   not counted.
+#   variant job runs against the variant's build when it is fresh (or a
+#   stale one is used), through run_check with the build as
+#   MODULE_DEVELOPER_DRUPAL_ROOT, as `ddev variants run <variant> <tool>`
+#   does. Its allow_failure is CI's for that job (`phpstan (next minor)`
+#   extends `phpstan`; see _variant_phpunit_allow for phpunit), and --strict
+#   doesn't apply. A phpunit run is followed by the line for the test
+#   classes it leaves out, and is skipped after a hard failure, as the
+#   site's is. Everything else is a `-` line with the reason, not counted.
 # ---------------------------------------------------------------------------
 
 _variant_jobs() {
@@ -774,11 +826,7 @@ _variant_jobs() {
           esac
         fi
         case "${status}" in
-          fresh | stale)
-            if [ -z "${note}" ] && ! _variant_runs_tool "${tool}"; then
-              note="not run — checks doesn't run variant PHPUnit yet; 'ddev variants run ${v} phpunit' does"
-            fi
-            ;;
+          fresh | stale) ;;
           failed)   note="build failed${VARIANT_REASON[${v}]:+ — ${VARIANT_REASON[${v}]}}; see 'ddev variants list'" ;;
           building) note="being built right now" ;;
           *)        note="not built" ;;
@@ -796,8 +844,22 @@ _variant_jobs() {
       php="$(jq -r '.inputs.php // ""' "${VARIANT_DIR[${v}]}/.module-developer/stamp.json" 2>/dev/null)"
     fi
     label="$(_variant_label "${v}")${installed:+ · ${installed}}${php:+ · PHP ${php}}"
+    if [ "${tool}" = "phpunit" ] && [ "${VARIANT_PHPUNIT_GATE}" -gt 0 ]; then
+      results+=("  -  ${tool_label} (${label})${suffix}  (skipped — preceding checks failed)")
+      skip_count=$((skip_count + 1))
+      continue
+    fi
     RUN_ENV=(MODULE_DEVELOPER_DRUPAL_ROOT="${VARIANT_DIR[${v}]}" MODULE_DEVELOPER_PHP=)
-    run_check "${tool_label} (${label})${suffix}" "$(_allow_failure "${job}" _PHPSTAN_ALLOW_FAILURE 1 1 phpstan 0)" phpstan "${TARGET}"
+    case "${tool}" in
+      phpstan)
+        run_check "${tool_label} (${label})${suffix}" "$(_allow_failure "${job}" _PHPSTAN_ALLOW_FAILURE 1 1 phpstan 0)" phpstan "${TARGET}"
+        ;;
+      phpunit)
+        run_check "${tool_label} (${label})${suffix}" "$(_variant_phpunit_allow "${job}" "${v}")" phpunit "${TARGET}"
+        PHPUNIT_BUILDS_RAN+=("${v}")
+        _not_run_line "$(_variant_label "${v}")"
+        ;;
+    esac
     RUN_ENV=()
   done
 }
@@ -918,23 +980,8 @@ elif [ "${fail}" -gt 0 ]; then
 elif [ -n "${BUILD_DIR}" ]; then
   # The build's own bootstrap and mink are checked by phpunit's build branch.
   _build_check "${PHPUNIT_LABEL}" "$(_allow_failure phpunit _PHPUNIT_ALLOW_FAILURE 0 0)" phpunit "${TARGET}"
-  # Only Unit and Kernel tests run against a build (no web server), and CI
-  # runs the rest, so they are recorded as skipped.
-  # The same count phpunit makes for TARGET. It runs TARGET as given when it
-  # is inside a tests/src/ directory, and runs everything the module's own
-  # phpunit.xml(.dist) says when it has one.
-  _not_run_count="" _not_run_types=""
-  _module_root="$(ddev_module_developer_variants_module_root "${TARGET}")"
-  if [ ! -f "${_module_root}/phpunit.xml" ] && [ ! -f "${_module_root}/phpunit.xml.dist" ]; then
-    case "$(realpath -m "${TARGET}")/" in
-      */tests/src/*) ;;
-      *) read -r _not_run_count _not_run_types <<<"$(ddev_module_developer_tests_not_run "${TARGET}")" ;;
-    esac
-  fi
-  if [ -n "${_not_run_count:-}" ]; then
-    results+=("  -  PHPUnit ${_not_run_types} (current build)  (not run — ${_not_run_count} test classes need a web server; see TROUBLESHOOTING.md)")
-    skip_count=$((skip_count + 1))
-  fi
+  PHPUNIT_BUILDS_RAN+=(current)
+  _not_run_line "current build"
 elif [ ! -f "${BOOTSTRAP}" ] && ddev_module_developer_core_tests_from_dist; then
   results+=("  -  PHPUnit  (skipped — core/tests missing: drupal/core was installed from dist; run 'ddev phpunit' for how to fix)")
   skip_count=$((skip_count + 1))
@@ -947,6 +994,7 @@ else
   # job-level key; the template default is a hard failure.
   run_check "PHPUnit" "$(_allow_failure phpunit _PHPUNIT_ALLOW_FAILURE 0 0)" phpunit "${TARGET}"
 fi
+VARIANT_PHPUNIT_GATE="${fail}"
 _variant_jobs phpunit
 # With no upstream files and no cache, which variants CI runs (and their
 # versions) can't be known. Say so once.
@@ -967,11 +1015,16 @@ if [ "${ENV_WARNINGS}" = "1" ]; then
   if [ -n "${CURRENT_OPT_OUT}" ] || [ "$(_is_skip SKIP_PHPUNIT)" = "1" ]; then
     _env_db=0
   fi
-  # With the build used, PHP and core match CI by construction; the database
-  # compared is the build's (SQLite).
+  # With the build used, PHP and core match CI by construction, and the
+  # site's database isn't used. Each build whose phpunit ran is compared with
+  # the database it used (its module root's .gitlab-ci.yml, as the build).
   _env_build=0
   [ -z "${BUILD_DIR}" ] || _env_build=1
-  mapfile -t env_lines < <(ddev_module_developer_env_warnings "${_env_db}" "${_env_build}")
+  _env_yml=""
+  if [ "${#PHPUNIT_BUILDS_RAN[@]}" -gt 0 ]; then
+    _env_yml="$(ddev_module_developer_find_ci_yml "$(ddev_module_developer_variants_module_root "${TARGET}")")"
+  fi
+  mapfile -t env_lines < <(ddev_module_developer_env_warnings "${_env_db}" "${_env_build}" "${_env_yml}" "${PHPUNIT_BUILDS_RAN[@]}")
   if [ "${#env_lines[@]}" -gt 0 ]; then
     printf "\n── %s ─────────────────────────────────────────────\n" "Environment vs CI"
     printf '%s\n' "${env_lines[@]}"

@@ -770,6 +770,26 @@ _md_local_db() {
   fi
 }
 
+# Compare a database "<type> <version>" (as _md_local_db prints it) with
+# CI's <type> and <version>: engine, then major version (not for SQLite).
+# Prints "<here>|<there>" labels and returns 0 when they differ; returns 1
+# when they match or the local one isn't known.
+_md_db_diff() {
+  local db="$1" ci_type="$2" ci_ver="$3" local_type local_ver here there
+  local_type="${db%% *}"
+  local_ver="${db#* }"
+  [ -n "${local_type}" ] || return 1
+  if [ "${local_type}" = "${ci_type}" ] \
+      && { [ "${ci_type}" = "sqlite" ] || [ "${local_ver%%.*}" = "${ci_ver%%.*}" ]; }; then
+    return 1
+  fi
+  here="$(_md_db_label "${local_type}")"
+  there="$(_md_db_label "${ci_type}")"
+  [ "${local_type}" = "sqlite" ] || here+=" ${local_ver}"
+  [ "${ci_type}" = "sqlite" ] || there+=" ${ci_ver}"
+  printf '%s|%s' "${here}" "${there}"
+}
+
 _md_db_label() {
   case "$1" in
     mysql)   echo "MySQL" ;;
@@ -798,14 +818,23 @@ _md_db_label() {
 #
 # With <build> 1 (`checks --fresh-current` ran the version-sensitive checks
 # on the current build), PHP and core aren't compared, since the build has
-# CI's by construction, and the database compared is the build's: phpunit
-# uses SQLite there (until variants get their own databases).
+# CI's by construction, and neither is the site's database, which no check
+# used.
 #
-# Usage: ddev_module_developer_env_warnings [<with_db:0|1>] [<build:0|1>]
+# Each <variant> after <ci yml> is a build whose phpunit ran (current for
+# --fresh-current, and the variants): the database it used (see "The
+# database a build's phpunit runs use" in variants.sh, which must be
+# sourced) is compared with _TARGET_DB_TYPE / _TARGET_DB_VERSION as its
+# phpunit job sees them, one line per difference, naming the builds.
+#
+# Usage: ddev_module_developer_env_warnings [<with_db:0|1>] [<build:0|1>] [<ci yml> <variant>...]
 ddev_module_developer_env_warnings() {
-  local with_db="${1:-1}" build="${2:-0}" unknown=() info local_php="" local_core="" raw src
-  local ci_php ci_core latest ci_type ci_ver db local_type local_ver lmm here there where
-  local unavailable="" names
+  local with_db="${1:-1}" build="${2:-0}" yml="${3:-}" unknown=() info local_php="" local_core="" raw src
+  local ci_php ci_core latest ci_type ci_ver db local_type local_ver lmm here there
+  local unavailable="" names v key label
+  local -a build_keys=()
+  local -A build_names=()
+  shift 3 2>/dev/null || shift "$#"
   [ "${DDEV_MODULE_DEVELOPER_UPSTREAM_STATUS}" = "unavailable" ] && unavailable=1
 
   # One PHP process for both versions. Output from the autoloader (some
@@ -859,30 +888,38 @@ ddev_module_developer_env_warnings() {
     fi
   fi
 
-  # Database
-  if [ "${with_db}" = "1" ]; then
+  # Database: the site's, then the builds'.
+  if [ "${with_db}" = "1" ] && [ "${build}" != "1" ]; then
     ci_type="$(ddev_module_developer_ci_versions_var "" _TARGET_DB_TYPE)"
     ci_ver="$(ddev_module_developer_ci_versions_var "" _TARGET_DB_VERSION)"
     if [ -z "${ci_type}" ]; then
       [ -z "${unavailable}" ] || unknown+=("database")
-    else
-      if [ "${build}" = "1" ]; then db="sqlite -"; else db="$(_md_local_db)"; fi
-      local_type="${db%% *}"
-      local_ver="${db#* }"
-      if [ -n "${local_type}" ]; then
-        if [ "${local_type}" != "${ci_type}" ] \
-            || { [ "${ci_type}" != "sqlite" ] && [ "${local_ver%%.*}" != "${ci_ver%%.*}" ]; }; then
-          here="$(_md_db_label "${local_type}")"
-          there="$(_md_db_label "${ci_type}")"
-          [ "${local_type}" = "sqlite" ] || here+=" ${local_ver}"
-          where="here"
-          [ "${build}" != "1" ] || where="in the current build"
-          [ "${ci_type}" = "sqlite" ] || there+=" ${ci_ver}"
-          echo "  ⚠  Database ${here} ${where}; CI uses ${there} (_TARGET_DB_TYPE, _TARGET_DB_VERSION)"
-        fi
-      fi
+    elif key="$(_md_db_diff "$(_md_local_db)" "${ci_type}" "${ci_ver}")"; then
+      echo "  ⚠  Database ${key%%|*} here; CI uses ${key#*|} (_TARGET_DB_TYPE, _TARGET_DB_VERSION)"
     fi
   fi
+  for v in "$@"; do
+    ci_type="$(ddev_module_developer_variant_phpunit_var "${yml}" "${v}" _TARGET_DB_TYPE)"
+    ci_ver="$(ddev_module_developer_variant_phpunit_var "${yml}" "${v}" _TARGET_DB_VERSION)"
+    if [ -z "${ci_type}" ]; then
+      if [ -n "${unavailable}" ]; then
+        case " ${unknown[*]} " in *" database "*) ;; *) unknown+=("database") ;; esac
+      fi
+      continue
+    fi
+    key="$(_md_db_diff "$(ddev_module_developer_variant_db_kind "${yml}" "${v}")" "${ci_type}" "${ci_ver}")" || continue
+    case "${v}" in max-php) label="max PHP" ;; *) label="${v//-/ }" ;; esac
+    [ -n "${build_names[${key}]+x}" ] || build_keys+=("${key}")
+    build_names["${key}"]+="${build_names[${key}]:+, }${label}"
+  done
+  for key in "${build_keys[@]}"; do
+    names="${build_names[${key}]}"
+    case "${names}" in
+      *", "*) names="${names%, *} and ${names##*, } builds" ;;
+      *)      names="${names} build" ;;
+    esac
+    echo "  ⚠  Database ${key%%|*} for the ${names}; CI uses ${key#*|} (_TARGET_DB_TYPE, _TARGET_DB_VERSION)"
+  done
 
   if [ "${#unknown[@]}" -gt 0 ]; then
     names="${unknown[0]}"

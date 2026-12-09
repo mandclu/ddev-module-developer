@@ -46,10 +46,12 @@ next-major. [path] is the module (default: the current directory).
            the module is the first path in them, else the current
            directory. Never builds: a missing, failed or running build is
            refused, and a stale one is used with a warning.
-  clean    Remove the variant's build for the module. --all removes every
-           variant's build for the module; --everywhere removes every
+  clean    Remove the variant's build for the module, and drop the database
+           its phpunit runs use (variant_<module>__<variant>). --all removes
+           every variant's build for the module; --everywhere removes every
            build of every module in the volume; --everywhere --everything
-           also empties the upstream cache.
+           also empties the upstream cache. Each drops the databases of the
+           builds it covers.
   shell    Open a shell in the build, with the variant's PHP as `php` and
            vendor/bin on PATH.
   copy     Copy a path from the build (e.g. web/core/lib, or . for all of it)

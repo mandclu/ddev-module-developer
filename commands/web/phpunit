@@ -144,8 +144,9 @@ set -eu
 # module's folder in the build ($DRUPAL_PROJECT_FOLDER) as the default path,
 # and the module's own phpunit.xml(.dist) when it has one. Otherwise core's
 # phpunit.xml.dist and the deprecation flags, as run-tests.sh uses them,
-# limited to Unit and Kernel tests, which need no web server. The site's
-# phpunit.xml, SIMPLETEST_DB and SIMPLETEST_BASE_URL don't apply.
+# limited to Unit and Kernel tests, which need no web server. The build has
+# its own database. The site's phpunit.xml, SIMPLETEST_DB and
+# SIMPLETEST_BASE_URL don't apply.
 if [ -n "${DDEV_MODULE_DEVELOPER_BUILD}" ]; then
   BUILD="${DDEV_MODULE_DEVELOPER_BUILD}"
   BUILD_WEB="${DDEV_MODULE_DEVELOPER_BUILD_WEB}"
@@ -164,15 +165,50 @@ if [ -n "${DDEV_MODULE_DEVELOPER_BUILD}" ]; then
   [ -z "${DEFAULT_PATH}" ] || set -- "$@" "${DEFAULT_PATH}"
   cd "${BUILD}"
 
-  # A database of the build's own: SQLite in its files directory (CI's
-  # SQLite location, as an absolute path) until variants get their own
-  # MySQL/MariaDB databases. No web server serves the build, so Functional
-  # tests can't run against it yet.
+  BUILD_CI_YML="$(ddev_module_developer_find_ci_yml "${DDEV_MODULE_DEVELOPER_BUILD_SOURCE}")"
+
+  # Everything a run changes in the build is undone on every exit path; INT
+  # and TERM exit through the EXIT trap. So nothing below execs.
+  TMP_CONFIG=""
+  AMENDED=""
+  _md_build_cleanup() {
+    [ -z "${TMP_CONFIG}" ] || rm -f "${TMP_CONFIG}"
+    [ -z "${AMENDED}" ] || ddev_module_developer_variant_amend_restore
+  }
+  trap '_md_build_cleanup' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  # Run the build's phpunit with <args> and exit with its exit code.
+  _md_build_run() {
+    local rc=0
+    "${DDEV_MODULE_DEVELOPER_PHP_CMD}" "${PHPUNIT}" "$@" || rc=$?
+    exit "${rc}"
+  }
+
+  # The build's own database (see "The database a build's phpunit runs use"
+  # in variants.sh): variant_<module>__<variant> on the db server, or SQLite
+  # in the build when _TARGET_DB_TYPE is sqlite. No web server serves the
+  # build, so Functional tests can't run against it.
   mkdir -p "${BUILD_WEB}/sites/default/files" "${BUILD_WEB}/sites/simpletest/browser_output"
-  export SIMPLETEST_DB="sqlite://localhost/${BUILD_WEB}/sites/default/files/db.sqlite"
+  set +eu
+  ddev_module_developer_variant_db "${BUILD_CI_YML}"
+  set -eu
+  export SIMPLETEST_DB="${MDV_DB_URL}"
   export BROWSERTEST_OUTPUT_DIRECTORY="${BUILD_WEB}/sites/simpletest/browser_output"
   unset SIMPLETEST_BASE_URL
-  echo "Testing the ${DDEV_MODULE_DEVELOPER_BUILD_VARIANT} build with SQLite (${SIMPLETEST_DB}). Functional tests need a web server and can't run against a build yet." >&2
+  echo "Testing the ${DDEV_MODULE_DEVELOPER_BUILD_VARIANT} build with the ${MDV_DB_LABEL} (SIMPLETEST_DB=${SIMPLETEST_DB}). Functional tests need a web server and can't run against a build yet." >&2
+
+  # Next major: CI's `phpunit (next major)` job first claims next-major
+  # compatibility in the module's *.info.yml files, then (with
+  # _LENIENT_ALLOW_LIST and _PHPUNIT_LENIENT_COMPATIBILITY "1") in the
+  # allowed dependencies' (see variants.sh). Done on copies in the build.
+  if [ "${DDEV_MODULE_DEVELOPER_BUILD_VARIANT}" = "next-major" ]; then
+    AMENDED=1
+    set +eu
+    ddev_module_developer_variant_amend_next_major || exit 1
+    ddev_module_developer_variant_amend_dependents "${BUILD_CI_YML}" || exit 1
+    set -eu
+  fi
 
   for config in phpunit.xml phpunit.xml.dist; do
     if [ -L "${config}" ]; then
@@ -180,15 +216,10 @@ if [ -n "${DDEV_MODULE_DEVELOPER_BUILD}" ]; then
       # config file's relative paths from its real location, which would be
       # the live module, so a copy at the build root is used, as CI has.
       TMP_CONFIG="$(mktemp "${BUILD}/.module-developer-phpunit-XXXXXX.xml")"
-      trap 'rm -f "${TMP_CONFIG}"' EXIT
-      trap 'exit 130' INT
-      trap 'exit 143' TERM
       cp -L "${config}" "${TMP_CONFIG}"
-      EXIT_CODE=0
-      "${DDEV_MODULE_DEVELOPER_PHP_CMD}" "${PHPUNIT}" --configuration="${TMP_CONFIG}" "$@" || EXIT_CODE=$?
-      exit "${EXIT_CODE}"
+      _md_build_run --configuration="${TMP_CONFIG}" "$@"
     elif [ -f "${config}" ]; then
-      exec "${DDEV_MODULE_DEVELOPER_PHP_CMD}" "${PHPUNIT}" "$@"
+      _md_build_run "$@"
     fi
   done
 
@@ -207,11 +238,11 @@ if [ -n "${DDEV_MODULE_DEVELOPER_BUILD}" ]; then
   CORE_CONFIG="${BUILD_WEB}/core/phpunit.xml.dist"
   if [ ! -f "${CORE_CONFIG}" ] || _md_has_config_arg "$@"; then
     # shellcheck disable=SC2086
-    exec "${DDEV_MODULE_DEVELOPER_PHP_CMD}" "${PHPUNIT}" --bootstrap="${BOOTSTRAP}" ${DISPLAY_FLAGS} "$@"
+    _md_build_run --bootstrap="${BOOTSTRAP}" ${DISPLAY_FLAGS} "$@"
   fi
 
   set +eu
-  _md_deprecations "${BUILD_WEB}" "$(ddev_module_developer_find_ci_yml "${DDEV_MODULE_DEVELOPER_BUILD_SOURCE}")"
+  _md_deprecations "${BUILD_WEB}" "${BUILD_CI_YML}"
   _md_build_tests "$@"
   set -eu
 
@@ -237,22 +268,17 @@ if [ -n "${DDEV_MODULE_DEVELOPER_BUILD}" ]; then
     fi
     # Nothing recognisable as tests: let PHPUnit say so, with core's config.
     # shellcheck disable=SC2086
-    exec "${DDEV_MODULE_DEVELOPER_PHP_CMD}" "${PHPUNIT}" --configuration="${CORE_CONFIG}" --bootstrap="${BOOTSTRAP}" ${DISPLAY_FLAGS} "${FAIL_FLAGS[@]}" "$@"
+    _md_build_run --configuration="${CORE_CONFIG}" --bootstrap="${BOOTSTRAP}" ${DISPLAY_FLAGS} "${FAIL_FLAGS[@]}" "$@"
   fi
 
   # A copy of core's config whose one suite is TEST_PATHS, next to the
-  # original so its relative paths resolve, removed on every exit path.
+  # original so its relative paths resolve.
   TMP_CONFIG="$(mktemp "${BUILD_WEB}/core/.module-developer-phpunit-XXXXXX.xml")"
-  trap 'rm -f "${TMP_CONFIG}"' EXIT
-  trap 'exit 130' INT
-  trap 'exit 143' TERM
   "${DDEV_MODULE_DEVELOPER_PHP_CMD}" "${DDEV_MODULE_DEVELOPER_DIR}/lib/phpunit-config.php" \
     "${CORE_CONFIG}" "${TMP_CONFIG}" "${TEST_PATHS[@]}" || exit 1
-  EXIT_CODE=0
   # shellcheck disable=SC2086
-  "${DDEV_MODULE_DEVELOPER_PHP_CMD}" "${PHPUNIT}" --configuration="${TMP_CONFIG}" --bootstrap="${BOOTSTRAP}" \
-    ${DISPLAY_FLAGS} "${FAIL_FLAGS[@]}" "${OTHER_ARGS[@]}" || EXIT_CODE=$?
-  exit "${EXIT_CODE}"
+  _md_build_run --configuration="${TMP_CONFIG}" --bootstrap="${BOOTSTRAP}" \
+    ${DISPLAY_FLAGS} "${FAIL_FLAGS[@]}" "${OTHER_ARGS[@]}"
 fi
 
 # With MODULE_DEVELOPER_PHP set, the site's phpunit runs on that PHP.

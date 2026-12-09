@@ -8,6 +8,7 @@ project's configuration; each one says what it changes. General problems
 
 - [A variant needs a PHP version the web container doesn't have](#a-variant-needs-a-php-version-the-web-container-doesnt-have)
 - [Functional tests don't run against a build](#functional-tests-dont-run-against-a-build)
+- [A build's tests use SQLite instead of the database server](#a-builds-tests-use-sqlite-instead-of-the-database-server)
 - [The module-developer volume isn't writable](#the-module-developer-volume-isnt-writable)
 - [The add-on's old web-build/Dockerfile](#the-add-ons-old-web-builddockerfile)
 - [`ddev core-js-install` fails](#ddev-core-js-install-fails)
@@ -57,8 +58,9 @@ packaging a PHP version some time after its end of life (8.1's was December
 
 ## Functional tests don't run against a build
 
-Against a variant build (`ddev variants run <variant> phpunit`,
-`ddev checks --fresh-current`), only Unit and Kernel tests run. Functional and
+Against a variant build (`ddev variants run <variant> phpunit`, the variant
+PHPUnit lines of `ddev checks`, `ddev checks --fresh-current`), only Unit and
+Kernel tests run. Functional and
 FunctionalJavascript tests need the codebase served over HTTP, and nothing
 serves a build yet. You see:
 
@@ -66,10 +68,11 @@ serves a build yet. You see:
 Not run against a build: 9 test classes in Functional, FunctionalJavascript (they need a web server; see TROUBLESHOOTING.md in ddev-module-developer).
 ```
 
-and in `ddev checks --fresh-current`:
+and in `ddev checks`, after each build's PHPUnit line:
 
 ```
   -  PHPUnit Functional, FunctionalJavascript (current build)  (not run — 9 test classes need a web server; see TROUBLESHOOTING.md)
+  -  PHPUnit Functional, FunctionalJavascript (next minor)  (not run — 9 test classes need a web server; see TROUBLESHOOTING.md)
 ```
 
 CI runs them, so a passing local run doesn't mean they pass in CI. Until
@@ -93,6 +96,42 @@ ddev phpunit web/modules/custom/mymodule/tests/src/FunctionalJavascript
 
 Your site's core and PHP may differ from CI's. `ddev checks` lists the
 differences under `── Environment vs CI ──`.
+
+## A build's tests use SQLite instead of the database server
+
+phpunit against a build normally uses a database of the build's own on your
+project's DDEV database server, `variant_<module>__<variant>` (see "Build
+databases" in the README). When it can't create one, the run falls back to
+SQLite inside the build and says why:
+
+```
+Warning: couldn't create the database variant_mymodule__next_minor on the db server (ERROR 2002 (HY000): Can't connect to server on 'db' (115)), so the next-minor build's tests use SQLite. See TROUBLESHOOTING.md in ddev-module-developer.
+```
+
+or `Warning: DDEV_DATABASE isn't set, …`. Tests that pass on SQLite can fail
+on MySQL (and the other way round), so fix the cause:
+
+- **The db container is omitted** (`omit_containers: [db]` in
+  `.ddev/config.yaml`) or stopped. Remove `db` from `omit_containers`, then
+  `ddev restart`. This changes your project: DDEV starts a database container
+  for it again.
+- **The root password was changed.** The add-on logs in as DDEV's root user
+  with DDEV's password, `root`, to create the database and grant it to `db`.
+  Check with:
+  ```sh
+  ddev exec 'mysql --no-defaults -h db -u root --password=root -e "SELECT 1"'
+  ```
+
+**Dropping build databases by hand.** `ddev variants clean` drops them with
+their builds. To see or drop them yourself (MySQL or MariaDB):
+
+```sh
+ddev exec 'mysql --no-defaults -h db -u root --password=root -e "SHOW DATABASES LIKE \"variant%\""'
+ddev exec 'mysql --no-defaults -h db -u root --password=root -e "DROP DATABASE variant_mymodule__next_minor"'
+```
+
+A database dropped by hand keeps its grant for `db`, which is harmless;
+`ddev variants clean` revokes it too.
 
 ## The module-developer volume isn't writable
 

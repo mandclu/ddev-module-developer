@@ -666,7 +666,7 @@ includes:
 
 If your site uses `phpstan/extension-installer`, every PHPStan extension in its `vendor/` directory loads automatically, whichever config file is used. The project that drupal.org CI builds for a module has only `drupal/core-dev`'s extensions, plus whatever the module's own `composer.json` requires. An extension your site installs for other work can therefore report errors that CI never reports. It can also fail `ddev checks`, which then skips PHPUnit.
 
-When the bundled config is used (no `phpstan.neon` in the project root or module), `ddev phpstan` switches off the rules of these extensions if your site has them installed:
+Unless your project root has its own `phpstan.neon`, `ddev phpstan` switches off the rules of these extensions if your site has them installed. That applies with the bundled config and with your module's own `phpstan.neon` (`.neon.dist`, `.dist.neon`), since CI runs the module's config without them:
 
 | Extension | What is switched off |
 | --- | --- |
@@ -685,7 +685,7 @@ Other extensions are left alone:
 - `jangregor/phpstan-prophecy` only adds type information.
 - `phpat/phpat` does nothing until you configure architecture tests.
 
-If a `phpstan.neon` in your project or module is used, these extensions are not switched off. That config decides what runs.
+A `phpstan.neon` in your project root is used as it is, and these extensions are not switched off: that config decides what runs. With a module's own config, the switch-off goes in a temporary config that includes the module's config first. Relative paths in it (`excludePaths`, a baseline include) still resolve from the module, and with nothing to switch off it is passed to PHPStan unchanged.
 
 ### Stylelint and CI
 

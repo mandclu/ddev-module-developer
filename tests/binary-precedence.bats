@@ -40,7 +40,9 @@ setup() {
 
 teardown() {
   ddev exec "find ${FAKE_DATA} -mindepth 1 -maxdepth 1 -exec rm -rf {} +" >/dev/null 2>&1 || true
-  rm -f "${FAKE_MODULE}/phpstan.neon" "${FAKE_MODULE}/phpunit.xml.dist" "${FAKE_MODULE}/composer.json"
+  rm -f "${FAKE_MODULE}/phpstan.neon" "${FAKE_MODULE}/phpunit.xml.dist" "${FAKE_MODULE}/composer.json" \
+        "${FAKE_MODULE}/.gitlab-ci.yml" "${FAKE_MODULE}/.deprecation-ignore.txt"
+  rm -rf "${FAKE_MODULE}/tests" "${FAKE_MODULE}/modules"
   rm -rf vendor node_modules web/core
   rm -f phpcs.xml phpcs.xml.dist .phpcs.xml phpstan.neon phpstan.neon.dist \
         phpstan.dist.neon rector.php rector.php.dist phpunit.xml phpunit.xml.dist \
@@ -244,6 +246,117 @@ _site_shims() {
   assert_line 'CONFIG:file <phpunit bootstrap="web/core/tests/bootstrap.php"/>'
   run ddev exec "ls -A ${FAKE_BUILD}/current"
   refute_output --partial ".module-developer-phpunit-"
+}
+
+# Core's phpunit.xml.dist (with a <source> and core's own suites), its
+# version and its .deprecation-ignore.txt in a fake build, and Unit, Kernel
+# and Functional tests in the live module (Kernel in a submodule too).
+_core_config() {
+  local variant="$1" version="$2"
+  ddev exec "set -e; C=${FAKE_BUILD}/${variant}/web/core; mkdir -p \$C/lib
+    printf '<?xml version=\"1.0\"?>\n<phpunit bootstrap=\"tests/bootstrap.php\"><source ignoreSuppressionOfDeprecations=\"true\"><include><directory>./lib</directory></include></source><testsuites><testsuite name=\"unit\"><directory>./tests</directory></testsuite></testsuites></phpunit>\n' > \$C/phpunit.xml.dist
+    printf '<?php\nclass Drupal {\n  const VERSION = \x27${version}\x27;\n}\n' > \$C/lib/Drupal.php
+    echo 'core-pattern' > \$C/.deprecation-ignore.txt"
+}
+
+_module_tests() {
+  local d
+  for d in tests/src/Unit tests/src/Kernel tests/src/Functional modules/sub/tests/src/Kernel; do
+    mkdir -p "${FAKE_MODULE}/${d}"
+    printf '<?php\n' > "${FAKE_MODULE}/${d}/Some${d##*/}Test.php"
+  done
+  ddev mutagen sync >/dev/null 2>&1 || true
+}
+
+@test "build: phpunit runs core's phpunit.xml.dist limited to Unit and Kernel, with run-tests.sh's 11.5 deprecation flags" {
+  _module_tests
+  fake_build current
+  _core_config current 11.5.0-dev
+  run in_container_run "${FAKE_MODULE}" "" variants run current phpunit
+  assert_success
+  assert_line --regexp "^ARGS:--configuration=${FAKE_BUILD}/current/web/core/\.module-developer-phpunit-[A-Za-z0-9]+\.xml --bootstrap=${FAKE_BUILD}/current/web/core/tests/bootstrap.php --display-all-issues --fail-on-deprecation --fail-on-phpunit-deprecation\$"
+  # Core's config as it is (its <source> reports @trigger_error deprecations),
+  # with one suite of the module's Unit and Kernel directories.
+  assert_output --partial '<source ignoreSuppressionOfDeprecations="true">'
+  assert_output --partial "<testsuite name=\"module-developer\"><directory>${FAKE_BUILD}/current/${FAKE_MODULE}/modules/sub/tests/src/Kernel</directory><directory>${FAKE_BUILD}/current/${FAKE_MODULE}/tests/src/Kernel</directory><directory>${FAKE_BUILD}/current/${FAKE_MODULE}/tests/src/Unit</directory></testsuite>"
+  refute_output --partial '<testsuite name="unit">'
+  refute_output --partial "tests/src/Functional</directory>"
+  assert_output --partial "Not run against a build: 1 test classes in Functional (they need a web server"
+  assert_line "SYMFONY_DEPRECATIONS_HELPER:unset"
+  run ddev exec "ls -A ${FAKE_BUILD}/current/web/core"
+  refute_output --partial ".module-developer-phpunit-"
+}
+
+@test "build: on core 11.4, SYMFONY_DEPRECATIONS_HELPER defaults to disabled and adds no flags; the job's variables apply" {
+  _module_tests
+  fake_build current
+  _core_config current 11.4.14
+  run in_container_run "${FAKE_MODULE}" "" variants run current phpunit
+  assert_success
+  assert_line --regexp "^ARGS:--configuration=[^ ]+ --bootstrap=[^ ]+ --display-all-issues\$"
+  assert_line "SYMFONY_DEPRECATIONS_HELPER:disabled"
+
+  # Set by the project, the helper turns run-tests.sh's flags on; the
+  # phpunit job's PHPUNIT_FAIL_ON_PHPUNIT_DEPRECATION beats the environment.
+  printf 'variables:\n  SYMFONY_DEPRECATIONS_HELPER: "max[self]=0"\nphpunit:\n  variables:\n    PHPUNIT_FAIL_ON_PHPUNIT_DEPRECATION: "false"\n' > "${FAKE_MODULE}/.gitlab-ci.yml"
+  ddev mutagen sync >/dev/null 2>&1 || true
+  run in_container_run "${FAKE_MODULE}" "PHPUNIT_FAIL_ON_PHPUNIT_DEPRECATION=1" variants run current phpunit
+  assert_success
+  assert_line --regexp "^ARGS:--configuration=[^ ]+ --bootstrap=[^ ]+ --display-all-issues --fail-on-deprecation\$"
+  assert_line "SYMFONY_DEPRECATIONS_HELPER:max[self]=0"
+}
+
+@test "build: phpunit runs named test files as given, merges .deprecation-ignore.txt, and leaves a --configuration alone" {
+  _module_tests
+  echo 'module-pattern' > "${FAKE_MODULE}/.deprecation-ignore.txt"
+  ddev mutagen sync >/dev/null 2>&1 || true
+  fake_build current
+  _core_config current 11.5.0-dev
+  run in_container_run "${FAKE_MODULE}" "SHIM_EXIT=1" variants run current phpunit tests/src/Functional/SomeFunctionalTest.php
+  assert_failure 1
+  assert_output --partial "<testsuite name=\"module-developer\"><file>${FAKE_BUILD}/current/${FAKE_MODULE}/tests/src/Functional/SomeFunctionalTest.php</file></testsuite>"
+  refute_output --partial "Not run against a build"
+  # As CI: the module's file with core's appended, at the build root.
+  run ddev exec "test ! -L ${FAKE_BUILD}/current/.deprecation-ignore.txt && cat ${FAKE_BUILD}/current/.deprecation-ignore.txt"
+  assert_success
+  assert_output "module-pattern
+core-pattern"
+
+  run in_container_run "${FAKE_MODULE}" "" variants run current phpunit --configuration=mine.xml
+  assert_success
+  assert_line --regexp "^ARGS:--bootstrap=[^ ]+ --display-all-issues --configuration=mine.xml ${FAKE_BUILD}/current/${FAKE_MODULE}\$"
+}
+
+@test "build: a module with only Functional tests runs nothing and says so" {
+  mkdir -p "${FAKE_MODULE}/tests/src/Functional"
+  printf '<?php\n' > "${FAKE_MODULE}/tests/src/Functional/OnlyTest.php"
+  ddev mutagen sync >/dev/null 2>&1 || true
+  fake_build current
+  _core_config current 11.5.0-dev
+  run in_container_run "${FAKE_MODULE}" "" variants run current phpunit
+  assert_success
+  assert_output --partial "Not run against a build: 1 test classes in Functional"
+  assert_output --partial "There are no Unit or Kernel tests to run."
+  refute_output --partial "BUILD_PHPUNIT"
+}
+
+@test "site: without a project phpunit.xml, phpunit uses core's phpunit.xml.dist and run-tests.sh's deprecation flags" {
+  make_shim vendor/bin/phpunit SITE_PHPUNIT
+  mkdir -p web/core/tests web/core/lib vendor/behat/mink
+  echo '<?php' > web/core/tests/bootstrap.php
+  printf '<?xml version="1.0"?>\n<phpunit/>\n' > web/core/phpunit.xml.dist
+  printf '<?php\nclass Drupal {\n  const VERSION = \x2711.5.2\x27;\n}\n' > web/core/lib/Drupal.php
+  ddev mutagen sync >/dev/null 2>&1 || true
+  run ddev phpunit "${FAKE_MODULE}"
+  assert_success
+  assert_output --partial "SITE_PHPUNIT"
+  assert_output --partial "ARGS:--configuration=/var/www/html/web/core/phpunit.xml.dist --bootstrap=/var/www/html/web/core/tests/bootstrap.php --display-all-issues --fail-on-deprecation --fail-on-phpunit-deprecation ${FAKE_MODULE}"
+
+  printf '<?php\nclass Drupal {\n  const VERSION = \x2711.4.14\x27;\n}\n' > web/core/lib/Drupal.php
+  ddev mutagen sync >/dev/null 2>&1 || true
+  run ddev phpunit "${FAKE_MODULE}"
+  assert_success
+  assert_output --partial "ARGS:--configuration=/var/www/html/web/core/phpunit.xml.dist --bootstrap=/var/www/html/web/core/tests/bootstrap.php --display-all-issues ${FAKE_MODULE}"
 }
 
 @test "build: parallel-lint runs the build's binary on its PHP, over the live files" {

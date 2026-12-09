@@ -19,12 +19,14 @@ module-developer/
   config/           # Bundled default configs for each tool
   lib/              # init.sh — sourced by every command before it reads "$@"
                     # ci-versions.sh — resolves CI variant versions (sourced by `variants`)
-                  # variants.sh — builds variant codebases in the volume (sourced by `variants`)
+                    # variants.sh — builds variant codebases in the volume (sourced by `variants`)
+                    # phpunit-config.php — core's phpunit.xml.dist limited to given tests
   scripts/          # remove-volume.sh — run on the host by removal_actions
 web-build/
-  Dockerfile        # Installs all tools at container-build time
+  Dockerfile.module-developer  # Installs all tools at container-build time (a DDEV Dockerfile.* snippet)
 docker-compose.module-developer.yaml  # The project-scoped module-developer volume
 install.yaml        # DDEV add-on manifest
+TROUBLESHOOTING.md  # Fixes that change the user's project (missing PHP, Selenium, the volume, …)
 tests/test.bats     # Bats integration tests
 ```
 
@@ -53,7 +55,7 @@ command running inside the web container.
 
 All PHP tools are installed globally via Composer into `/usr/local/composer/` and
 symlinked into `/usr/local/bin/`. Node.js tools are installed globally via npm.
-Everything is installed at image-build time (in `web-build/Dockerfile`) so there is
+Everything is installed at image-build time (in `web-build/Dockerfile.module-developer`) so there is
 no per-start installation overhead.
 
 
@@ -382,7 +384,11 @@ failure.
   `OPT_IN_TEST_CURRENT=0`, PHP Lint still runs on the build (CI's
   `composer-lint` still `needs: [composer]`). The "preceding checks failed"
   gate stays. With a build, Phase 3's site bootstrap and mink checks are
-  skipped, because phpunit's build branch checks the build's own.
+  skipped, because phpunit's build branch checks the build's own. Only Unit
+  and Kernel tests run against the build; when
+  `ddev_module_developer_tests_not_run "${TARGET}"` finds others, one
+  `-  PHPUnit <types> (current build)  (not run — N test classes need a web
+  server; …)` line follows, counted in `skip_count`.
 - **Environment warnings.** With a usable build,
   `ddev_module_developer_env_warnings <with_db> 1` leaves out PHP and core
   and compares SQLite (the build's phpunit database):
@@ -505,6 +511,48 @@ source (`composer config preferred-install.drupal/core source`, `composer reinst
 drupal/core`) instead of the generic "bootstrap not found"; `checks` shows it in
 the PHPUnit skip line. The check runs only on the no-project-config path, as the
 bootstrap check does.
+
+### Core's config and deprecations (run-tests.sh parity)
+
+CI's default phpunit job (`_PHPUNIT_CONCURRENT: 1`) runs core's
+`run-tests.sh`. Its `PhpUnitTestRunner::prepareCommand()` runs PHPUnit with
+core's `phpunit.xml.dist` and, read in core 11.4 and 11.5:
+
+- **11.5 and later:** `--fail-on-deprecation`, plus
+  `--fail-on-phpunit-deprecation` unless `PHPUNIT_FAIL_ON_PHPUNIT_DEPRECATION`
+  is false (`FILTER_VALIDATE_BOOLEAN`).
+- **Up to 11.4:** the same flags only when `SYMFONY_DEPRECATIONS_HELPER`
+  isn't `disabled`. The job's `.deprecation-handling-options` sets it to
+  `disabled` when it is empty.
+
+When there is no project `phpunit.xml(.dist)` and no `-c`/`--configuration`/
+`--no-configuration` argument, `phpunit` does the same (`_md_deprecations`):
+`--configuration=<web>/core/phpunit.xml.dist`, those flags and that default.
+The core version is `ddev_module_developer_core_version` (init.sh, read
+from `core/lib/Drupal.php`); none are added for Drupal 10 or an unreadable
+version. The three variables come from the `phpunit:` job's, else the
+top-level, `variables:` of the active `.gitlab-ci.yml`, over the
+environment. The config is used **in place**, not as CI's binary mode copies
+it (`copy-core-phpunit-xml` + `prepare-phpunit-xml.php`, which removes
+`<source>`): `<source ignoreSuppressionOfDeprecations="true">` is what makes
+PHPUnit report `@trigger_error()` deprecations from core's `includes/`
+(verified on 11.5: without it `drupal_requirements_severity()` was not
+reported).
+
+**Against a build** (no module `phpunit.xml(.dist)`), `_md_build_tests`
+turns each directory argument outside a `tests/src/` directory into its
+`tests/src/Unit` and `tests/src/Kernel` directories
+(`ddev_module_developer_unit_kernel_dirs`, `find -L`, so the build's links
+are followed), and counts the other test classes
+(`ddev_module_developer_tests_not_run`), which are reported on stderr and
+not run: nothing serves a build over HTTP. Files, and directories inside
+`tests/src/`, are kept as given. `lib/phpunit-config.php` writes a copy of
+core's config with one `module-developer` test suite of those paths, at
+`<build>/<web>/core/.module-developer-phpunit-XXXXXX.xml` (next to the
+original, so its relative paths resolve; removed by an EXIT trap). PHPUnit
+gets no path arguments, so this works with PHPUnit 9 too. With only other
+tests, nothing runs (exit 0). A module `.deprecation-ignore.txt` is merged
+with core's at the build root (CI's `cat … >>`), replacing the link to it.
 
 
 ## cspell specifics
@@ -653,9 +701,23 @@ it and git never sees it.
 
 - **Ownership.** A new named volume copies the owner and mode of the image
   directory it is mounted on; without one it is `root:root 0755`, which the web
-  user can't write. `web-build/Dockerfile` therefore creates
+  user can't write. `web-build/Dockerfile.module-developer` therefore creates
   `/var/lib/module-developer` owned by DDEV's `$uid:$gid` build args (mode
-  0775). This only applies when the volume is first created.
+  0775). This only applies when the volume is first created, so a volume made
+  without it (an old `web-build/Dockerfile` that DDEV didn't replace) stays
+  root's: `ddev_module_developer_volume_not_writable` (init.sh) says how to
+  recreate it.
+- **The Dockerfile.** It is a `Dockerfile.*` snippet, which DDEV adds after
+  its own base (`FROM`, `ARG uid`/`gid`), so it has no `FROM` and doesn't
+  clash with a project's own `web-build/Dockerfile`. Versions before 2026-12
+  installed it as `web-build/Dockerfile`; a `pre_install_actions` entry in
+  `install.yaml` (inline, since the add-on's files aren't there yet; bash 3.2;
+  it runs from the project root, unlike `removal_actions`, so it `cd`s into
+  `.ddev/`)
+  removes that file when it has the marker and moves it to
+  `web-build/module-developer-Dockerfile.old` when it doesn't. Every version
+  of it has the "PHP code quality tools" header, which is how it is
+  recognised.
 - **Removal.** `ddev delete` removes the volume (it removes every volume with
   the project's compose label, orphans included). `ddev add-on remove` runs
   `module-developer/scripts/remove-volume.sh` from a `removal_actions` entry
@@ -832,8 +894,10 @@ exit code passes straight through. Nothing here builds.
   its config, which would resolve its relative paths against the live module.
   So a `cp -L` copy, `<build>/.module-developer-phpunit-XXXXXX.xml`, is passed
   with `--configuration` and removed by an EXIT trap (INT and TERM exit
-  through it). Otherwise `--bootstrap=<build>/<web>/core/tests/bootstrap.php`
-  with the usual display flags. `SIMPLETEST_DB` is
+  through it). Otherwise core's config, the deprecation flags and only Unit
+  and Kernel tests (see "Core's config and deprecations" under "phpunit
+  specifics"), with `--bootstrap=<build>/<web>/core/tests/bootstrap.php` and
+  the usual display flags; without core's `phpunit.xml.dist`, just those. `SIMPLETEST_DB` is
   `sqlite://localhost//<build>/<web>/sites/default/files/db.sqlite` (two
   slashes = absolute; a relative SQLite path would resolve from the working
   directory) until the per-variant databases of Step 11.
@@ -851,9 +915,29 @@ exit code passes straight through. Nothing here builds.
   volume, with `vendor/bin` shims, links back to the module, and a stamp from
   the add-on's own `_mdv_inputs` (fresh, with the file:// upstream fixtures).
 
+## stylelint specifics
+
+**A known, kept difference from CI.** CI's stylelint job runs
+`stylelint … ./**/*.css` unquoted in a shell without `globstar`, so `**` is
+`*` and only CSS exactly one directory below the module is checked (when
+nothing matches, stylelint gets the pattern and searches everything).
+`stylelint` and `checks` (`"${TARGET}/**/*.css"`) quote the pattern, so
+stylelint's own glob library searches every directory. This was chosen
+deliberately (the files ship with the module), so it is documented
+(README "Stylelint and CI") rather than changed. The bundled fallback config
+(no `web/core/node_modules`) also runs newer rules than core's pinned
+versions; the README says so, and points at `core-js-install`.
+
+
 ## `core-js-install` specifics
 
-`ddev core-js-install` is a thin wrapper around `cd web/core && yarn install`.
+`ddev core-js-install` is a thin wrapper around `cd web/core && corepack yarn
+install` (plain `yarn install` without Corepack). Core's `package.json` has a
+`packageManager` field, and the image's Yarn 1 refuses to run there unless
+Corepack is enabled; CI runs `corepack enable` first. `corepack yarn` runs
+the same Yarn without enabling Corepack image-wide (which would replace
+`yarn` for other projects in the container), with
+`COREPACK_ENABLE_DOWNLOAD_PROMPT=0` so it doesn't ask before downloading it.
 It exists so that `stylelint`'s "web/core/node_modules is not installed" note
 (and the equivalent install step) can point at a single `ddev` command instead
 of a raw shell one-liner. It is deliberately **not** run automatically by any
@@ -882,7 +966,7 @@ corresponding file here.
 
 - **Parity with CI is the north star.** Any behaviour difference between a local
   `ddev phpcs` run and the CI `phpcs` job is a bug.
-- **No per-start installation.** All tools must be installed in `web-build/Dockerfile`.
+- **No per-start installation.** All tools must be installed in `web-build/Dockerfile.module-developer`.
   Commands must not `composer require` or `npm install` at runtime. The intended
   exceptions are commands whose whole job is installing, run only on explicit
   request: `core-js-install`, `variants build` and `checks --fresh-current`.
@@ -923,7 +1007,7 @@ corresponding file here.
    ```
    Skipping this means absolute host paths silently won't resolve for the command.
 3. Add the command to `install.yaml` under `project_files`.
-4. Add tool installation to `web-build/Dockerfile` (Composer global require or
+4. Add tool installation to `web-build/Dockerfile.module-developer` (Composer global require or
    `npm install -g`).
 5. If the tool has a configurable default, add a bundled config to
    `module-developer/config/` and list it in `install.yaml`.

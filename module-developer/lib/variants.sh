@@ -560,8 +560,12 @@ ddev_module_developer_variant_build() {
   MDV_DIR="$(ddev_module_developer_variant_dir "${variant}")"
   MDV_META="${MDV_DIR}/.module-developer"
 
-  if [ ! -d "${DDEV_MODULE_DEVELOPER_DATA_DIR}" ] || ! mkdir -p "${MDV_DIR%/*}" 2>/dev/null; then
-    echo "The module-developer volume isn't mounted or writable at ${DDEV_MODULE_DEVELOPER_DATA_DIR}. Run 'ddev restart'." >&2
+  if [ ! -d "${DDEV_MODULE_DEVELOPER_DATA_DIR}" ]; then
+    echo "The module-developer volume isn't mounted at ${DDEV_MODULE_DEVELOPER_DATA_DIR}. Run 'ddev restart'." >&2
+    return 1
+  fi
+  if ! mkdir -p "${MDV_DIR%/*}" 2>/dev/null; then
+    ddev_module_developer_volume_not_writable >&2
     return 1
   fi
   exec {fd}>"${MDV_DIR%/*}/.${variant}.lock"

@@ -524,6 +524,23 @@ elif [ "${fail}" -gt 0 ]; then
 elif [ -n "${BUILD_DIR}" ]; then
   # The build's own bootstrap and mink are checked by phpunit's build branch.
   _build_check "${PHPUNIT_LABEL}" "$(_allow_failure phpunit _PHPUNIT_ALLOW_FAILURE 0 0)" phpunit "${TARGET}"
+  # Only Unit and Kernel tests run against a build (no web server), and CI
+  # runs the rest, so they are recorded as skipped.
+  # The same count phpunit makes for TARGET. It runs TARGET as given when it
+  # is inside a tests/src/ directory, and runs everything the module's own
+  # phpunit.xml(.dist) says when it has one.
+  _not_run_count="" _not_run_types=""
+  _module_root="$(ddev_module_developer_variants_module_root "${TARGET}")"
+  if [ ! -f "${_module_root}/phpunit.xml" ] && [ ! -f "${_module_root}/phpunit.xml.dist" ]; then
+    case "$(realpath -m "${TARGET}")/" in
+      */tests/src/*) ;;
+      *) read -r _not_run_count _not_run_types <<<"$(ddev_module_developer_tests_not_run "${TARGET}")" ;;
+    esac
+  fi
+  if [ -n "${_not_run_count:-}" ]; then
+    results+=("  -  PHPUnit ${_not_run_types} (current build)  (not run — ${_not_run_count} test classes need a web server; see TROUBLESHOOTING.md)")
+    skip_count=$((skip_count + 1))
+  fi
 elif [ ! -f "${BOOTSTRAP}" ] && ddev_module_developer_core_tests_from_dist; then
   results+=("  -  PHPUnit  (skipped — core/tests missing: drupal/core was installed from dist; run 'ddev phpunit' for how to fix)")
   skip_count=$((skip_count + 1))

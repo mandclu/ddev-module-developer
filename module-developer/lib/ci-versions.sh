@@ -301,7 +301,7 @@ _md_load_upstream() {
         && echo "${now}" > "${cache}/fetched-at" 2>/dev/null; then
       :
     else
-      DDEV_MODULE_DEVELOPER_UPSTREAM_NOTE="not cached: ${DDEV_MODULE_DEVELOPER_DATA_DIR} isn't writable"
+      DDEV_MODULE_DEVELOPER_UPSTREAM_NOTE="not cached: ${DDEV_MODULE_DEVELOPER_DATA_DIR} isn't writable (see TROUBLESHOOTING.md)"
     fi
     rm -rf "${tmp}"
     return 0
@@ -392,7 +392,7 @@ ddev_module_developer_ci_versions_scripts() {
       rm -rf "${tmp}"
       DDEV_MODULE_DEVELOPER_SCRIPTS_DIR="${cache}"
     else
-      DDEV_MODULE_DEVELOPER_SCRIPTS_NOTE="not cached: ${DDEV_MODULE_DEVELOPER_DATA_DIR} isn't writable"
+      DDEV_MODULE_DEVELOPER_SCRIPTS_NOTE="not cached: ${DDEV_MODULE_DEVELOPER_DATA_DIR} isn't writable (see TROUBLESHOOTING.md)"
       DDEV_MODULE_DEVELOPER_SCRIPTS_DIR="${tmp}"
       DDEV_MODULE_DEVELOPER_SCRIPTS_TMP="${tmp}"
     fi

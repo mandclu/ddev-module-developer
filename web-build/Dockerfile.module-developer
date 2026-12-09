@@ -1,6 +1,8 @@
 #ddev-generated
-ARG BASE_IMAGE
-FROM $BASE_IMAGE
+# A Dockerfile.* snippet, which DDEV adds to the web image's build after its
+# own base (FROM, ARG uid/gid, …), so it doesn't clash with a project's own
+# .ddev/web-build/Dockerfile. Until 2026-12 the add-on installed this as
+# web-build/Dockerfile; install.yaml's pre_install_actions move that away.
 USER root
 
 # PHP code quality tools — installed globally via Composer so they

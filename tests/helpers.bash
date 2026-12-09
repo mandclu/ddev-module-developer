@@ -86,7 +86,8 @@ health_checks() {
 #
 # fake_build_setup publishes the fixture upstream files (served through the
 # test-only MODULE_DEVELOPER_TEMPLATES_BASE_URL=file://…) and writes php8.3 /
-# php8.5 shims that print "PHPBIN:<name>" and run their arguments.
+# php8.5 shims that print "PHPBIN:<name>" and run their arguments (a PHP
+# script or -r with the image's php).
 # fake_build <variant> [<status>] then makes a build of clean_module in the
 # module-developer volume by hand: vendor/bin/{phpstan,phpunit,parallel-lint}
 # shims that print a BUILD_* label, their working directory, arguments and
@@ -118,6 +119,9 @@ fake_build_setup() {
     cat > "${TESTDIR}/.md-shims/php${v}" <<'SHIM'
 #!/usr/bin/env bash
 echo "PHPBIN:$(basename "$0")"
+case "$1" in
+  *.php | -r) exec /usr/bin/php "$@" ;;
+esac
 exec "$@"
 SHIM
   done
@@ -144,6 +148,7 @@ echo "ARGS:\$*"
 echo "SIMPLETEST_DB:\${SIMPLETEST_DB-unset}"
 echo "SIMPLETEST_BASE_URL:\${SIMPLETEST_BASE_URL-unset}"
 echo "BROWSERTEST_OUTPUT_DIRECTORY:\${BROWSERTEST_OUTPUT_DIRECTORY-unset}"
+echo "SYMFONY_DEPRECATIONS_HELPER:\${SYMFONY_DEPRECATIONS_HELPER-unset}"
 for a in "\$@"; do
   case "\$a" in
     --configuration=*)

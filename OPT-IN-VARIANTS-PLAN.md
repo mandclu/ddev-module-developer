@@ -699,8 +699,11 @@ interactive terminal. If they don't, report back before choosing a workaround.
   the developer's `SIMPLETEST_DB` for variants.
 - **Next major:** add the dependency rewrite for `_LENIENT_ALLOW_LIST` modules
   inside the build when `_PHPUNIT_LENIENT_COMPATIBILITY == "1"`.
-- **Functional suites:** excluded in this step and reported as
-  "not run (Functional tests need step 12)".
+- **Functional suites:** excluded and reported. Done early, after the
+  Smart Date comparison (2026-12-09): phpunit's build branch runs only
+  `tests/src/Unit` and `tests/src/Kernel` and prints how many other test
+  classes it left out; `checks --fresh-current` records them as one `-`
+  line. This step reuses that for the variant phpunit lines.
 
 **Files.** `commands/web/{checks,phpunit}`, `module-developer/lib/variants.sh`,
 README.
@@ -717,21 +720,47 @@ README.
 ### Step 12: variant Functional tests
 
 **What.**
-- Start a per-variant `php${V} -S 127.0.0.1:<free port>` serving the build's
-  docroot through `.ht.router.php`, with `PHP_CLI_SERVER_WORKERS`.
-- Set `SIMPLETEST_BASE_URL` and `BROWSERTEST_OUTPUT_DIRECTORY` for the run.
+- Serve the build's docroot from the web container for the length of a
+  phpunit run: `php${V} -S 0.0.0.0:<free port>` through `.ht.router.php`,
+  with `PHP_CLI_SERVER_WORKERS`, so it runs on the variant's PHP. Bind to
+  `0.0.0.0`, not `127.0.0.1`, so other containers can reach it.
+- Set `SIMPLETEST_BASE_URL=http://web:<port>` (the web container's name on
+  DDEV's network, which the Selenium container can resolve) and
+  `BROWSERTEST_OUTPUT_DIRECTORY` for the run.
 - Kill the server in a trap on every exit path.
-- FunctionalJavascript stays out of scope.
+- **FunctionalJavascript, through Selenium.** When the project has DDEV's
+  Selenium add-on (`ddev/ddev-selenium-standalone-chrome`: a
+  `selenium-chrome` service, and `MINK_DRIVER_ARGS_WEBDRIVER` pointing at
+  `http://selenium-chrome:4444/wd/hub` in the web container), keep its
+  `MINK_DRIVER_ARGS_WEBDRIVER` and run FunctionalJavascript too. The browser
+  then loads `http://web:<port>`. Without the add-on, they stay excluded,
+  and the not-run line says how to add it.
+- Stop excluding Functional (and, with Selenium, FunctionalJavascript)
+  directories in `_md_build_tests`, and change the not-run line to name only
+  what still can't run.
+- **Documentation.** TROUBLESHOOTING.md's "Functional tests don't run
+  against a build" becomes how to add Selenium for FunctionalJavascript, with
+  what the run sets and how to check that the container can reach the
+  server (`curl http://web:<port>` from `ddev exec`).
 
-**Files.** `commands/web/phpunit`, `module-developer/lib/variants.sh`, README.
+**Files.** `commands/web/{phpunit,checks}`, `module-developer/lib/variants.sh`,
+README, TROUBLESHOOTING.md.
 
-**Ships.** Full Unit, Kernel and Functional coverage for variants.
+**Ships.** Unit, Kernel and Functional coverage for variants, and
+FunctionalJavascript where Selenium is installed.
 
-**Verify first.** Drupal Functional tests are stable on the built-in server
-with workers.
+**Verify first.**
+- Drupal Functional tests are stable on the built-in server with workers.
+- The Selenium container reaches `http://web:<port>` (DDEV puts both on the
+  project's network; check the container name and any firewalling).
+- Which `MINK_DRIVER_ARGS_WEBDRIVER` CI uses, so local runs match its
+  browser options.
 
-**Tests.** Shim tests that the server starts, gets the right PHP, and is always
-cleaned up. Nightly: one Functional fixture against a real build.
+**Tests.** Shim tests that the server starts on the right PHP and port, that
+the variables are set, that FunctionalJavascript is included only with the
+Selenium service, and that the server is always cleaned up. Nightly: one
+Functional fixture against a real build; FunctionalJavascript manually, with
+Selenium (e.g. Smart Date in `drupal_cms_dev`).
 
 ### Step 13: the Drupal CMS job
 
@@ -779,7 +808,21 @@ git submodule update --init
 - The drupal/coder version difference between the site and CI.
 - CI variables that `phpcs` and `phpstan` ignore today (e.g. `_PHPSTAN_LEVEL`,
   `_PHPCS_EXTRA`).
-- `run-tests.sh` (CI's default) versus the plain phpunit binary.
+- `run-tests.sh` (CI's default) versus the plain phpunit binary. Since the
+  Smart Date comparison (2026-12-09), phpunit uses core's `phpunit.xml.dist`
+  and `run-tests.sh`'s deprecation flags, which made the local results
+  match CI's for current, max PHP, previous minor, next minor and next
+  major. Still different: `run-tests.sh` discovers tests itself, and on
+  Drupal 10 refuses a class without an `@group` annotation
+  (`MissingGroupException`, which stops the whole run); it runs one process
+  per class and reports per class; its exit codes differ (2 for errors).
+- Unbuildable variants are easy to miss. In `checks` an opted-in variant
+  that can't run here (`PHP 8.1 not in image`) is a `-` line like
+  `not built`, although CI runs it, and possibly with `allow_failure:
+  false`. It could be a `⚠` in `── Environment vs CI ──`, naming the job and
+  pointing at TROUBLESHOOTING.md. `ddev variants run` calls a preflight
+  refusal a failed build and points at a `build.log` that doesn't exist
+  (only `stamp.json` is written).
 - A MySQL 8 sidecar for exact database parity.
 - Previous major's PHP 8.1, expected to resolve itself when upstream moves to
   Drupal 12.

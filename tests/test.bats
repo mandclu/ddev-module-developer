@@ -49,6 +49,39 @@ teardown() {
   assert_output --partial "parallel-lint"
 }
 
+@test "install: the add-on's old web-build/Dockerfile is removed, or kept as .old without the marker" {
+  set -eu -o pipefail
+  # A copy from before the #ddev-generated marker: DDEV wouldn't overwrite it.
+  mkdir -p .ddev/web-build
+  git -C "${DIR}" show 3bd32e6:web-build/Dockerfile > .ddev/web-build/Dockerfile
+  printf 'FROM scratch\n' > .ddev/web-build/Dockerfile.mine
+  run ddev add-on get "${DIR}"
+  assert_success
+  assert_output --partial "Moved .ddev/web-build/Dockerfile to .ddev/web-build/module-developer-Dockerfile.old"
+  [ ! -e .ddev/web-build/Dockerfile ]
+  [ -f .ddev/web-build/module-developer-Dockerfile.old ]
+  [ -f .ddev/web-build/Dockerfile.module-developer ]
+  rm .ddev/web-build/module-developer-Dockerfile.old .ddev/web-build/Dockerfile.mine
+
+  # A marked copy is simply removed; a project's own Dockerfile is left alone.
+  git -C "${DIR}" show f28d97a:web-build/Dockerfile > .ddev/web-build/Dockerfile
+  run ddev add-on get "${DIR}"
+  assert_success
+  assert_output --partial "Removed .ddev/web-build/Dockerfile"
+  [ ! -e .ddev/web-build/Dockerfile ]
+  printf 'RUN true\n' > .ddev/web-build/Dockerfile
+  run ddev add-on get "${DIR}"
+  assert_success
+  [ "$(cat .ddev/web-build/Dockerfile)" = "RUN true" ]
+
+  # The volume's mount point comes from the snippet, so it is the web user's.
+  rm .ddev/web-build/Dockerfile
+  run ddev restart -y
+  assert_success
+  run ddev exec 'touch /var/lib/module-developer/.w && rm /var/lib/module-developer/.w'
+  assert_success
+}
+
 # Answer the removal prompt(s) through a pseudo-terminal, as a person would.
 # Usage: _remove_answering <answer> [<answer> ...]
 _remove_answering() {

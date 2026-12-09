@@ -374,6 +374,65 @@ ddev_module_developer_build_default_path() {
   esac
 }
 
+# ---------------------------------------------------------------------------
+# Test types a variant build can run
+# ---------------------------------------------------------------------------
+#
+# No web server serves a build, so runs against one are limited to Unit and
+# Kernel tests (`tests/src/Unit`, `tests/src/Kernel`, in the module and its
+# submodules). Symlinks are followed, as a build's module folder is made of
+# them. vendor/, node_modules/ and .git/ are skipped.
+
+# Print the Unit and Kernel test directories at or below <dir>, one a line.
+#
+# Usage: ddev_module_developer_unit_kernel_dirs <dir>
+ddev_module_developer_unit_kernel_dirs() {
+  find -L "$1" \( -name vendor -o -name node_modules -o -name .git \) -prune \
+    -o -type d \( -path '*/tests/src/Unit' -o -path '*/tests/src/Kernel' \) -print -prune 2>/dev/null | sort
+}
+
+# Print "<count> <types>" for the test classes at or below <dir> outside the
+# Unit and Kernel directories (e.g. "9 Functional, FunctionalJavascript"), or
+# nothing when there are none.
+#
+# Usage: ddev_module_developer_tests_not_run <dir>
+ddev_module_developer_tests_not_run() {
+  local files count types
+  files="$(find -L "$1" \( -name vendor -o -name node_modules -o -name .git \) -prune \
+    -o -type f -name '*Test.php' -path '*/tests/src/*' -print 2>/dev/null \
+    | grep -vE '/tests/src/(Unit|Kernel)/')"
+  [ -n "${files}" ] || return 0
+  count="$(printf '%s\n' "${files}" | wc -l | tr -d ' ')"
+  types="$(printf '%s\n' "${files}" | sed -E 's#.*/tests/src/([^/]+)/.*#\1#' | sort -u | paste -sd, - | sed 's/,/, /g')"
+  printf '%s %s\n' "${count}" "${types}"
+}
+
+# Print the Drupal version of the codebase whose docroot is <web dir>
+# (\Drupal::VERSION, read from core/lib/Drupal.php), or nothing.
+#
+# Usage: ddev_module_developer_core_version <web dir>
+ddev_module_developer_core_version() {
+  sed -nE "s/^ *const VERSION = '([^']+)';.*/\1/p" "$1/core/lib/Drupal.php" 2>/dev/null | head -n 1
+}
+
+# Explain that the module-developer volume isn't writable, and how to fix it.
+# A named volume takes its owner from the image directory it is first
+# mounted on, so a volume created before the image made that directory the
+# web user's (an add-on update that didn't replace the old Dockerfile, for
+# one) stays root's until it is recreated.
+#
+# Usage: ddev_module_developer_volume_not_writable >&2
+ddev_module_developer_volume_not_writable() {
+  local volume="${DDEV_SITENAME:-<project>}-module-developer"
+  printf '%s
+' \
+    "The module-developer volume at ${DDEV_MODULE_DEVELOPER_DATA_DIR} isn't writable by the web user ($(stat -c '%U:%G %a' "${DDEV_MODULE_DEVELOPER_DATA_DIR}" 2>/dev/null))." \
+    "It was probably created before the add-on's image step that makes it so. Recreate it" \
+    "(this removes the variant builds and the upstream cache in it), on the host:" \
+    "  ddev stop && docker volume rm ${volume} && ddev start" \
+    "If it comes back the same, see 'The module-developer volume isn't writable' in TROUBLESHOOTING.md."
+}
+
 # Normalize the caller's positional arguments in place. Sourced with no arguments,
 # so "$@" is the command's own argument list.
 ddev_module_developer_normalize_host_paths "$@"

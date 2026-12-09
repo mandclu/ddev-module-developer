@@ -39,17 +39,112 @@ if [ "${PHPUNIT_DISPLAY_ALL_ISSUES:-1}" = "0" ]; then
   DISPLAY_FLAGS=""
 fi
 
+# Drupal GitLab CI's phpunit job runs core's run-tests.sh, which runs PHPUnit
+# with core's phpunit.xml.dist and, in PhpUnitTestRunner::prepareCommand(),
+# adds deprecation flags. Those are mirrored here; see "phpunit specifics" in
+# AGENTS.md.
+
+# True when the arguments choose a configuration themselves.
+_md_has_config_arg() {
+  local arg
+  for arg in "$@"; do
+    case "${arg}" in
+      -c | --configuration | --configuration=* | --no-configuration) return 0 ;;
+    esac
+  done
+  return 1
+}
+
+# Set the deprecation variables and FAIL_FLAGS as CI's job and run-tests.sh
+# do for the codebase whose docroot is <web dir>:
+# - SYMFONY_DEPRECATIONS_HELPER, DRUPAL_DEPRECATION_FILTER_CONFIG and
+#   PHPUNIT_FAIL_ON_PHPUNIT_DEPRECATION from the `phpunit:` job's or the
+#   top-level variables of <ci yml>, over the environment.
+# - Core up to 11.4: SYMFONY_DEPRECATIONS_HELPER defaults to "disabled" (the
+#   job's .deprecation-handling-options), and run-tests.sh adds
+#   --fail-on-deprecation only when it isn't "disabled".
+# - Core 11.5 and later: run-tests.sh always adds --fail-on-deprecation.
+# - Either way, --fail-on-phpunit-deprecation follows, unless
+#   PHPUNIT_FAIL_ON_PHPUNIT_DEPRECATION is false (PHP's FILTER_VALIDATE_BOOLEAN).
+# Nothing is added when the version can't be read, or for Drupal 10.
+_md_deprecations() {
+  local web="$1" yml="$2" name value version fail_phpunit=1
+  FAIL_FLAGS=()
+  for name in SYMFONY_DEPRECATIONS_HELPER DRUPAL_DEPRECATION_FILTER_CONFIG PHPUNIT_FAIL_ON_PHPUNIT_DEPRECATION; do
+    value="$(ddev_module_developer_ci_job_var "${yml}" phpunit "${name}")"
+    [ -n "${value}" ] || value="$(ddev_module_developer_ci_var "${yml}" "${name}")"
+    [ -z "${value}" ] || export "${name}=${value}"
+  done
+  if [ -n "${PHPUNIT_FAIL_ON_PHPUNIT_DEPRECATION+set}" ]; then
+    case "$(printf '%s' "${PHPUNIT_FAIL_ON_PHPUNIT_DEPRECATION}" | tr '[:upper:]' '[:lower:]')" in
+      1 | true | on | yes) ;;
+      *) fail_phpunit=0 ;;
+    esac
+  fi
+  version="$(ddev_module_developer_core_version "${web}")"
+  case "${version}" in
+    "") return 0 ;;
+    8.* | 9.* | 10.*)
+      [ -n "${SYMFONY_DEPRECATIONS_HELPER:-}" ] || export SYMFONY_DEPRECATIONS_HELPER=disabled
+      return 0
+      ;;
+    11.[0-4].*)
+      [ -n "${SYMFONY_DEPRECATIONS_HELPER:-}" ] || export SYMFONY_DEPRECATIONS_HELPER=disabled
+      [ "${SYMFONY_DEPRECATIONS_HELPER}" != "disabled" ] || return 0
+      ;;
+  esac
+  FAIL_FLAGS=(--fail-on-deprecation)
+  [ "${fail_phpunit}" = "0" ] || FAIL_FLAGS+=(--fail-on-phpunit-deprecation)
+}
+
+# Split a build run's arguments into the tests it can run and the rest:
+# TEST_PATHS (files, directories inside a module's tests/src/, and the Unit
+# and Kernel directories below any other directory), OTHER_ARGS (flags and
+# anything that isn't a path) and NOT_RUN ("<count> <types>" for the test
+# classes left out).
+_md_build_tests() {
+  local arg dir found count=0 types="" n t
+  TEST_PATHS=() OTHER_ARGS=() NOT_RUN=""
+  for arg in "$@"; do
+    case "${arg}" in
+      -*) OTHER_ARGS+=("${arg}"); continue ;;
+    esac
+    if [ -f "${arg}" ]; then
+      TEST_PATHS+=("${arg}")
+    elif [ -d "${arg}" ]; then
+      case "${arg%/}/" in
+        */tests/src/*) TEST_PATHS+=("${arg}"); continue ;;
+      esac
+      found="$(ddev_module_developer_unit_kernel_dirs "${arg}")"
+      while IFS= read -r dir; do
+        [ -z "${dir}" ] || TEST_PATHS+=("${dir}")
+      done <<<"${found}"
+      read -r n t <<<"$(ddev_module_developer_tests_not_run "${arg}")"
+      if [ -n "${n:-}" ]; then
+        count=$((count + n))
+        types="${types:+${types}, }${t}"
+      fi
+    else
+      OTHER_ARGS+=("${arg}")
+    fi
+  done
+  if [ "${count}" -gt 0 ]; then
+    NOT_RUN="${count} $(printf '%s' "${types}" | tr ',' '\n' | sed 's/^ *//' | sort -u | paste -sd, - | sed 's/,/, /g')"
+  fi
+}
+
 # MODULE_DEVELOPER_DRUPAL_ROOT / MODULE_DEVELOPER_PHP (see init.sh). The
 # shared libraries aren't written for `set -eu`.
 set +eu
 ddev_module_developer_drupal_root || exit 1
 set -eu
 
-# Against a variant build, run as CI's phpunit job does with the phpunit
-# binary: from the build root ($CI_PROJECT_DIR), with the build's phpunit on
-# the build's PHP, the module's folder in the build ($DRUPAL_PROJECT_FOLDER)
-# as the default path, and the module's own phpunit.xml(.dist) when it has
-# one, else --bootstrap <build>/<web>/core/tests/bootstrap.php. The site's
+# Against a variant build, run as CI's phpunit job does: from the build root
+# ($CI_PROJECT_DIR), with the build's phpunit on the build's PHP, the
+# module's folder in the build ($DRUPAL_PROJECT_FOLDER) as the default path,
+# and the module's own phpunit.xml(.dist) when it has one. Otherwise core's
+# phpunit.xml.dist and the deprecation flags, as run-tests.sh uses them,
+# limited to Unit and Kernel tests, which need no web server. The site's
 # phpunit.xml, SIMPLETEST_DB and SIMPLETEST_BASE_URL don't apply.
 if [ -n "${DDEV_MODULE_DEVELOPER_BUILD}" ]; then
   BUILD="${DDEV_MODULE_DEVELOPER_BUILD}"
@@ -106,8 +201,58 @@ if [ -n "${DDEV_MODULE_DEVELOPER_BUILD}" ]; then
     echo "The ${DDEV_MODULE_DEVELOPER_BUILD_VARIANT} build has no behat/mink (from drupal/core-dev), which Drupal's test bootstrap needs." >&2
     exit 1
   fi
+
+  # Without core's phpunit.xml.dist, or with a configuration in the
+  # arguments, PHPUnit runs as given.
+  CORE_CONFIG="${BUILD_WEB}/core/phpunit.xml.dist"
+  if [ ! -f "${CORE_CONFIG}" ] || _md_has_config_arg "$@"; then
+    # shellcheck disable=SC2086
+    exec "${DDEV_MODULE_DEVELOPER_PHP_CMD}" "${PHPUNIT}" --bootstrap="${BOOTSTRAP}" ${DISPLAY_FLAGS} "$@"
+  fi
+
+  set +eu
+  _md_deprecations "${BUILD_WEB}" "$(ddev_module_developer_find_ci_yml "${DDEV_MODULE_DEVELOPER_BUILD_SOURCE}")"
+  _md_build_tests "$@"
+  set -eu
+
+  # CI appends core's .deprecation-ignore.txt to the project's. The build
+  # root's copy is a link to the live module's file, so it is replaced by
+  # the merged file (and removed once the module's file is gone).
+  IGNORE="${BUILD}/.deprecation-ignore.txt"
+  if [ -f "${DDEV_MODULE_DEVELOPER_BUILD_SOURCE}/.deprecation-ignore.txt" ]; then
+    MERGED="$(cat "${DDEV_MODULE_DEVELOPER_BUILD_SOURCE}/.deprecation-ignore.txt" "${BUILD_WEB}/core/.deprecation-ignore.txt" 2>/dev/null || true)"
+    rm -f "${IGNORE}"
+    printf '%s\n' "${MERGED}" >"${IGNORE}"
+  elif [ -f "${IGNORE}" ] && [ ! -L "${IGNORE}" ]; then
+    rm -f "${IGNORE}"
+  fi
+
+  if [ -n "${NOT_RUN}" ]; then
+    echo "Not run against a build: ${NOT_RUN%% *} test classes in ${NOT_RUN#* } (they need a web server; see TROUBLESHOOTING.md in ddev-module-developer)." >&2
+  fi
+  if [ "${#TEST_PATHS[@]}" -eq 0 ]; then
+    if [ -n "${NOT_RUN}" ]; then
+      echo "There are no Unit or Kernel tests to run." >&2
+      exit 0
+    fi
+    # Nothing recognisable as tests: let PHPUnit say so, with core's config.
+    # shellcheck disable=SC2086
+    exec "${DDEV_MODULE_DEVELOPER_PHP_CMD}" "${PHPUNIT}" --configuration="${CORE_CONFIG}" --bootstrap="${BOOTSTRAP}" ${DISPLAY_FLAGS} "${FAIL_FLAGS[@]}" "$@"
+  fi
+
+  # A copy of core's config whose one suite is TEST_PATHS, next to the
+  # original so its relative paths resolve, removed on every exit path.
+  TMP_CONFIG="$(mktemp "${BUILD_WEB}/core/.module-developer-phpunit-XXXXXX.xml")"
+  trap 'rm -f "${TMP_CONFIG}"' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  "${DDEV_MODULE_DEVELOPER_PHP_CMD}" "${DDEV_MODULE_DEVELOPER_DIR}/lib/phpunit-config.php" \
+    "${CORE_CONFIG}" "${TMP_CONFIG}" "${TEST_PATHS[@]}" || exit 1
+  EXIT_CODE=0
   # shellcheck disable=SC2086
-  exec "${DDEV_MODULE_DEVELOPER_PHP_CMD}" "${PHPUNIT}" --bootstrap="${BOOTSTRAP}" ${DISPLAY_FLAGS} "$@"
+  "${DDEV_MODULE_DEVELOPER_PHP_CMD}" "${PHPUNIT}" --configuration="${TMP_CONFIG}" --bootstrap="${BOOTSTRAP}" \
+    ${DISPLAY_FLAGS} "${FAIL_FLAGS[@]}" "${OTHER_ARGS[@]}" || EXIT_CODE=$?
+  exit "${EXIT_CODE}"
 fi
 
 # With MODULE_DEVELOPER_PHP set, the site's phpunit runs on that PHP.
@@ -156,5 +301,17 @@ export SIMPLETEST_BASE_URL="${SIMPLETEST_BASE_URL:-${DDEV_PRIMARY_URL}}"
 export SIMPLETEST_DB="${SIMPLETEST_DB:-mysql://db:db@db/db}"
 export BROWSERTEST_OUTPUT_DIRECTORY="${BROWSERTEST_OUTPUT_DIRECTORY:-${DDEV_APPROOT}/${DDEV_DOCROOT}/sites/simpletest/browser_output}"
 
+# As run-tests.sh: core's phpunit.xml.dist (in place, so its relative paths
+# resolve) and the deprecation flags, unless the arguments choose a
+# configuration.
+CONFIG_ARGS=()
+FAIL_FLAGS=()
+if [ -f "${DDEV_APPROOT}/${DDEV_DOCROOT}/core/phpunit.xml.dist" ] && ! _md_has_config_arg "$@"; then
+  CONFIG_ARGS=(--configuration="${DDEV_APPROOT}/${DDEV_DOCROOT}/core/phpunit.xml.dist")
+  set +eu
+  _md_deprecations "${DDEV_APPROOT}/${DDEV_DOCROOT}" "$(ddev_module_developer_find_ci_yml_for_args "$@")"
+  set -eu
+fi
+
 # shellcheck disable=SC2086
-exec "${RUN[@]}" --bootstrap="${BOOTSTRAP}" ${DISPLAY_FLAGS} "$@"
+exec "${RUN[@]}" "${CONFIG_ARGS[@]}" --bootstrap="${BOOTSTRAP}" ${DISPLAY_FLAGS} "${FAIL_FLAGS[@]}" "$@"

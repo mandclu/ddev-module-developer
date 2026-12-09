@@ -40,7 +40,7 @@ ddev restart
 ddev core-js-install
 ```
 
-Without this step both commands still work using the bundled fallback configurations.
+Without this step both commands still work using the bundled fallback configurations. Those run the latest Stylelint and ESLint plugins installed in the image, not the versions core pins, so they can report problems CI doesn't (see [Stylelint](#stylelint-and-ci)). `ddev core-js-install` runs Yarn through Corepack, as CI does, because core's `package.json` names the Yarn version it needs.
 
 
 ## Commands
@@ -303,6 +303,7 @@ The three results say they came from the build, with its Drupal core and PHP:
   ✓  Stylelint
   ✓  CSpell
   ✓  PHPUnit (current build · 11.4.14 · PHP 8.3)
+  -  PHPUnit Functional, FunctionalJavascript (current build)  (not run — 9 test classes need a web server; see TROUBLESHOOTING.md)
 ```
 
 They run as [`ddev variants run current <tool>`](#running-tools-against-a-build) does, with the usual allow_failure rules. PHPUnit uses an SQLite database inside the build for now, so the [environment warnings](#environment-warnings) still compare that database with CI's.
@@ -310,6 +311,7 @@ They run as [`ddev variants run current <tool>`](#running-tools-against-a-build)
 - **A build that fails, or can't be made, makes all three `✗`**, whatever allow_failure says, and `ddev checks` exits 1. That includes a failed Composer step, the Drupal GitLab Templates being unavailable, a PHP version the web container doesn't have, and no module at the path. The reason is in the summary (`✗  PHPStan (current build)  (build failed — composer install failed)`), and the last lines of the build's output are printed. An earlier good build isn't removed when a new one can't start, but it isn't used either.
 - `SKIP_COMPOSER_LINT`, `SKIP_PHPSTAN`, `SKIP_PHPUNIT` and `OPT_IN_TEST_CURRENT: "0"` skip the same checks as without the flag. When all three are skipped, nothing is built. With `OPT_IN_TEST_CURRENT: "0"`, PHP Lint still runs on the build, as CI's `composer-lint` still runs on its current build.
 - PHPUnit is still skipped after a hard failure in an earlier check.
+- Only Unit and Kernel tests run against the build, because nothing serves it over HTTP. When the module has other tests (Functional, FunctionalJavascript), one `-` line says how many weren't run; it counts as skipped. CI runs them, so run them against your site with `ddev phpunit`. See [TROUBLESHOOTING.md](TROUBLESHOOTING.md#functional-tests-dont-run-against-a-build).
 - `--bonus` checks and the variant lines are unchanged.
 
 Building needs the network the first time; later builds use Composer's cache. Nothing else in `ddev checks` builds. To make it the default, set `MODULE_DEVELOPER_FRESH_CURRENT=1` under `web_environment` (in any of the files listed under [Strict mode](#strict-mode)), then run `ddev restart`. `--no-fresh-current` turns it off for one run; a flag always beats the variable.
@@ -347,7 +349,15 @@ ddev composer require --dev drupal/core-dev -W
 
 The `-W` flag (`--with-all-dependencies`) is needed to allow Composer to adjust the versions of shared packages (such as `sebastian/diff`) to satisfy `phpunit`'s constraints alongside those of `drupal/core`.
 
-If your project has a `phpunit.xml` or `phpunit.xml.dist` in the project root, `ddev phpunit` uses it as-is. Without one, the command bootstraps from `web/core/tests/bootstrap.php` and sets the following DDEV-standard defaults so all test types work out of the box:
+If your project has a `phpunit.xml` or `phpunit.xml.dist` in the project root, `ddev phpunit` uses it as-is. Without one, the command runs PHPUnit as Drupal GitLab CI's default `phpunit` job does, through core's `run-tests.sh`:
+
+- with core's `web/core/phpunit.xml.dist` (its strict settings, such as `failOnRisky` and `failOnWarning`, and its deprecation reporting);
+- on Drupal 11.5 and later, with `--fail-on-deprecation` and `--fail-on-phpunit-deprecation`, so a test that triggers a deprecation, or uses PHPUnit features PHPUnit has deprecated (such as `@group` annotations on PHPUnit 11), fails. Set `PHPUNIT_FAIL_ON_PHPUNIT_DEPRECATION: "false"` to drop the second;
+- on Drupal 11.4 and earlier, with `SYMFONY_DEPRECATIONS_HELPER=disabled` unless you set it, as CI does, so deprecations are shown but don't fail. Any other value adds the same two flags.
+
+`SYMFONY_DEPRECATIONS_HELPER`, `DRUPAL_DEPRECATION_FILTER_CONFIG` and `PHPUNIT_FAIL_ON_PHPUNIT_DEPRECATION` are read from the `phpunit:` job's or the top-level `variables:` in your `.gitlab-ci.yml`, else from the environment. Passing `--configuration` (or `-c`, `--no-configuration`) yourself turns all of this off.
+
+The command also bootstraps from `web/core/tests/bootstrap.php` and sets the following DDEV-standard defaults so all test types work out of the box:
 
 | Environment variable             | Default value                               |
 | -------------------------------- | ------------------------------------------- |
@@ -486,7 +496,9 @@ Paths you pass are translated into the build. A file or directory in your module
 How each tool runs:
 
 - **phpstan** runs as CI's phpstan jobs do: from the module's folder in the build, as `php8.x vendor/bin/phpstan analyse <path> --autoload-file=<build>/vendor/autoload.php`. PHPStan finds your module's own `phpstan.neon`, `phpstan.neon.dist` or `phpstan.dist.neon` there. Without one, the add-on's copy of CI's default config is used. The site's root `phpstan.neon` doesn't apply, and nothing is added or switched off (see [PHPStan extensions your site has but CI doesn't](#phpstan-extensions-your-site-has-but-ci-doesnt)), because the build has only the extensions CI has.
-- **phpunit** runs as CI's phpunit jobs do with the phpunit binary: from the build root, with `--bootstrap <build>/web/core/tests/bootstrap.php` and the module as the path. If your module has its own `phpunit.xml` or `phpunit.xml.dist`, a copy of it at the build root is used instead, so its relative paths resolve from there, as in CI. The copy is removed afterwards. Your site's `phpunit.xml`, `SIMPLETEST_DB` and `SIMPLETEST_BASE_URL` don't apply. For now, Kernel tests use an SQLite database inside the build (`web/sites/default/files/db.sqlite`). Functional tests can't run against a build yet, because nothing serves it over HTTP.
+- **phpunit** runs from the build root, with the build's `web/core/tests/bootstrap.php`. If your module has its own `phpunit.xml` or `phpunit.xml.dist`, a copy of it at the build root is used, so its relative paths resolve from there, as in CI. The copy is removed afterwards. Otherwise phpunit runs as CI's default job does, through `run-tests.sh`: with the build's core `phpunit.xml.dist` and its core version's deprecation flags (see [PHPUnit prerequisites](#phpunit-prerequisites)), and with your module's `.deprecation-ignore.txt`, if it has one, merged with core's at the build root, as CI merges them. Your site's `phpunit.xml`, `SIMPLETEST_DB` and `SIMPLETEST_BASE_URL` don't apply. For now, Kernel tests use an SQLite database inside the build (`web/sites/default/files/db.sqlite`).
+
+  Only **Unit and Kernel** tests run against a build: Functional and FunctionalJavascript tests need a web server, and nothing serves the build over HTTP yet. Given a directory (the module, by default), phpunit runs its `tests/src/Unit` and `tests/src/Kernel` directories, including submodules', and prints how many other test classes it left out. A test file, or a directory inside `tests/src/`, runs as given. See [TROUBLESHOOTING.md](TROUBLESHOOTING.md#functional-tests-dont-run-against-a-build).
 - **parallel-lint** runs the build's parallel-lint on the variant's PHP, with the same arguments as `ddev parallel-lint`. It checks your live files, not the build: parallel-lint doesn't follow symlinks, and the build's module folder is made of them. CI likewise runs it in a real clone of the module.
 
 **Doing it by hand.** `run` sets two variables that `ddev parallel-lint`, `ddev phpstan` and `ddev phpunit` read. You can also set them yourself, for example under `web_environment` or with `ddev exec`:
@@ -619,6 +631,13 @@ Other extensions are left alone:
 
 If a `phpstan.neon` in your project or module is used, these extensions are not switched off. That config decides what runs.
 
+### Stylelint and CI
+
+Two differences from CI's `stylelint` job are known, and kept:
+
+- **Which files.** CI runs `stylelint ./**/*.css` from the module's folder, unquoted, in a shell without `globstar`. There `**` matches like `*`, so CI checks only CSS files exactly one directory down (`css/*.css`), and misses CSS at the module's top level and further down (a submodule's `modules/foo/css/*.css`, say). If nothing matches, stylelint gets the pattern itself and does search every directory. `ddev stylelint` and `ddev checks` pass the pattern quoted, so stylelint always searches every directory. They can therefore report problems in files CI never checks. Checking them is deliberate: they ship with the module.
+- **Which rules.** Without core's JavaScript dependencies (`ddev core-js-install`), the bundled fallback config runs the latest `stylelint-config-standard`. CI runs the version core's `yarn.lock` pins, with core's `.stylelintrc.json`. Newer rules such as `selector-no-invalid` can fail locally where CI passes. Run `ddev core-js-install` to use core's.
+
 ### Ignoring files
 
 Most tools support an ignore file in the project root:
@@ -702,21 +721,25 @@ The bundled fallback configs use globally installed plugins. If you are pointing
 
 **Updating the add-on doesn't seem to take effect**
 
-`ddev add-on get` will not overwrite a project file that lacks the `#ddev-generated` marker, since that's how it tells apart its own generated files from ones you've customized. If a file was ever installed by a version of this add-on before that marker was added to it (this happened historically for `web-build/Dockerfile`, `.eslintrc.json`, and `.prettierrc.json`), later updates to that file will silently be skipped forever, even though every other file updates normally. `ddev add-on get` reports this case explicitly:
+`ddev add-on get` will not overwrite a project file that lacks the `#ddev-generated` marker, since that's how it tells apart its own generated files from ones you've customized. If a file was ever installed by a version of this add-on before that marker was added to it (this happened historically for `.eslintrc.json` and `.prettierrc.json`), later updates to that file will silently be skipped forever, even though every other file updates normally. `ddev add-on get` reports this case explicitly:
 
 ```
-NOT overwriting .ddev/web-build/Dockerfile. The #ddev-generated signature was not found in the file, so it will not be overwritten.
+NOT overwriting .ddev/module-developer/config/.eslintrc.json. The #ddev-generated signature was not found in the file, so it will not be overwritten.
 ```
 
 If you see this message, remove the affected file and reinstall so it gets rebuilt with the marker in place, then rebuild the container:
 
 ```sh
-rm .ddev/web-build/Dockerfile
+rm .ddev/module-developer/config/.eslintrc.json
 ddev add-on get mandclu/ddev-module-developer
 ddev restart
 ```
 
 Once reinstalled, the file carries the marker and future updates apply automatically.
+
+The add-on's image steps are now in `.ddev/web-build/Dockerfile.module-developer`. Older versions installed them as `.ddev/web-build/Dockerfile`, which `ddev add-on get` now moves out of the way (see [TROUBLESHOOTING.md](TROUBLESHOOTING.md#the-add-ons-old-web-builddockerfile)).
+
+More problems specific to CI variants, such as a PHP version missing from the web container, Functional tests and the module-developer volume, are covered in [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
 
 **PHPStan cannot find Drupal classes**
 

@@ -825,6 +825,21 @@ git submodule update --init
   pointing at TROUBLESHOOTING.md. `ddev variants run` calls a preflight
   refusal a failed build and points at a `build.log` that doesn't exist
   (only `stamp.json` is written).
+- **Revisit: a templates ref spelled differently makes builds stale.** A
+  build's `inputs.templates` is the ref as written
+  (`project/gitlab_templates@<ref>`), so switching between branches that
+  name the same templates commit differently reads as stale. Seen
+  2026-12-09 with Smart Date: its MR branch pins
+  `ref: '36d594cc8b6f87c47685cbcdd5e5629b07c795ab'` and 4.3.x uses
+  `default-ref`, which resolves to that same commit, so every build on 4.3.x
+  said `stale build — templates project/gitlab_templates@36d594cc… →
+  project/gitlab_templates@default-ref`, and `ddev checks` offered to
+  rebuild them all. The upstream files and scripts are identical, and the
+  script hashes are already compared separately. A fix might compare the
+  commit each ref resolves to (or only the hashes of the downloaded
+  upstream files and scripts) instead of the name, and still say which ref
+  is used. Offline, a name that can't be resolved should keep today's
+  behaviour.
 - A MySQL 8 sidecar for exact database parity.
 - Previous major's PHP 8.1, expected to resolve itself when upstream moves to
   Drupal 12.

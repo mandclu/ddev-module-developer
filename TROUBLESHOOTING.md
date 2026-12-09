@@ -7,7 +7,7 @@ project's configuration; each one says what it changes. General problems
 [Troubleshooting in the README](README.md#troubleshooting).
 
 - [A variant needs a PHP version the web container doesn't have](#a-variant-needs-a-php-version-the-web-container-doesnt-have)
-- [Functional tests don't run against a build](#functional-tests-dont-run-against-a-build)
+- [FunctionalJavascript tests don't run against a build](#functionaljavascript-tests-dont-run-against-a-build)
 - [A build's tests use SQLite instead of the database server](#a-builds-tests-use-sqlite-instead-of-the-database-server)
 - [The module-developer volume isn't writable](#the-module-developer-volume-isnt-writable)
 - [The add-on's old web-build/Dockerfile](#the-add-ons-old-web-builddockerfile)
@@ -56,46 +56,72 @@ PHP versions. Replace `8.1` with the version the note names. Upstream stops
 packaging a PHP version some time after its end of life (8.1's was December
 2025), after which this no longer works.
 
-## Functional tests don't run against a build
+## FunctionalJavascript tests don't run against a build
 
 Against a variant build (`ddev variants run <variant> phpunit`, the variant
-PHPUnit lines of `ddev checks`, `ddev checks --fresh-current`), only Unit and
-Kernel tests run. Functional and
-FunctionalJavascript tests need the codebase served over HTTP, and nothing
-serves a build yet. You see:
+PHPUnit lines of `ddev checks`, `ddev checks --fresh-current`), every test
+type runs, Functional tests included: phpunit serves the build with PHP's
+built-in server for the run (see
+[The build's web server](README.md#the-builds-web-server)).
+FunctionalJavascript tests also need a browser, and without one they are
+left out. You see:
 
 ```
-Not run against a build: 9 test classes in Functional, FunctionalJavascript (they need a web server; see TROUBLESHOOTING.md in ddev-module-developer).
+Not run against a build: 5 FunctionalJavascript test classes (they need Selenium: 'ddev add-on get ddev/ddev-selenium-standalone-chrome && ddev restart'; see TROUBLESHOOTING.md in ddev-module-developer).
 ```
 
 and in `ddev checks`, after each build's PHPUnit line:
 
 ```
-  -  PHPUnit Functional, FunctionalJavascript (current build)  (not run — 9 test classes need a web server; see TROUBLESHOOTING.md)
-  -  PHPUnit Functional, FunctionalJavascript (next minor)  (not run — 9 test classes need a web server; see TROUBLESHOOTING.md)
+  -  PHPUnit FunctionalJavascript (current build)  (not run — 5 test classes need Selenium: 'ddev add-on get ddev/ddev-selenium-standalone-chrome && ddev restart'; see TROUBLESHOOTING.md)
 ```
 
-CI runs them, so a passing local run doesn't mean they pass in CI. Until
-builds can be served (planned), run them against your site, which DDEV does
-serve:
+CI runs them, so a passing local run doesn't mean they pass in CI.
 
-```sh
-ddev phpunit web/modules/custom/mymodule/tests/src/Functional
-```
-
-**FunctionalJavascript tests** also need a browser. Add DDEV's Selenium
-add-on, which runs headless Chrome in its own container and sets
-`SIMPLETEST_BASE_URL` and `MINK_DRIVER_ARGS_WEBDRIVER` in the web container
-for you:
+**Add DDEV's Selenium add-on.** It runs headless Chrome in a container of
+its own (`selenium-chrome`) and sets `MINK_DRIVER_ARGS_WEBDRIVER` (and
+`SIMPLETEST_BASE_URL`, for your site) in the web container. This changes
+your project: it adds the add-on's files to `.ddev/` and a container to the
+project.
 
 ```sh
 ddev add-on get ddev/ddev-selenium-standalone-chrome
 ddev restart
-ddev phpunit web/modules/custom/mymodule/tests/src/FunctionalJavascript
 ```
 
-Your site's core and PHP may differ from CI's. `ddev checks` lists the
-differences under `── Environment vs CI ──`.
+**What a run against a build then sets.** FunctionalJavascript tests run
+whenever the WebDriver named in `MINK_DRIVER_ARGS_WEBDRIVER` (its URL, the
+third element) answers `<url>/status`. For the run:
+
+- `SIMPLETEST_BASE_URL` is `http://web:<port>/web`: the build's server, under
+  the web root as in CI. The browser in the Selenium container loads it
+  there too, since `web` is the web container's name on the project's
+  network.
+- `MINK_DRIVER_ARGS_WEBDRIVER` gets CI's browser options (your module's, when
+  its `.gitlab-ci.yml` sets the variable; else CI's default, or its legacy
+  options for core 11.0 and earlier), with the add-on's WebDriver URL. The
+  add-on's own Chrome options apply to your site's runs only. The run prints
+  the value it uses.
+- `BROWSERTEST_OUTPUT_DIRECTORY` is the build's
+  `web/sites/simpletest/browser_output`, and the add-on's
+  `BROWSERTEST_OUTPUT_BASE_URL` is unset.
+
+**When the WebDriver doesn't answer**, the line says so instead:
+
+```
+  -  PHPUnit FunctionalJavascript (next minor)  (not run — 5 test classes need a WebDriver; the one at http://selenium-chrome:4444/wd/hub (MINK_DRIVER_ARGS_WEBDRIVER) isn't answering; see TROUBLESHOOTING.md)
+```
+
+Check that the container runs (`ddev describe` lists `selenium-chrome`), and
+that both directions work, while a run is in progress (the port is in its
+`Serving the build at …` line):
+
+```sh
+ddev exec curl -s http://selenium-chrome:4444/status
+ddev exec -s selenium-chrome curl -sI http://web:<port>/web/
+```
+
+To watch the browser, open the add-on's noVNC page with `ddev launch :7900`.
 
 ## A build's tests use SQLite instead of the database server
 

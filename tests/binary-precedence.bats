@@ -231,7 +231,9 @@ _site_shims() {
   assert_line "ARGS:--bootstrap=${FAKE_BUILD}/current/web/core/tests/bootstrap.php --display-all-issues ${FAKE_BUILD}/current/${FAKE_MODULE}"
   # The developer's SIMPLETEST_DB and base URL are for the site only.
   assert_line "SIMPLETEST_DB:mysql://db:db@db/variant_clean_module__current"
-  assert_line "SIMPLETEST_BASE_URL:unset"
+  # The base URL is the build's own server, under /web as in CI.
+  assert_line --regexp "^SIMPLETEST_BASE_URL:http://web:[0-9]+/web$"
+  refute_output --partial "site.example"
   assert_line "BROWSERTEST_OUTPUT_DIRECTORY:${FAKE_BUILD}/current/web/sites/simpletest/browser_output"
   assert_output --regexp "Testing the current build with the (MariaDB|MySQL) [0-9.]+ database variant_clean_module__current"
   ddev exec "mysql --no-defaults -h db -u root --password=root -e 'DROP DATABASE IF EXISTS variant_clean_module__current'"
@@ -262,14 +264,14 @@ _core_config() {
 
 _module_tests() {
   local d
-  for d in tests/src/Unit tests/src/Kernel tests/src/Functional modules/sub/tests/src/Kernel; do
+  for d in tests/src/Unit tests/src/Kernel tests/src/Functional tests/src/FunctionalJavascript modules/sub/tests/src/Kernel; do
     mkdir -p "${FAKE_MODULE}/${d}"
     printf '<?php\n' > "${FAKE_MODULE}/${d}/Some${d##*/}Test.php"
   done
   ddev mutagen sync >/dev/null 2>&1 || true
 }
 
-@test "build: phpunit runs core's phpunit.xml.dist limited to Unit and Kernel, with run-tests.sh's 11.5 deprecation flags" {
+@test "build: phpunit runs core's phpunit.xml.dist limited to the module's tests, with run-tests.sh's 11.5 deprecation flags" {
   _module_tests
   fake_build current
   _core_config current 11.5.0-dev
@@ -277,12 +279,12 @@ _module_tests() {
   assert_success
   assert_line --regexp "^ARGS:--configuration=${FAKE_BUILD}/current/web/core/\.module-developer-phpunit-[A-Za-z0-9]+\.xml --bootstrap=${FAKE_BUILD}/current/web/core/tests/bootstrap.php --display-all-issues --fail-on-deprecation --fail-on-phpunit-deprecation\$"
   # Core's config as it is (its <source> reports @trigger_error deprecations),
-  # with one suite of the module's Unit and Kernel directories.
+  # with one suite of the module, less its FunctionalJavascript tests (the
+  # test project has no WebDriver).
   assert_output --partial '<source ignoreSuppressionOfDeprecations="true">'
-  assert_output --partial "<testsuite name=\"module-developer\"><directory>${FAKE_BUILD}/current/${FAKE_MODULE}/modules/sub/tests/src/Kernel</directory><directory>${FAKE_BUILD}/current/${FAKE_MODULE}/tests/src/Kernel</directory><directory>${FAKE_BUILD}/current/${FAKE_MODULE}/tests/src/Unit</directory></testsuite>"
+  assert_output --partial "<testsuite name=\"module-developer\"><directory>${FAKE_BUILD}/current/${FAKE_MODULE}</directory><exclude>${FAKE_BUILD}/current/${FAKE_MODULE}/tests/src/FunctionalJavascript</exclude></testsuite>"
   refute_output --partial '<testsuite name="unit">'
-  refute_output --partial "tests/src/Functional</directory>"
-  assert_output --partial "Not run against a build: 1 test classes in Functional (they need a web server"
+  assert_output --partial "Not run against a build: 1 FunctionalJavascript test classes (they need Selenium"
   assert_line "SYMFONY_DEPRECATIONS_HELPER:unset"
   run ddev exec "ls -A ${FAKE_BUILD}/current/web/core"
   refute_output --partial ".module-developer-phpunit-"
@@ -328,16 +330,16 @@ core-pattern"
   assert_line --regexp "^ARGS:--bootstrap=[^ ]+ --display-all-issues --configuration=mine.xml ${FAKE_BUILD}/current/${FAKE_MODULE}\$"
 }
 
-@test "build: a module with only Functional tests runs nothing and says so" {
-  mkdir -p "${FAKE_MODULE}/tests/src/Functional"
-  printf '<?php\n' > "${FAKE_MODULE}/tests/src/Functional/OnlyTest.php"
+@test "build: a module with only FunctionalJavascript tests and no WebDriver runs nothing and says so" {
+  mkdir -p "${FAKE_MODULE}/tests/src/FunctionalJavascript"
+  printf '<?php\n' > "${FAKE_MODULE}/tests/src/FunctionalJavascript/OnlyTest.php"
   ddev mutagen sync >/dev/null 2>&1 || true
   fake_build current
   _core_config current 11.5.0-dev
   run in_container_run "${FAKE_MODULE}" "" variants run current phpunit
   assert_success
-  assert_output --partial "Not run against a build: 1 test classes in Functional"
-  assert_output --partial "There are no Unit or Kernel tests to run."
+  assert_output --partial "Not run against a build: 1 FunctionalJavascript test classes"
+  assert_output --partial "There are no other tests to run."
   refute_output --partial "BUILD_PHPUNIT"
 }
 

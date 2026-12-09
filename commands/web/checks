@@ -748,22 +748,25 @@ _build_check() {
 }
 
 # Record the `-` line for the test classes a build's phpunit run leaves out
-# (only Unit and Kernel tests run against a build: no web server serves it,
-# and CI runs the rest), with "<suffix>" as the label's build part. The same
-# count phpunit makes for TARGET. It runs TARGET as given when it is inside a
-# tests/src/ directory, and runs everything the module's own
-# phpunit.xml(.dist) says when it has one.
+# (FunctionalJavascript, when no WebDriver answers; see
+# ddev_module_developer_webdriver), with "<suffix>" as the label's build
+# part. The same count phpunit makes for TARGET. It runs TARGET as given when
+# it is inside a tests/src/FunctionalJavascript directory, and runs
+# everything the module's own phpunit.xml(.dist) says when it has one.
 _not_run_line() {
   local count="" types="" root
+  # Checked here, so the reason is set in this shell, not only in the
+  # command substitution below.
+  ddev_module_developer_webdriver || true
   root="$(ddev_module_developer_variants_module_root "${TARGET}")"
   if [ ! -f "${root}/phpunit.xml" ] && [ ! -f "${root}/phpunit.xml.dist" ]; then
     case "$(realpath -m "${TARGET}")/" in
-      */tests/src/*) ;;
+      */tests/src/FunctionalJavascript/*) ;;
       *) read -r count types <<<"$(ddev_module_developer_tests_not_run "${TARGET}")" ;;
     esac
   fi
   if [ -n "${count}" ]; then
-    results+=("  -  PHPUnit ${types} (${1})  (not run — ${count} test classes need a web server; see TROUBLESHOOTING.md)")
+    results+=("  -  PHPUnit ${types} (${1})  (not run — ${count} test classes ${DDEV_MODULE_DEVELOPER_WEBDRIVER_WHY}; see TROUBLESHOOTING.md)")
     skip_count=$((skip_count + 1))
   fi
 }

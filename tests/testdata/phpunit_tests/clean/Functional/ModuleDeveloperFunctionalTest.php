@@ -8,7 +8,7 @@ use Drupal\Tests\BrowserTestBase;
 use PHPUnit\Framework\Attributes\Group;
 
 /**
- * A Functional test: counted, but not run against a build.
+ * A Functional test: runs against a build, on PHP's built-in server.
  */
 #[Group('clean_module')]
 class ModuleDeveloperFunctionalTest extends BrowserTestBase {

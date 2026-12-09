@@ -1082,6 +1082,35 @@ ddev_module_developer_variant_phpunit_var() {
   ddev_module_developer_ci_versions_var "" "${name}"
 }
 
+# CI's browser for FunctionalJavascript tests: main.yml's .test-variables
+# (read at default-ref commit 36d594cc) define both values, and
+# .phpunit-webdriver-variables uses the legacy one for core up to 11.0, the
+# default one otherwise, only when MINK_DRIVER_ARGS_WEBDRIVER is blank. The
+# URLs are CI's service hosts; locally the WebDriver's URL replaces them.
+_MDV_MINK_DEFAULT='["chrome", {"browserName":"chrome", "goog:chromeOptions":{"w3c": true, "args":["--no-sandbox","--ignore-certificate-errors", "--allow-insecure-localhost", "--headless", "--dns-prefetch-disable"]}}, "http://selenium:4444"]'
+_MDV_MINK_LEGACY='["chrome", {"browserName":"chrome","goog:chromeOptions":{"args":["--disable-dev-shm-usage","--disable-gpu","--headless","--dns-prefetch-disable"]}}, "http://localhost:9515"]'
+
+# Print the MINK_DRIVER_ARGS_WEBDRIVER for FunctionalJavascript tests against
+# the build set up by ddev_module_developer_variant_use: CI's (the variant's
+# phpunit job's MINK_DRIVER_ARGS_WEBDRIVER from <ci yml>, else main.yml's
+# value for <installed core>), with its URL (third element) replaced by <url>.
+# A value that isn't a JSON array is printed as it is.
+#
+# Usage: ddev_module_developer_variant_webdriver_args <ci yml> <installed core> <url>
+ddev_module_developer_variant_webdriver_args() {
+  local yml="$1" core="$2" url="$3" args
+  args="$(ddev_module_developer_variant_phpunit_var "${yml}" "${DDEV_MODULE_DEVELOPER_BUILD_VARIANT}" MINK_DRIVER_ARGS_WEBDRIVER)"
+  if [ -z "${args}" ]; then
+    if [[ ${core} =~ ^(8|9|10|11\.0) ]]; then
+      args="${_MDV_MINK_LEGACY}"
+    else
+      args="${_MDV_MINK_DEFAULT}"
+    fi
+  fi
+  printf '%s' "${args}" | jq -ce --arg url "${url}" 'if type == "array" then .[2] = $url else error end' 2>/dev/null \
+    || printf '%s\n' "${args}"
+}
+
 # Print the database <variant>'s phpunit runs use, as "<engine> <version>"
 # (sqlite -, or the db server's), for <ci yml>'s _TARGET_DB_TYPE. Nothing when
 # it isn't SQLite and DDEV_DATABASE isn't set.

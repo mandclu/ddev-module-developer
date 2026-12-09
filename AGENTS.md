@@ -21,6 +21,7 @@ module-developer/
                     # ci-versions.sh — resolves CI variant versions (sourced by `variants`)
                     # variants.sh — builds variant codebases in the volume (sourced by `variants`)
                     # phpunit-config.php — core's phpunit.xml.dist limited to given tests
+                    # php-server-router.php — serves a build's web root under /<web root>/
   scripts/          # remove-volume.sh — run on the host by removal_actions
 web-build/
   Dockerfile.module-developer  # Installs all tools at container-build time (a DDEV Dockerfile.* snippet)
@@ -384,9 +385,11 @@ network costs about 2s at most. A cached run adds about 0.15s.
   `_variant_jobs phpunit` (so after the site PHPUnit), is above 0: the
   site's gate, chosen by the maintainer for variants too (CI has none).
   Variant phpunit results don't gate each other. Each phpunit run is
-  followed by `_not_run_line <variant label>` (`-  PHPUnit <types>
-  (<variant>)  (not run — N test classes need a web server; …)`, the same
-  helper the current build's line uses) and adds the variant to
+  followed by `_not_run_line <variant label>` (`-  PHPUnit
+  FunctionalJavascript (<variant>)  (not run — N test classes need
+  Selenium: …)`, or `need a WebDriver; the one at <url> … isn't answering`,
+  from `DDEV_MODULE_DEVELOPER_WEBDRIVER_WHY`; the same helper the current
+  build's line uses) and adds the variant to
   `PHPUNIT_BUILDS_RAN`, for the environment warnings.
   `-` lines never touch the counts or the exit code.
 - **Order.** `_variant_jobs phpstan` runs after `_variant_rebuilds`, so
@@ -492,11 +495,13 @@ failure.
   `OPT_IN_TEST_CURRENT=0`, PHP Lint still runs on the build (CI's
   `composer-lint` still `needs: [composer]`). The "preceding checks failed"
   gate stays. With a build, Phase 3's site bootstrap and mink checks are
-  skipped, because phpunit's build branch checks the build's own. Only Unit
-  and Kernel tests run against the build; when
-  `ddev_module_developer_tests_not_run "${TARGET}"` finds others, one
-  `-  PHPUnit <types> (current build)  (not run — N test classes need a web
-  server; …)` line follows, counted in `skip_count`.
+  skipped, because phpunit's build branch checks the build's own. Every
+  test type runs against the build (see "The build's web server" under
+  "Running against a variant build"), FunctionalJavascript only when a
+  WebDriver answers; when `ddev_module_developer_tests_not_run "${TARGET}"`
+  counts FunctionalJavascript classes left out, one `-  PHPUnit
+  FunctionalJavascript (current build)  (not run — N test classes need
+  Selenium: …)` line follows, counted in `skip_count`.
 - **Environment warnings.** With a usable build,
   `ddev_module_developer_env_warnings <with_db> 1 …` leaves out PHP, core
   and the site's database; when its phpunit ran, `current` is in
@@ -657,18 +662,25 @@ PHPUnit report `@trigger_error()` deprecations from core's `includes/`
 reported).
 
 **Against a build** (no module `phpunit.xml(.dist)`), `_md_build_tests`
-turns each directory argument outside a `tests/src/` directory into its
-`tests/src/Unit` and `tests/src/Kernel` directories
-(`ddev_module_developer_unit_kernel_dirs`, `find -L`, so the build's links
-are followed), and counts the other test classes
-(`ddev_module_developer_tests_not_run`), which are reported on stderr and
-not run: nothing serves a build over HTTP. Files, and directories inside
-`tests/src/`, are kept as given. `lib/phpunit-config.php` writes a copy of
-core's config with one `module-developer` test suite of those paths, at
+keeps every existing file and directory argument. When
+`ddev_module_developer_webdriver` (init.sh) fails, it also excludes the
+`tests/src/FunctionalJavascript` directories below each directory that isn't
+in one itself (`ddev_module_developer_js_test_dirs`, `find -L`, so the
+build's links are followed), and counts their classes
+(`ddev_module_developer_test_count <dir> js`), which are reported on stderr
+with `DDEV_MODULE_DEVELOPER_WEBDRIVER_WHY` and not run.
+`lib/phpunit-config.php` writes a copy of core's config with one
+`module-developer` test suite of those paths and `<exclude>`s (its
+`--exclude=<dir>` arguments), at
 `<build>/<web>/core/.module-developer-phpunit-XXXXXX.xml` (next to the
 original, so its relative paths resolve; removed by an EXIT trap). PHPUnit
-gets no path arguments, so this works with PHPUnit 9 too. With only other
-tests, nothing runs (exit 0). A module `.deprecation-ignore.txt` is merged
+gets no path arguments, so this works with PHPUnit 9 too. With only
+FunctionalJavascript tests left out, nothing runs (exit 0).
+`ddev_module_developer_webdriver` reads the URL (third element) from the
+web container's `MINK_DRIVER_ARGS_WEBDRIVER` with `jq` and needs
+`<url>/status` to answer within 2s (Decisions: any WebDriver, not only the
+Selenium add-on's service; checked once per process, so `checks` calls it
+in its own shell before the command substitution that counts). A module `.deprecation-ignore.txt` is merged
 with core's at the build root (CI's `cat … >>`), replacing the link to it.
 
 
@@ -1071,15 +1083,58 @@ exit code passes straight through. Nothing here builds.
   slashes = absolute; a relative SQLite path would resolve from the working
   directory) only when `_TARGET_DB_TYPE` is `sqlite`; otherwise the
   build's own database on the db server (see "Build databases" below).
-  `SIMPLETEST_BASE_URL` is unset and `BROWSERTEST_OUTPUT_DIRECTORY` is the
-  build's (CI's value). The site's are never used. For `next-major`,
+  `SIMPLETEST_BASE_URL` is the build's server (below),
+  `BROWSERTEST_OUTPUT_DIRECTORY` is the build's (CI's value, emptied at the
+  start of the run) and `BROWSERTEST_OUTPUT_BASE_URL` (the Selenium add-on
+  sets it to the site) is unset. The site's are never used. For `next-major`,
   `ddev_module_developer_variant_amend_next_major` and then
   `ddev_module_developer_variant_amend_dependents` run first (CI's
   `phpunit (next major)` has both anchors). One EXIT trap
-  (`_md_build_cleanup`: the temp config, and the rewrite's restore) covers
-  every path; INT and TERM exit through it, so nothing in the build branch
-  `exec`s (`_md_build_run` runs phpunit and exits with its code). `phpunit`
-  runs with `set -eu`, so the library calls are wrapped in `set +eu`.
+  (`_md_build_cleanup`: the server, the temp config, and the rewrite's
+  restore) covers every path; INT and TERM exit through it, so nothing in
+  the build branch `exec`s (`_md_build_run` starts the server, runs phpunit
+  and exits with its code). `phpunit` runs with `set -eu`, so the library
+  calls are wrapped in `set +eu`.
+- **The build's web server** (phpunit's build branch; CI's
+  `.setup-webserver` serves `$CI_PROJECT_DIR` with Apache, and
+  `SIMPLETEST_BASE_URL: http://localhost/$_WEB_ROOT`, so the base path is
+  `/<web root>/`; Decisions: the subdirectory, as CI). `_md_server_start`,
+  from `_md_build_run`, runs `[setpriv --pdeathsig TERM] <PHP_CMD> -S
+  0.0.0.0:<port> -t <build> <lib>/php-server-router.php` in the background
+  with `MODULE_DEVELOPER_SERVER_WEB_ROOT=<web root>` and
+  `PHP_CLI_SERVER_WORKERS` (default 4). The router redirects `/<web root>`
+  to `/<web root>/` (301, as Apache's DirectorySlash does: Drupal computes
+  a base path of "" for `/web`), answers anything else outside it with a 404
+  *page*, leaves existing files to the server, and otherwise does what
+  core's `.ht.router.php` does with the prefix (`SCRIPT_NAME
+  /web/index.php`). Both matter for FunctionalJavascript: core's
+  `initFrontPage()` loads the base URL (no slash) and then sets its cookie,
+  and for an empty 404 Chrome shows its own error page, of another origin,
+  so every test failed with `invalid cookie domain` (verified on Smart
+  Date). The built-in server logs only `Accepted`/`Closing` for requests
+  its router handles, not their paths. The port is `20000 + RANDOM % 10000`, up to 10 tries:
+  the bind is atomic and a taken port makes PHP exit at once, so it waits
+  until `curl http://127.0.0.1:<port>/` answers or the process is gone.
+  Then `SIMPLETEST_BASE_URL=http://web:<port>/<web root>`: `web` is the web
+  container's name on the project network, which the Selenium container
+  resolves too (verified: both reach it; no firewall). Verified on Smart
+  Date: identical results with 1, 2, 4 and 8 workers. The workers die with
+  the server's main process, even on SIGKILL, so only that one is killed
+  (`_md_server_kill`, TERM then `wait`). When the script itself is
+  SIGKILLed, no trap runs; `--pdeathsig` then makes the kernel send the
+  server TERM. A non-interactive shell's background job ignores SIGINT, so
+  Ctrl-C reaches the server only through the trap. Output goes to
+  `.module-developer/php-server-XXXXXX.log`, moved to `php-server.log`
+  when it stops (CI keeps Apache's logs).
+- **The browser.** With `ddev_module_developer_webdriver`,
+  `ddev_module_developer_variant_webdriver_args <ci yml> <core> <url>`
+  (variants.sh) gives `MINK_DRIVER_ARGS_WEBDRIVER`: the variant's phpunit
+  job's (`ddev_module_developer_variant_phpunit_var`), else main.yml's
+  `MINK_DRIVER_ARGS_WEBDRIVER_DEFAULT`, or `_LEGACY` for core matching
+  `^(8|9|10|11\.0)` (`.phpunit-webdriver-variables`, read at 36d594cc;
+  both copied into `_MDV_MINK_*`), with its third element set to the local
+  WebDriver's URL (Decisions: CI's options, the add-on's URL). A value
+  that isn't a JSON array is used as is.
 - **Build databases** (`variants.sh`, Decisions: option B). CI's
   `.simpletest-db` gives each phpunit job a fresh database container.
   `ddev_module_developer_variant_db <ci yml>` (from phpunit's build branch)

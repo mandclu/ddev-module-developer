@@ -147,7 +147,7 @@ Result: passed  (1 skipped, 6 passed)
 
 `ddev checks` exits 0 when every check passes or every failure is a warning (`⚠`), and 1 when any check fails hard (`✗`). As in CI, most lint failures are warnings by default; see [Warnings and allow_failure](#warnings-and-allow_failure) and `--strict`.
 
-If your `.gitlab-ci.yml` opts into CI variants (`OPT_IN_TEST_NEXT_MINOR` and so on), the summary also has a line for each variant's PHPStan and PHPUnit jobs. A variant you have built with `ddev variants build` gets real PHPStan and PHPUnit runs against its build, with CI's `allow_failure` for each job (PHPUnit runs Unit and Kernel tests, on a database of the build's own). When a build is stale or missing, `ddev checks` first asks whether to rebuild it (see [Stale and never-built builds](#stale-and-never-built-builds)). The others are `-` lines, which never change the exit code. `OPT_IN_TEST_CURRENT: "0"` skips the site PHPStan and PHPUnit. See [Variants in `ddev checks`](#variants-in-ddev-checks).
+If your `.gitlab-ci.yml` opts into CI variants (`OPT_IN_TEST_NEXT_MINOR` and so on), the summary also has a line for each variant's PHPStan and PHPUnit jobs. A variant you have built with `ddev variants build` gets real PHPStan and PHPUnit runs against its build, with CI's `allow_failure` for each job (PHPUnit runs on a database and a web server of the build's own; FunctionalJavascript tests need the Selenium add-on). When a build is stale or missing, `ddev checks` first asks whether to rebuild it (see [Stale and never-built builds](#stale-and-never-built-builds)). The others are `-` lines, which never change the exit code. `OPT_IN_TEST_CURRENT: "0"` skips the site PHPStan and PHPUnit. See [Variants in `ddev checks`](#variants-in-ddev-checks).
 
 Just before the summary, `ddev checks` warns when your site's PHP, Drupal core or database differ from what CI uses, since local results may then differ from CI's. See [Environment warnings](#environment-warnings).
 
@@ -326,7 +326,7 @@ The three results say they came from the build, with its Drupal core and PHP:
   ✓  Stylelint
   ✓  CSpell
   ✓  PHPUnit (current build · 11.4.14 · PHP 8.3)
-  -  PHPUnit Functional, FunctionalJavascript (current build)  (not run — 9 test classes need a web server; see TROUBLESHOOTING.md)
+  -  PHPUnit FunctionalJavascript (current build)  (not run — 5 test classes need Selenium: 'ddev add-on get ddev/ddev-selenium-standalone-chrome && ddev restart'; see TROUBLESHOOTING.md)
 ```
 
 They run as [`ddev variants run current <tool>`](#running-tools-against-a-build) does, with the usual allow_failure rules. PHPUnit uses the current build's own database (see [Build databases](#build-databases)), so the [environment warnings](#environment-warnings) compare that database with CI's.
@@ -334,7 +334,7 @@ They run as [`ddev variants run current <tool>`](#running-tools-against-a-build)
 - **A build that fails, or can't be made, makes all three `✗`**, whatever allow_failure says, and `ddev checks` exits 1. That includes a failed Composer step, the Drupal GitLab Templates being unavailable, a PHP version the web container doesn't have, and no module at the path. The reason is in the summary (`✗  PHPStan (current build)  (build failed — composer install failed)`), and the last lines of the build's output are printed. An earlier good build isn't removed when a new one can't start, but it isn't used either.
 - `SKIP_COMPOSER_LINT`, `SKIP_PHPSTAN`, `SKIP_PHPUNIT` and `OPT_IN_TEST_CURRENT: "0"` skip the same checks as without the flag. When all three are skipped, nothing is built. With `OPT_IN_TEST_CURRENT: "0"`, PHP Lint still runs on the build, as CI's `composer-lint` still runs on its current build.
 - PHPUnit is still skipped after a hard failure in an earlier check.
-- Only Unit and Kernel tests run against the build, because nothing serves it over HTTP. When the module has other tests (Functional, FunctionalJavascript), one `-` line says how many weren't run; it counts as skipped. CI runs them, so run them against your site with `ddev phpunit`. See [TROUBLESHOOTING.md](TROUBLESHOOTING.md#functional-tests-dont-run-against-a-build).
+- Every test type runs against the build, Functional tests on [a server of its own](#the-builds-web-server). FunctionalJavascript tests need a browser too, so without the [Selenium add-on](TROUBLESHOOTING.md#functionaljavascript-tests-dont-run-against-a-build) they are left out, and one `-` line says how many; it counts as skipped.
 - `--bonus` checks and the variant lines are unchanged.
 
 Building needs the network the first time; later builds use Composer's cache. `--fresh-current` builds without asking; otherwise `ddev checks` builds only the variants you agree to at its [prompt](#stale-and-never-built-builds). To make it the default, set `MODULE_DEVELOPER_FRESH_CURRENT=1` under `web_environment` (in any of the files listed under [Strict mode](#strict-mode)), then run `ddev restart`. `--no-fresh-current` turns it off for one run; a flag always beats the variable.
@@ -521,11 +521,11 @@ How each tool runs:
 - **phpstan** runs as CI's phpstan jobs do: from the module's folder in the build, as `php8.x vendor/bin/phpstan analyse <path> --autoload-file=<build>/vendor/autoload.php`. PHPStan finds your module's own `phpstan.neon`, `phpstan.neon.dist` or `phpstan.dist.neon` there. Without one, the add-on's copy of CI's default config is used. The site's root `phpstan.neon` doesn't apply, and nothing is added or switched off (see [PHPStan extensions your site has but CI doesn't](#phpstan-extensions-your-site-has-but-ci-doesnt)), because the build has only the extensions CI has.
 
   For **next major**, CI's `phpstan (next major)` and `phpunit (next major)` jobs first claim compatibility: in every `*.info.yml` of the module (submodules included), a `core_version_requirement` that doesn't already contain `^<next major>` becomes `core_version_requirement: ^<next major>` (`^12` today). The same happens here, on copies in the build. The links to those files (and to the directories on their way) are replaced with patched copies for the run and put back afterwards, also when phpstan fails or is interrupted, and a run that was killed is undone by the next one. Your files are never changed. The files it changed are listed before the tool's output.
-- **phpunit** runs from the build root, with the build's `web/core/tests/bootstrap.php`. If your module has its own `phpunit.xml` or `phpunit.xml.dist`, a copy of it at the build root is used, so its relative paths resolve from there, as in CI. The copy is removed afterwards. Otherwise phpunit runs as CI's default job does, through `run-tests.sh`: with the build's core `phpunit.xml.dist` and its core version's deprecation flags (see [PHPUnit prerequisites](#phpunit-prerequisites)), and with your module's `.deprecation-ignore.txt`, if it has one, merged with core's at the build root, as CI merges them. Your site's `phpunit.xml`, `SIMPLETEST_DB` and `SIMPLETEST_BASE_URL` don't apply: Kernel tests use the build's own database (see [Build databases](#build-databases)), and the first line of output says which.
+- **phpunit** runs from the build root, with the build's `web/core/tests/bootstrap.php`. If your module has its own `phpunit.xml` or `phpunit.xml.dist`, a copy of it at the build root is used, so its relative paths resolve from there, as in CI. The copy is removed afterwards. Otherwise phpunit runs as CI's default job does, through `run-tests.sh`: with the build's core `phpunit.xml.dist` and its core version's deprecation flags (see [PHPUnit prerequisites](#phpunit-prerequisites)), and with your module's `.deprecation-ignore.txt`, if it has one, merged with core's at the build root, as CI merges them. Your site's `phpunit.xml`, `SIMPLETEST_DB` and `SIMPLETEST_BASE_URL` don't apply: tests use the build's own database (see [Build databases](#build-databases)) and its own [web server](#the-builds-web-server), and the first lines of output say which.
 
   For **next major**, phpunit also makes CI's second change: when `_LENIENT_ALLOW_LIST` is set and `_PHPUNIT_LENIENT_COMPATIBILITY` is `"1"` (its default), the projects on that list claim compatibility too, so they can be installed: every `*.info.yml` under the build's `web/` whose name starts with a listed project's name (`<project>[a-z_]*.info.yml`, so their submodules too), except under a `tests/` directory. Those files are the build's own (Composer installed them), so each is backed up, changed for the run and restored afterwards, in the same way.
 
-  Only **Unit and Kernel** tests run against a build: Functional and FunctionalJavascript tests need a web server, and nothing serves the build over HTTP yet. Given a directory (the module, by default), phpunit runs its `tests/src/Unit` and `tests/src/Kernel` directories, including submodules', and prints how many other test classes it left out. A test file, or a directory inside `tests/src/`, runs as given. See [TROUBLESHOOTING.md](TROUBLESHOOTING.md#functional-tests-dont-run-against-a-build).
+  **Every test type** runs against a build: Unit, Kernel, Functional (on [the build's web server](#the-builds-web-server)) and, when a WebDriver answers, FunctionalJavascript. Without one, given a directory (the module, by default), phpunit leaves out its `tests/src/FunctionalJavascript` directories, including submodules', and prints how many test classes it left out. A test file, or a directory inside `tests/src/FunctionalJavascript`, runs as given. See [TROUBLESHOOTING.md](TROUBLESHOOTING.md#functionaljavascript-tests-dont-run-against-a-build).
 - **parallel-lint** runs the build's parallel-lint on the variant's PHP, with the same arguments as `ddev parallel-lint`. It checks your live files, not the build: parallel-lint doesn't follow symlinks, and the build's module folder is made of them. CI likewise runs it in a real clone of the module.
 
 **Doing it by hand.** `run` sets two variables that `ddev parallel-lint`, `ddev phpstan` and `ddev phpunit` read. You can also set them yourself, for example under `web_environment` or with `ddev exec`:
@@ -539,6 +539,21 @@ How each tool runs:
 ddev exec 'cd web/modules/custom/mymodule && MODULE_DEVELOPER_DRUPAL_ROOT=/var/lib/module-developer/mymodule/next-minor bash /var/www/html/.ddev/commands/web/phpstan'
 ```
 
+### The build's web server
+
+CI's phpunit jobs serve the project with Apache at `http://localhost/web` (`SIMPLETEST_BASE_URL`), so Drupal's base path there is `/web/`. For each phpunit run against a build, the add-on starts PHP's built-in server instead, on the build's PHP (`php8.5` for max PHP, say, never your site's), from the build root, with the web root under `/web/` as in CI (`/<_WEB_ROOT>/`, for another web root). The first lines of output say where:
+
+```
+Serving the build at http://web:24817/web with PHP's built-in server (php8.3, 4 workers).
+```
+
+- **The port** is random, between 20000 and 29999. A port that is already taken (by another run: `ddev checks` and `ddev variants run` at once, or two modules) fails to bind, and another one is tried, so two runs never share a server.
+- **The host** is `web`, the web container's name on your project's DDEV network, and the server listens on all interfaces, so the Selenium container reaches it at the same URL.
+- **Workers.** `PHP_CLI_SERVER_WORKERS` (default 4) is how many requests it handles at once; a browser loads a page's files in parallel. Set it under `web_environment` to change it.
+- **It stops when the run ends**, also when phpunit fails or the run is interrupted (Ctrl-C); when the run is killed outright, the kernel stops it. Its log (CI keeps Apache's) is left in the build, at `.module-developer/php-server.log`.
+- **Output.** `BROWSERTEST_OUTPUT_DIRECTORY` is CI's, `web/sites/simpletest/browser_output` in the build, emptied at the start of each run. `ddev variants copy <variant> web/sites/simpletest/browser_output` copies it out to look at. The Selenium add-on's `BROWSERTEST_OUTPUT_BASE_URL` (your site's URL) doesn't apply.
+- **FunctionalJavascript** tests run when the WebDriver in the web container's `MINK_DRIVER_ARGS_WEBDRIVER` (the [Selenium add-on](TROUBLESHOOTING.md#functionaljavascript-tests-dont-run-against-a-build) sets it) answers. The browser gets CI's options: your module's `MINK_DRIVER_ARGS_WEBDRIVER`, when its `.gitlab-ci.yml` sets one (on the variant's `phpunit (…)` job, `phpunit:`, or top-level), else CI's default (its legacy one for core 11.0 and earlier), sent to the local WebDriver's URL instead of CI's.
+
 ### Build databases
 
 In CI, each phpunit job gets a fresh database container. Here, each build gets a database of its own on your project's DDEV database server, named `variant_<module>__<variant>` (`variant_mymodule__next_minor`; `current` too), so two modules' builds never share one. It is created the first time phpunit runs against the build, as the server's root user, and granted to the `db` user Drupal's tests connect as (`SIMPLETEST_DB=mysql://db:db@db/variant_mymodule__next_minor`). On PostgreSQL, `db` creates it itself (`pgsql://db:db@db/…`). Very long module names are shortened, with a hash to keep them apart.
@@ -546,6 +561,7 @@ In CI, each phpunit job gets a fresh database container. Here, each build gets a
 - **The engine is your project's**, whatever CI uses: DDEV's default MariaDB where CI's default is MySQL 8. `ddev checks` names the difference under [`── Environment vs CI ──`](#environment-warnings).
 - **`_TARGET_DB_TYPE: sqlite`** (top-level, or under `variables:` on the `phpunit` job or the variant's `phpunit (…)` job) uses SQLite inside the build instead, at CI's location, `web/sites/default/files/db.sqlite`.
 - **Your `SIMPLETEST_DB`** is for your site only; it never reaches a build.
+- **Functional tests** install a site into it with a table prefix of their own (with SQLite, a file of their own) and remove it afterwards, as in CI, so one run doesn't see another's. A test that is killed can leave its tables behind; `ddev variants clean <variant>` removes them with the database.
 - **Removal.** A database stays between runs. `ddev variants clean <variant>` drops the module's database for that variant (also when there's no build left), `--all` the module's, and `--everywhere` (with or without `--everything`) every `variant_…__<variant>` database on the server, revoking their grants too. `ddev delete` removes them with the project's database.
 - If the database can't be created (no `DDEV_DATABASE`, or the server can't be reached), the run uses SQLite in the build and warns. See [TROUBLESHOOTING.md](TROUBLESHOOTING.md#a-builds-tests-use-sqlite-instead-of-the-database-server).
 
@@ -553,7 +569,7 @@ In CI, each phpunit job gets a fresh database container. Here, each build gets a
 
 `ddev checks` reads the same opt-ins and has a line for each CI job of each opted-in variant, after the site's own job of that tool. Previous minor has no phpstan job in CI, so it gets a PHPUnit line only. It builds a variant only when you ask it to at its prompt (see [Stale and never-built builds](#stale-and-never-built-builds)), or `current` with [`--fresh-current`](#a-fresh-current-build---fresh-current). You can also build them yourself with `ddev variants build`.
 
-**PHPStan and PHPUnit run against built variants.** For a variant whose build is fresh, PHPStan and PHPUnit run against the build, exactly as [`ddev variants run <variant> phpstan`](#running-tools-against-a-build) and `… phpunit` do (next major's rewrites included; PHPUnit runs Unit and Kernel tests on the build's [own database](#build-databases)). The variant PHPStan runs come after the site's lint checks (CSpell, and the `--bonus` checks) and any builds you asked for, so the lint results come first; their lines in the summary still follow the site's PHPStan. The variant PHPUnit runs follow the site's PHPUnit. The label names the core version installed in the build:
+**PHPStan and PHPUnit run against built variants.** For a variant whose build is fresh, PHPStan and PHPUnit run against the build, exactly as [`ddev variants run <variant> phpstan`](#running-tools-against-a-build) and `… phpunit` do (next major's rewrites included; PHPUnit runs on the build's [own database](#build-databases) and [server](#the-builds-web-server)). The variant PHPStan runs come after the site's lint checks (CSpell, and the `--bonus` checks) and any builds you asked for, so the lint results come first; their lines in the summary still follow the site's PHPStan. The variant PHPUnit runs follow the site's PHPUnit. The label names the core version installed in the build:
 
 ```
   ⚠  PHPStan  (warning — allowed to fail by default, as in CI; --strict makes this ✗)
@@ -565,16 +581,16 @@ In CI, each phpunit job gets a fresh database container. Here, each build gets a
   …
   ✓  PHPUnit
   ⚠  PHPUnit (max PHP · 11.4.14 · PHP 8.5)  (warning — allowed to fail by default, as in CI)
-  -  PHPUnit Functional, FunctionalJavascript (max PHP)  (not run — 9 test classes need a web server; see TROUBLESHOOTING.md)
+  -  PHPUnit FunctionalJavascript (max PHP)  (not run — 5 test classes need Selenium: 'ddev add-on get ddev/ddev-selenium-standalone-chrome && ddev restart'; see TROUBLESHOOTING.md)
   ✓  PHPUnit (previous minor · 11.3.9 · PHP 8.3)
-  -  PHPUnit Functional, FunctionalJavascript (previous minor)  (not run — 9 test classes need a web server; see TROUBLESHOOTING.md)
+  -  PHPUnit FunctionalJavascript (previous minor)  (not run — 5 test classes need Selenium: 'ddev add-on get ddev/ddev-selenium-standalone-chrome && ddev restart'; see TROUBLESHOOTING.md)
   -  PHPUnit (previous major · ~10.0 · PHP 8.1)  (PHP 8.1 not in image)
   …
 ```
 
 - A variant result counts like any other check, with CI's `allow_failure` for that job (see [Warnings and allow_failure](#warnings-and-allow_failure)). By default the variant PHPStan jobs are warnings, as in CI, and so are max PHP's, next minor's and next major's PHPUnit; previous minor's and previous major's PHPUnit fail hard. A `✗` makes `ddev checks` exit 1. A variant PHPStan `✗`, like any hard failure, skips the site's PHPUnit.
 - Like the site's PHPUnit, the variant PHPUnit jobs are skipped after a hard failure in an earlier check, the site's PHPUnit included (`-  PHPUnit (next minor · …)  (skipped — preceding checks failed)`). CI has no such rule: there, each runs once its composer job has. One variant's PHPUnit failing doesn't skip another's.
-- Only Unit and Kernel tests run against a build. After each variant's PHPUnit, one `-` line says how many test classes weren't run, as for [`--fresh-current`](#a-fresh-current-build---fresh-current).
+- Every test type runs against a build, Functional tests on [its own server](#the-builds-web-server). Without a WebDriver, FunctionalJavascript tests don't, and after each variant's PHPUnit one `-` line says how many test classes weren't run, as for [`--fresh-current`](#a-fresh-current-build---fresh-current).
 - A stale or missing build is used only as you answer at the prompt (below). A failed build, or one being built, isn't used. Its line is a `-` that says so, for example `(build failed — composer install failed; see 'ddev variants list')`.
 - A variant CI wouldn't run says why: `(not run in CI — CORE_PREVIOUS_MINOR is blank)`, `(not run in CI — CORE_PHP_MAX equals CORE_PHP_MIN (8.3))`. `SKIP_PHPSTAN` and `SKIP_PHPUNIT` skip the variant jobs too, as they do in CI. A variant that can't run here (`(PHP 8.1 not in image)`) says so.
 - **`-` lines never change the exit code**, and they aren't counted in the `Result:` line. That includes when the versions can't be downloaded.
@@ -823,7 +839,7 @@ Once reinstalled, the file carries the marker and future updates apply automatic
 
 The add-on's image steps are now in `.ddev/web-build/Dockerfile.module-developer`. Older versions installed them as `.ddev/web-build/Dockerfile`, which `ddev add-on get` now moves out of the way (see [TROUBLESHOOTING.md](TROUBLESHOOTING.md#the-add-ons-old-web-builddockerfile)).
 
-More problems specific to CI variants, such as a PHP version missing from the web container, Functional tests and the module-developer volume, are covered in [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
+More problems specific to CI variants, such as a PHP version missing from the web container, FunctionalJavascript tests and the module-developer volume, are covered in [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
 
 **PHPStan cannot find Drupal classes**
 

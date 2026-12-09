@@ -98,39 +98,44 @@ _md_deprecations() {
 }
 
 # Split a build run's arguments into the tests it can run and the rest:
-# TEST_PATHS (files, directories inside a module's tests/src/, and the Unit
-# and Kernel directories below any other directory), OTHER_ARGS (flags and
-# anything that isn't a path) and NOT_RUN ("<count> <types>" for the test
-# classes left out).
+# TEST_PATHS (existing files and directories), EXCLUDES (when no WebDriver
+# answers, the FunctionalJavascript directories below a directory that isn't
+# in one itself), OTHER_ARGS (flags and anything that isn't a path), NOT_RUN
+# (how many test classes EXCLUDES leaves out, or nothing) and RUNNABLE (how
+# many are left in the directories, plus the files).
 _md_build_tests() {
-  local arg dir found count=0 types="" n t
-  TEST_PATHS=() OTHER_ARGS=() NOT_RUN=""
+  local arg dir found
+  TEST_PATHS=() EXCLUDES=() OTHER_ARGS=() NOT_RUN="" RUNNABLE=0
   for arg in "$@"; do
     case "${arg}" in
       -*) OTHER_ARGS+=("${arg}"); continue ;;
     esac
     if [ -f "${arg}" ]; then
       TEST_PATHS+=("${arg}")
+      RUNNABLE=$((RUNNABLE + 1))
     elif [ -d "${arg}" ]; then
+      TEST_PATHS+=("${arg}")
       case "${arg%/}/" in
-        */tests/src/*) TEST_PATHS+=("${arg}"); continue ;;
+        */tests/src/FunctionalJavascript/*)
+          RUNNABLE=$((RUNNABLE + $(ddev_module_developer_test_count "${arg}")))
+          continue
+          ;;
       esac
-      found="$(ddev_module_developer_unit_kernel_dirs "${arg}")"
-      while IFS= read -r dir; do
-        [ -z "${dir}" ] || TEST_PATHS+=("${dir}")
-      done <<<"${found}"
-      read -r n t <<<"$(ddev_module_developer_tests_not_run "${arg}")"
-      if [ -n "${n:-}" ]; then
-        count=$((count + n))
-        types="${types:+${types}, }${t}"
+      if ddev_module_developer_webdriver; then
+        RUNNABLE=$((RUNNABLE + $(ddev_module_developer_test_count "${arg}")))
+        continue
       fi
+      found="$(ddev_module_developer_js_test_dirs "${arg}")"
+      while IFS= read -r dir; do
+        [ -z "${dir}" ] || EXCLUDES+=("--exclude=${dir}")
+      done <<<"${found}"
+      NOT_RUN=$((${NOT_RUN:-0} + $(ddev_module_developer_test_count "${arg}" js)))
+      RUNNABLE=$((RUNNABLE + $(ddev_module_developer_test_count "${arg}" other)))
     else
       OTHER_ARGS+=("${arg}")
     fi
   done
-  if [ "${count}" -gt 0 ]; then
-    NOT_RUN="${count} $(printf '%s' "${types}" | tr ',' '\n' | sed 's/^ *//' | sort -u | paste -sd, - | sed 's/,/, /g')"
-  fi
+  [ "${NOT_RUN:-0}" != "0" ] || NOT_RUN=""
 }
 
 # MODULE_DEVELOPER_DRUPAL_ROOT / MODULE_DEVELOPER_PHP (see init.sh). The
@@ -144,8 +149,9 @@ set -eu
 # module's folder in the build ($DRUPAL_PROJECT_FOLDER) as the default path,
 # and the module's own phpunit.xml(.dist) when it has one. Otherwise core's
 # phpunit.xml.dist and the deprecation flags, as run-tests.sh uses them,
-# limited to Unit and Kernel tests, which need no web server. The build has
-# its own database. The site's phpunit.xml, SIMPLETEST_DB and
+# leaving out FunctionalJavascript tests when no WebDriver answers. The build
+# has its own database, and is served by PHP's built-in server on the build's
+# PHP for the length of the run. The site's phpunit.xml, SIMPLETEST_DB and
 # SIMPLETEST_BASE_URL don't apply.
 if [ -n "${DDEV_MODULE_DEVELOPER_BUILD}" ]; then
   BUILD="${DDEV_MODULE_DEVELOPER_BUILD}"
@@ -167,36 +173,112 @@ if [ -n "${DDEV_MODULE_DEVELOPER_BUILD}" ]; then
 
   BUILD_CI_YML="$(ddev_module_developer_find_ci_yml "${DDEV_MODULE_DEVELOPER_BUILD_SOURCE}")"
 
-  # Everything a run changes in the build is undone on every exit path; INT
-  # and TERM exit through the EXIT trap. So nothing below execs.
+  # Everything a run changes in the build is undone, and the server stopped,
+  # on every exit path; INT and TERM exit through the EXIT trap. So nothing
+  # below execs. When this script is killed outright, no trap runs: the
+  # kernel then sends the server TERM (setpriv --pdeathsig), and the next
+  # next-major run replays the journal.
   TMP_CONFIG=""
   AMENDED=""
+  SERVER_PID=""
+  SERVER_LOG=""
   _md_build_cleanup() {
+    _md_server_stop
     [ -z "${TMP_CONFIG}" ] || rm -f "${TMP_CONFIG}"
     [ -z "${AMENDED}" ] || ddev_module_developer_variant_amend_restore
   }
   trap '_md_build_cleanup' EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
-  # Run the build's phpunit with <args> and exit with its exit code.
+
+  # Serve the build as CI's phpunit job serves $CI_PROJECT_DIR (Apache at
+  # http://localhost/$_WEB_ROOT): PHP's built-in server on the build's PHP,
+  # from the build root, with the add-on's router putting the web root under
+  # /<web root>/. It listens on 0.0.0.0, so the Selenium container reaches it
+  # as http://web:<port> (the web container's name on DDEV's network). The
+  # port is random in 20000-29999 and the bind decides: a port another run
+  # holds fails at once, and the next one is tried. PHP_CLI_SERVER_WORKERS
+  # (default 4) lets a browser's parallel requests through. Its log is kept
+  # in the build, as .module-developer/php-server.log, when the run ends.
+  _md_server_start() {
+    local port try web pdeath=()
+    web="${BUILD_WEB#"${BUILD}"}"
+    web="${web#/}"
+    ! command -v setpriv >/dev/null 2>&1 || pdeath=(setpriv --pdeathsig TERM)
+    SERVER_LOG="$(mktemp "${BUILD}/.module-developer/php-server-XXXXXX.log")"
+    for try in 1 2 3 4 5 6 7 8 9 10; do
+      port=$((20000 + RANDOM % 10000))
+      MODULE_DEVELOPER_SERVER_WEB_ROOT="${web}" PHP_CLI_SERVER_WORKERS="${PHP_CLI_SERVER_WORKERS:-4}" \
+        "${pdeath[@]}" "${DDEV_MODULE_DEVELOPER_PHP_CMD}" -S "0.0.0.0:${port}" -t "${BUILD}" \
+        "${DDEV_MODULE_DEVELOPER_DIR}/lib/php-server-router.php" >>"${SERVER_LOG}" 2>&1 </dev/null &
+      SERVER_PID=$!
+      for _ in $(seq 100); do
+        kill -0 "${SERVER_PID}" 2>/dev/null || break
+        if curl -s -o /dev/null --max-time 1 "http://127.0.0.1:${port}/"; then
+          export SIMPLETEST_BASE_URL="http://web:${port}${web:+/${web}}"
+          echo "Serving the build at ${SIMPLETEST_BASE_URL} with PHP's built-in server ($(basename "${DDEV_MODULE_DEVELOPER_PHP_CMD}"), ${PHP_CLI_SERVER_WORKERS:-4} workers)." >&2
+          return 0
+        fi
+        sleep 0.1
+      done
+      _md_server_kill
+    done
+    echo "PHP's built-in server didn't start for the ${DDEV_MODULE_DEVELOPER_BUILD_VARIANT} build:" >&2
+    tail -n 5 "${SERVER_LOG}" >&2
+    return 1
+  }
+  _md_server_kill() {
+    if [ -n "${SERVER_PID}" ]; then
+      kill -TERM "${SERVER_PID}" 2>/dev/null || true
+      wait "${SERVER_PID}" 2>/dev/null || true
+      SERVER_PID=""
+    fi
+  }
+  _md_server_stop() {
+    _md_server_kill
+    if [ -n "${SERVER_LOG}" ]; then
+      mv -f "${SERVER_LOG}" "${BUILD}/.module-developer/php-server.log" 2>/dev/null || rm -f "${SERVER_LOG}"
+      SERVER_LOG=""
+    fi
+  }
+
+  # Run the build's phpunit with <args>, with the server up, and exit with
+  # its exit code.
   _md_build_run() {
     local rc=0
+    _md_server_start || exit 1
     "${DDEV_MODULE_DEVELOPER_PHP_CMD}" "${PHPUNIT}" "$@" || rc=$?
     exit "${rc}"
   }
 
   # The build's own database (see "The database a build's phpunit runs use"
   # in variants.sh): variant_<module>__<variant> on the db server, or SQLite
-  # in the build when _TARGET_DB_TYPE is sqlite. No web server serves the
-  # build, so Functional tests can't run against it.
-  mkdir -p "${BUILD_WEB}/sites/default/files" "${BUILD_WEB}/sites/simpletest/browser_output"
+  # in the build when _TARGET_DB_TYPE is sqlite. Functional tests install
+  # into it with a random table prefix (or SQLite file) each and drop it
+  # afterwards. Their HTML output goes where CI's does; it is emptied first,
+  # so it holds the last run's, as a CI job's artifacts do.
+  mkdir -p "${BUILD_WEB}/sites/default/files/simpletest" "${BUILD_WEB}/sites/simpletest/browser_output"
+  find "${BUILD_WEB}/sites/simpletest/browser_output" -mindepth 1 -delete 2>/dev/null || true
   set +eu
   ddev_module_developer_variant_db "${BUILD_CI_YML}"
   set -eu
   export SIMPLETEST_DB="${MDV_DB_URL}"
   export BROWSERTEST_OUTPUT_DIRECTORY="${BUILD_WEB}/sites/simpletest/browser_output"
-  unset SIMPLETEST_BASE_URL
-  echo "Testing the ${DDEV_MODULE_DEVELOPER_BUILD_VARIANT} build with the ${MDV_DB_LABEL} (SIMPLETEST_DB=${SIMPLETEST_DB}). Functional tests need a web server and can't run against a build yet." >&2
+  # Set by _md_server_start. The Selenium add-on points the output's links at
+  # the site, which doesn't serve the build.
+  unset SIMPLETEST_BASE_URL BROWSERTEST_OUTPUT_BASE_URL
+  echo "Testing the ${DDEV_MODULE_DEVELOPER_BUILD_VARIANT} build with the ${MDV_DB_LABEL} (SIMPLETEST_DB=${SIMPLETEST_DB})." >&2
+
+  # FunctionalJavascript: CI's browser options, sent to the local WebDriver
+  # (the Selenium add-on's, from MINK_DRIVER_ARGS_WEBDRIVER), when it answers.
+  set +eu
+  if ddev_module_developer_webdriver; then
+    MINK_DRIVER_ARGS_WEBDRIVER="$(ddev_module_developer_variant_webdriver_args "${BUILD_CI_YML}" \
+      "$(ddev_module_developer_core_version "${BUILD_WEB}")" "${DDEV_MODULE_DEVELOPER_WEBDRIVER_URL}")"
+    export MINK_DRIVER_ARGS_WEBDRIVER
+    echo "FunctionalJavascript tests use the WebDriver at ${DDEV_MODULE_DEVELOPER_WEBDRIVER_URL} (MINK_DRIVER_ARGS_WEBDRIVER=${MINK_DRIVER_ARGS_WEBDRIVER})." >&2
+  fi
+  set -eu
 
   # Next major: CI's `phpunit (next major)` job first claims next-major
   # compatibility in the module's *.info.yml files, then (with
@@ -259,23 +341,23 @@ if [ -n "${DDEV_MODULE_DEVELOPER_BUILD}" ]; then
   fi
 
   if [ -n "${NOT_RUN}" ]; then
-    echo "Not run against a build: ${NOT_RUN%% *} test classes in ${NOT_RUN#* } (they need a web server; see TROUBLESHOOTING.md in ddev-module-developer)." >&2
-  fi
-  if [ "${#TEST_PATHS[@]}" -eq 0 ]; then
-    if [ -n "${NOT_RUN}" ]; then
-      echo "There are no Unit or Kernel tests to run." >&2
+    echo "Not run against a build: ${NOT_RUN} FunctionalJavascript test classes (they ${DDEV_MODULE_DEVELOPER_WEBDRIVER_WHY}; see TROUBLESHOOTING.md in ddev-module-developer)." >&2
+    if [ "${RUNNABLE}" -eq 0 ]; then
+      echo "There are no other tests to run." >&2
       exit 0
     fi
+  fi
+  if [ "${#TEST_PATHS[@]}" -eq 0 ]; then
     # Nothing recognisable as tests: let PHPUnit say so, with core's config.
     # shellcheck disable=SC2086
     _md_build_run --configuration="${CORE_CONFIG}" --bootstrap="${BOOTSTRAP}" ${DISPLAY_FLAGS} "${FAIL_FLAGS[@]}" "$@"
   fi
 
-  # A copy of core's config whose one suite is TEST_PATHS, next to the
-  # original so its relative paths resolve.
+  # A copy of core's config whose one suite is TEST_PATHS less EXCLUDES,
+  # next to the original so its relative paths resolve.
   TMP_CONFIG="$(mktemp "${BUILD_WEB}/core/.module-developer-phpunit-XXXXXX.xml")"
   "${DDEV_MODULE_DEVELOPER_PHP_CMD}" "${DDEV_MODULE_DEVELOPER_DIR}/lib/phpunit-config.php" \
-    "${CORE_CONFIG}" "${TMP_CONFIG}" "${TEST_PATHS[@]}" || exit 1
+    "${CORE_CONFIG}" "${TMP_CONFIG}" "${EXCLUDES[@]}" "${TEST_PATHS[@]}" || exit 1
   # shellcheck disable=SC2086
   _md_build_run --configuration="${TMP_CONFIG}" --bootstrap="${BOOTSTRAP}" \
     ${DISPLAY_FLAGS} "${FAIL_FLAGS[@]}" "${OTHER_ARGS[@]}"

@@ -8,7 +8,7 @@ use Drupal\Tests\BrowserTestBase;
 use PHPUnit\Framework\Attributes\Group;
 
 /**
- * A Functional test: counted, but not run against a build.
+ * A Functional test: runs against a build, on PHP's built-in server.
  */
 #[Group('clean_module')]
 class ModuleDeveloperFunctionalTest extends BrowserTestBase {
@@ -19,11 +19,11 @@ class ModuleDeveloperFunctionalTest extends BrowserTestBase {
   protected $defaultTheme = 'stark';
 
   /**
-   * Tests the front page.
+   * Tests the front page, expecting the wrong status code.
    */
   public function testFrontPage(): void {
     $this->drupalGet('<front>');
-    $this->assertSession()->statusCodeEquals(200);
+    $this->assertSession()->statusCodeEquals(404);
   }
 
 }

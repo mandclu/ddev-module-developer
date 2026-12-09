@@ -46,7 +46,8 @@ there.
   — commit d2b9dba "Ask before running stale or missing variant builds in checks; age out -dev builds"; verified that DDEV custom web commands get a TTY on stdin/stdout/stderr from a terminal (and none at all when stdout is piped, so `ddev checks | tee` doesn't ask); as planned, plus: one prompt with two questions, `[R]ebuild/[u]se/[s]kip` for all stale builds and `[y/N]` for never-built ones; `--stale-builds=rebuild|use|skip` answers only the first, so only a `y` builds a never-built variant; only variants whose phpstan job checks would run are asked about (not previous minor until Step 11, not failed builds); builds run after Phase 2 and before Phase 3, and every variant phpstan run now follows them (lines spliced back after the site PHPStan), so a variant ✗ still gates the site PHPUnit; a `use`d stale build counts with CI's allow_failure, labelled `(stale build)`; a failed rebuild is a `-` line; a `-dev` build is one whose `inputs.core` or `installed_core` is dev, aged in `ddev_module_developer_variant_status` so `variants list`/`run`/`build` see it; `_fresh_current_build`'s quiet build is now the shared `_quiet_build`.
 - [x] Step 11: variant phpunit (Unit and Kernel)
   — commit 82b66d4 "Run phpunit against built CI variants in checks, each on its own database"; upstream re-read at `default-ref` (36d594cc, unchanged); choices agreed with the maintainer: each build (current too) gets `variant_<module>__<variant>` on the project's own db server whatever its engine (a `⚠` in the env lines when it differs from CI), created as root and granted to `db` (DDEV's `db` can only use `db.*`; a grant outlives DROP DATABASE, so clean revokes it too; on Postgres `db` is a superuser and creates it); `_TARGET_DB_TYPE: sqlite` (globals, `phpunit:` or `phpunit (<v>)`) uses CI's SQLite path in the build, and a failure to create the database falls back to it with a warning; variant PHPUnit takes the site's "preceding checks failed" gate (snapshot after the site PHPUnit; variants don't gate each other); allow_failure from main.yml's job definitions, no variable (max PHP, next minor, next major `true`; previous minor/major inherit `phpunit:`); next major's dependency rewrite shares the info.yml journal; previous minor is now asked about in the prompt; variant ⚠ lines say "allowed to fail by default, as in CI" instead of mentioning `--strict`.
-- [ ] Step 12: variant Functional tests
+- [x] Step 12: variant Functional tests
+  — commit "Serve variant builds for Functional tests; run FunctionalJavascript through a WebDriver"; upstream re-read at `default-ref` (36d594cc, unchanged); choices agreed with the maintainer: the build is served under `/<web root>/`, as CI's Apache serves `http://localhost/$_WEB_ROOT` (a router of the add-on's, `lib/php-server-router.php`, which also redirects `/web` to `/web/` and gives 404s a page: without that, core's `initFrontPage()` landed on Chrome's own error page and every FunctionalJavascript test failed with `invalid cookie domain`); FunctionalJavascript runs when the WebDriver in `MINK_DRIVER_ARGS_WEBDRIVER` answers `<url>/status` (any WebDriver, not only the add-on's service), with CI's browser options (the module's `MINK_DRIVER_ARGS_WEBDRIVER`, else main.yml's default or, for core up to 11.0, legacy one) sent to the local WebDriver's URL; PHP's built-in server on the build's PHP, a random port in 20000–29999 retried when the bind fails, `PHP_CLI_SERVER_WORKERS` (default 4; 1–8 gave the same results), stopped by phpunit's EXIT trap and, when the run is SIGKILLed, by `setpriv --pdeathsig`; verified that `web` resolves from the Selenium container and nothing firewalls it, and that Functional tests leave the build's database as they found it; the not-run line names only FunctionalJavascript, with the Selenium hint or the WebDriver that isn't answering; `browser_output` is emptied at the start of a run and the server's log kept; Smart Date's MR 254 (pipeline 1089968): every Functional and FunctionalJavascript class matches CI on current, max PHP, previous minor, next minor and next major, and each run's exit status matches its job's. Full suite not finished: binary-precedence, checks-allow-failure, checks-variants and ci-versions passed in it (147 tests); ci-variables-cleanup, ci-yml-lookup, config-cascade, cspell-gitignore, env-warnings, fixtures and host-path-args failed in `setup_file` (`ddev start`: a killed router healthcheck, then `port 7900 is already in use` while another project's Selenium ran), and host-working-dir, phpstan-extension-parity and test weren't run; host-path-args and variants-build passed on their own. Run those files before the next step.
 - [ ] Step 13: the Drupal CMS job
 
 ---
@@ -344,6 +345,7 @@ in image" until upstream moves `CORE_PREVIOUS_PHP_MIN` to 8.3.
 | `--variants[=a,b]` / `--no-variants` | `MODULE_DEVELOPER_VARIANTS` | `1` | 9 |
 | `--stale-builds=prompt\|rebuild\|use\|skip` | `MODULE_DEVELOPER_STALE_BUILDS` | `prompt` | 10 |
 | (none) | `MODULE_DEVELOPER_DEV_BUILD_MAX_AGE` | `7` | 10 |
+| (none) | `PHP_CLI_SERVER_WORKERS` (PHP's own) | `4` | 12 |
 
 - A flag always beats its variable.
 - Variables are set under `web_environment`: in `.ddev/config.yaml` for the
@@ -855,6 +857,35 @@ git submodule update --init
   (site and builds). Found in Step 11.
 - `ddev add-on remove` removes the volume but not the build databases
   (`variant_…__…`) on the db server; `ddev delete` does. Found in Step 11.
+- **Browser tests need memory.** On a 4 GB Docker VM with three DDEV
+  projects up, two FunctionalJavascript runs at once got the Selenium
+  container OOM-killed (`tab crashed`, then `Could not open connection`), and
+  three at once took 27 minutes instead of 70 seconds. Functional runs were
+  unaffected, and the runs never conflicted otherwise (separate table
+  prefixes, ports and `sites/simpletest/<id>`). `checks` runs builds one
+  after another; `checks` and `ddev variants run` at once don't. A
+  TROUBLESHOOTING entry, or a hint when Selenium stops answering mid-run,
+  could help. Found in Step 12.
+- CI's Selenium is `selenium/standalone-chrome:127.0`; the add-on's is
+  `selenium/standalone-chromium:155.0`, so the browser version differs. The
+  environment warnings could name it. Found in Step 12.
+- **Test sites left in a build's database.** A browser test that errors
+  doesn't drop its site: Smart Date's next major run left 11 sets of ~34
+  `test<id>` tables (its 11 errored FunctionalJavascript tests), and a
+  killed run leaves its tables and `sites/simpletest/<id>` directories too.
+  CI throws its database container away; here they accumulate until
+  `ddev variants clean` drops the database. They don't affect later runs
+  (each test has a random prefix; verified). run-tests.sh has `--clean` for
+  this; dropping them at the start of a run would be unsafe while another
+  run uses the build. A run that is SIGKILLed also leaves
+  `.module-developer/php-server-XXXXXX.log` (the server itself is stopped by
+  `--pdeathsig`). Found in Step 12.
+- Two runs against the same build at once share
+  `sites/simpletest/browser_output`, which each run empties when it starts.
+  Found in Step 12.
+- CI's phpunit job runs as `www-data` through `sudo -u www-data -H -E`, with
+  the project `chown`ed to it; local runs and the build's server run as the
+  web user. Found in Step 12.
 - Previous major's PHP 8.1, expected to resolve itself when upstream moves to
   Drupal 12.
 - Nightwatch variants.

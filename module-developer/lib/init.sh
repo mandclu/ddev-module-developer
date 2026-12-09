@@ -378,33 +378,75 @@ ddev_module_developer_build_default_path() {
 # Test types a variant build can run
 # ---------------------------------------------------------------------------
 #
-# No web server serves a build, so runs against one are limited to Unit and
-# Kernel tests (`tests/src/Unit`, `tests/src/Kernel`, in the module and its
-# submodules). Symlinks are followed, as a build's module folder is made of
-# them. vendor/, node_modules/ and .git/ are skipped.
+# phpunit serves a build with PHP's built-in server for the length of a run,
+# so every test type runs against it, except FunctionalJavascript when no
+# WebDriver answers: those need a browser, which the Selenium add-on
+# (ddev/ddev-selenium-standalone-chrome) provides. Symlinks are followed, as
+# a build's module folder is made of them. vendor/, node_modules/ and .git/
+# are skipped.
 
-# Print the Unit and Kernel test directories at or below <dir>, one a line.
+# Return 0 when the WebDriver in the web container's
+# MINK_DRIVER_ARGS_WEBDRIVER (its third element, the URL) answers <url>/status
+# within 2 seconds. Sets DDEV_MODULE_DEVELOPER_WEBDRIVER_URL to that URL (empty
+# when the variable is unset or has none) and DDEV_MODULE_DEVELOPER_WEBDRIVER_WHY
+# to why FunctionalJavascript tests can't run (empty when they can). Checked
+# once per process.
 #
-# Usage: ddev_module_developer_unit_kernel_dirs <dir>
-ddev_module_developer_unit_kernel_dirs() {
-  find -L "$1" \( -name vendor -o -name node_modules -o -name .git \) -prune \
-    -o -type d \( -path '*/tests/src/Unit' -o -path '*/tests/src/Kernel' \) -print -prune 2>/dev/null | sort
+# Usage: ddev_module_developer_webdriver
+ddev_module_developer_webdriver() {
+  if [ -z "${DDEV_MODULE_DEVELOPER_WEBDRIVER_CHECKED:-}" ]; then
+    DDEV_MODULE_DEVELOPER_WEBDRIVER_CHECKED=1
+    DDEV_MODULE_DEVELOPER_WEBDRIVER_URL=""
+    DDEV_MODULE_DEVELOPER_WEBDRIVER_WHY=""
+    if [ -n "${MINK_DRIVER_ARGS_WEBDRIVER:-}" ]; then
+      DDEV_MODULE_DEVELOPER_WEBDRIVER_URL="$(printf '%s' "${MINK_DRIVER_ARGS_WEBDRIVER}" | jq -r '.[2] // empty | strings' 2>/dev/null)"
+    fi
+    if [ -z "${DDEV_MODULE_DEVELOPER_WEBDRIVER_URL}" ]; then
+      DDEV_MODULE_DEVELOPER_WEBDRIVER_WHY="need Selenium: 'ddev add-on get ddev/ddev-selenium-standalone-chrome && ddev restart'"
+    elif ! curl -sf -o /dev/null --connect-timeout 2 --max-time 2 "${DDEV_MODULE_DEVELOPER_WEBDRIVER_URL%/}/status"; then
+      DDEV_MODULE_DEVELOPER_WEBDRIVER_WHY="need a WebDriver; the one at ${DDEV_MODULE_DEVELOPER_WEBDRIVER_URL} (MINK_DRIVER_ARGS_WEBDRIVER) isn't answering"
+    fi
+  fi
+  [ -z "${DDEV_MODULE_DEVELOPER_WEBDRIVER_WHY}" ]
 }
 
-# Print "<count> <types>" for the test classes at or below <dir> outside the
-# Unit and Kernel directories (e.g. "9 Functional, FunctionalJavascript"), or
-# nothing when there are none.
+# Print the FunctionalJavascript test directories at or below <dir>, one a
+# line.
+#
+# Usage: ddev_module_developer_js_test_dirs <dir>
+ddev_module_developer_js_test_dirs() {
+  find -L "$1" \( -name vendor -o -name node_modules -o -name .git \) -prune \
+    -o -type d -path '*/tests/src/FunctionalJavascript' -print -prune 2>/dev/null | sort
+}
+
+# Print the number of test classes (*Test.php under a tests/src/ directory)
+# at or below <dir>; with "js", only FunctionalJavascript ones; with "other",
+# all but those.
+#
+# Usage: ddev_module_developer_test_count <dir> [js|other]
+ddev_module_developer_test_count() {
+  local files
+  files="$(find -L "$1" \( -name vendor -o -name node_modules -o -name .git \) -prune \
+    -o -type f -name '*Test.php' -path '*/tests/src/*' -print 2>/dev/null)"
+  [ -n "${files}" ] || { echo 0; return 0; }
+  case "${2:-}" in
+    js)    printf '%s\n' "${files}" | grep -c '/tests/src/FunctionalJavascript/' ;;
+    other) printf '%s\n' "${files}" | grep -vc '/tests/src/FunctionalJavascript/' ;;
+    *)     printf '%s\n' "${files}" | wc -l | tr -d ' ' ;;
+  esac
+  return 0
+}
+
+# Print "<count> FunctionalJavascript" for the test classes at or below <dir>
+# a run against a build leaves out (FunctionalJavascript, when
+# ddev_module_developer_webdriver fails), or nothing when there are none.
 #
 # Usage: ddev_module_developer_tests_not_run <dir>
 ddev_module_developer_tests_not_run() {
-  local files count types
-  files="$(find -L "$1" \( -name vendor -o -name node_modules -o -name .git \) -prune \
-    -o -type f -name '*Test.php' -path '*/tests/src/*' -print 2>/dev/null \
-    | grep -vE '/tests/src/(Unit|Kernel)/')"
-  [ -n "${files}" ] || return 0
-  count="$(printf '%s\n' "${files}" | wc -l | tr -d ' ')"
-  types="$(printf '%s\n' "${files}" | sed -E 's#.*/tests/src/([^/]+)/.*#\1#' | sort -u | paste -sd, - | sed 's/,/, /g')"
-  printf '%s %s\n' "${count}" "${types}"
+  local count
+  ! ddev_module_developer_webdriver || return 0
+  count="$(ddev_module_developer_test_count "$1" js)"
+  [ "${count:-0}" -eq 0 ] || printf '%s FunctionalJavascript\n' "${count}"
 }
 
 # Print the Drupal version of the codebase whose docroot is <web dir>

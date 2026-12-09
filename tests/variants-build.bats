@@ -90,7 +90,7 @@ _shims() {
 #!/usr/bin/env bash
 echo "PHPBIN:$(basename "$0") ${1##*/}" >> /var/www/html/.md-shims/log
 case "$1" in
-  *.php | -r) exec /usr/bin/php "$@" ;;
+  *.php | -r | -S) exec /usr/bin/php "$@" ;;
 esac
 exec "$@"
 SHIM
@@ -682,7 +682,7 @@ _dbs() {
 # ---------------------------------------------------------------------------
 
 # bats test_tags=release
-@test "release: a real build of current installs core with its test files; Unit and Kernel tests run on its database" {
+@test "release: a real build of current installs core with its test files; Unit, Kernel and Functional tests run on its database" {
   # The test classes from tests/testdata/phpunit_tests/ (passing ones first),
   # in place before the build, which links the module's top-level entries.
   mkdir -p "${MODULE}/tests/src"
@@ -700,15 +700,30 @@ _dbs() {
   assert_success
   _assert_row current 'yes +[^ ]+ +[0-9.]+ +- +fresh +[0-9]+\.[0-9]+\.[0-9]+'
 
-  # The clean tests pass: Unit and Kernel, on the build's own database on
-  # the project's db server; the Functional class is counted, not run.
+  # The clean tests pass: Unit, Kernel and Functional (on the build's own
+  # server, under /web as in CI), on the build's own database on the
+  # project's db server. The test project has no Selenium, so there would be
+  # nothing else to leave out.
   run ddev exec "cd /var/www/html/${MODULE} && bash /var/www/html/.ddev/commands/web/variants run current phpunit"
   assert_success
   assert_output --partial "database variant_clean_module__current (SIMPLETEST_DB=mysql://db:db@db/variant_clean_module__current)"
-  assert_output --partial "Not run against a build: 1 test classes in Functional"
+  assert_output --regexp "Serving the build at http://web:[0-9]+/web with PHP's built-in server \(php[0-9.]+, 4 workers\)\."
+  refute_output --partial "Not run against a build"
   # Core itself may trigger deprecations (11.4's KernelTestBase does), which
-  # only fail a run on core 11.5 and later; none of the tests may fail.
-  assert_output --regexp "OK \(2 tests, [0-9]+ assertions\)|Tests: 2, Assertions: [0-9]+, Deprecations: [0-9]+\."
+  # only fail a run on core 11.5 and later; none of the tests may fail, or
+  # error.
+  assert_output --regexp "OK \(3 tests, [0-9]+ assertions\)|Tests: 3, Assertions: [0-9]+, "
+  refute_output --regexp "(Failures|Errors): [0-9]+"
+  # The Functional test's site was installed with a prefix and dropped; the
+  # server's log is kept, with the test's requests in it (the built-in server
+  # logs a connection, not its path, for what its router handles; the one
+  # from 127.0.0.1 is the readiness check), and no server is left.
+  run ddev exec "mysql --no-defaults -h db -u root --password=root -N -B -e \"SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'variant_clean_module__current'\""
+  assert_output "0"
+  run ddev exec "grep ' Accepted\$' ${BUILD}/current/.module-developer/php-server.log | grep -vc ' 127[.]0[.]0[.]1:'; ls ${BUILD}/current/.module-developer/ | grep -c '^php-server-' || true; pgrep -fc 'php-server-route[r]' || true"
+  assert_line --index 0 --regexp '^[1-9][0-9]*$'
+  assert_line --index 1 "0"
+  assert_line --index 2 "0"
   run ddev exec "mysql --no-defaults -h db -u root --password=root -N -B -e \"SHOW DATABASES LIKE 'variant%'\""
   assert_output "variant_clean_module__current"
 
@@ -717,7 +732,7 @@ _dbs() {
   ddev mutagen sync >/dev/null 2>&1 || true
   run ddev exec "cd /var/www/html/${MODULE} && bash /var/www/html/.ddev/commands/web/variants run current phpunit"
   assert_failure
-  assert_output --regexp "Tests: 2, Assertions: [0-9]+, Failures: 2"
+  assert_output --regexp "Tests: 3, Assertions: [0-9]+, Failures: 3"
 
   # clean drops the database and its grant.
   run ddev exec "cd /var/www/html/${MODULE} && bash /var/www/html/.ddev/commands/web/variants clean current"

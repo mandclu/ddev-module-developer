@@ -44,8 +44,9 @@ _cleanup() {
   cd "${TESTDIR}"
   rm -rf "${UPSTREAM_DIR}" vendor web/core
   rm -f .gitlab-ci.yml "${MODULE}/.gitlab-ci.yml" "${MODULE}/composer.json" phpcs.xml phpstan.neon phpunit.xml
-  rm -rf .md-shims "${MODULE}/modules"
+  rm -rf .md-shims "${MODULE}/modules" "${MODULE}/tests"
   ddev exec "find ${FAKE_DATA} -mindepth 1 -maxdepth 1 -exec rm -rf {} +"
+  ddev exec "[ ! -f /tmp/md-fake-wd.pid ] || kill \$(cat /tmp/md-fake-wd.pid) 2>/dev/null; rm -f /tmp/md-fake-wd.pid /tmp/md-fake-wd.php" || true
 }
 
 setup() {
@@ -397,7 +398,7 @@ _build_shims() {
     cat > "${d}/php${v}" <<'SHIM'
 #!/usr/bin/env bash
 case "$1" in
-  *.php | -r) exec /usr/bin/php "$@" ;;
+  *.php | -r | -S) exec /usr/bin/php "$@" ;;
 esac
 echo "PHPBIN:$(basename "$0")"
 exec "$@"
@@ -1134,13 +1135,9 @@ _drop_build_dbs() {
   refute_output --partial "BUILD_PHPUNIT"
 }
 
-@test "variant phpunit: a line per variant for the test classes that need a web server" {
+@test "variant phpunit: Functional tests run; a line per variant for the FunctionalJavascript classes without a WebDriver" {
   _variant_setup
-  mkdir -p "${MODULE}/tests/src/Unit" "${MODULE}/tests/src/Functional" "${MODULE}/tests/src/FunctionalJavascript"
-  printf '<?php\nclass AUnitTest {}\n' > "${MODULE}/tests/src/Unit/AUnitTest.php"
-  printf '<?php\nclass AFunctionalTest {}\n' > "${MODULE}/tests/src/Functional/AFunctionalTest.php"
-  printf '<?php\nclass BFunctionalTest {}\n' > "${MODULE}/tests/src/Functional/BFunctionalTest.php"
-  printf '<?php\nclass AJsTest {}\n' > "${MODULE}/tests/src/FunctionalJavascript/AJsTest.php"
+  _js_tests
   _ci_yml '  OPT_IN_TEST_NEXT_MINOR: "1"' '  OPT_IN_TEST_PREVIOUS_MINOR: "1"'
   _fake_build next-minor
   _fake_build previous-minor
@@ -1149,10 +1146,206 @@ _drop_build_dbs() {
   run _summary
   assert_line --index 8 "  ✓  PHPUnit"
   assert_line --index 9 "  ✓  PHPUnit (previous minor · 11.9.1 · PHP 8.3)"
-  assert_line --index 10 "  -  PHPUnit Functional, FunctionalJavascript (previous minor)  (not run — 3 test classes need a web server; see TROUBLESHOOTING.md)"
+  assert_line --index 10 "  -  PHPUnit FunctionalJavascript (previous minor)  (not run — 1 test classes need Selenium: 'ddev add-on get ddev/ddev-selenium-standalone-chrome && ddev restart'; see TROUBLESHOOTING.md)"
   assert_line --index 11 "  ✓  PHPUnit (next minor · 11.9.1 · PHP 8.3)"
-  assert_line --index 12 "  -  PHPUnit Functional, FunctionalJavascript (next minor)  (not run — 3 test classes need a web server; see TROUBLESHOOTING.md)"
-  rm -rf "${MODULE}/tests"
+  assert_line --index 12 "  -  PHPUnit FunctionalJavascript (next minor)  (not run — 1 test classes need Selenium: 'ddev add-on get ddev/ddev-selenium-standalone-chrome && ddev restart'; see TROUBLESHOOTING.md)"
+
+  # A WebDriver that doesn't answer is named.
+  run _fc_checks "$(_mink 1)"
+  assert_success
+  assert_output --partial "  -  PHPUnit FunctionalJavascript (next minor)  (not run — 1 test classes need a WebDriver; the one at http://127.0.0.1:1/wd/hub (MINK_DRIVER_ARGS_WEBDRIVER) isn't answering; see TROUBLESHOOTING.md)"
+
+  # With one that answers, nothing is left out.
+  _fake_webdriver
+  run _fc_checks "$(_mink "${WD_PORT}")"
+  assert_success
+  refute_output --partial "PHPUnit FunctionalJavascript"
+  run _summary
+  assert_line --index 10 "  ✓  PHPUnit (next minor · 11.9.1 · PHP 8.3)"
+  _drop_build_dbs
+}
+
+# ---------------------------------------------------------------------------
+# Variant PHPUnit: the build's server and the browser
+# ---------------------------------------------------------------------------
+
+# A Unit, two Functional and a FunctionalJavascript class in the module.
+_js_tests() {
+  mkdir -p "${MODULE}/tests/src/Unit" "${MODULE}/tests/src/Functional" "${MODULE}/tests/src/FunctionalJavascript"
+  printf '<?php\nclass AUnitTest {}\n' > "${MODULE}/tests/src/Unit/AUnitTest.php"
+  printf '<?php\nclass AFunctionalTest {}\n' > "${MODULE}/tests/src/Functional/AFunctionalTest.php"
+  printf '<?php\nclass BFunctionalTest {}\n' > "${MODULE}/tests/src/Functional/BFunctionalTest.php"
+  printf '<?php\nclass AJsTest {}\n' > "${MODULE}/tests/src/FunctionalJavascript/AJsTest.php"
+}
+
+# The env assignment for a MINK_DRIVER_ARGS_WEBDRIVER like the Selenium
+# add-on's, with its WebDriver on 127.0.0.1:<port>.
+_mink() {
+  printf "MINK_DRIVER_ARGS_WEBDRIVER='[\"chrome\", {\"browserName\":\"chrome\",\"goog:chromeOptions\":{\"args\":[\"--addon-flag\"]}}, \"http://127.0.0.1:%s/wd/hub\"]'" "$1"
+}
+
+# A stand-in WebDriver in the web container that answers every request, on
+# WD_PORT, until the test's teardown (_cleanup stops it).
+WD_PORT=24444
+_fake_webdriver() {
+  ddev exec "echo '<?php echo 1;' > /tmp/md-fake-wd.php
+    nohup setsid php -S 127.0.0.1:${WD_PORT} /tmp/md-fake-wd.php >/dev/null 2>&1 </dev/null & echo \$! > /tmp/md-fake-wd.pid
+    for _ in \$(seq 50); do curl -sf -o /dev/null http://127.0.0.1:${WD_PORT}/wd/hub/status && exit 0; sleep 0.1; done; exit 1"
+}
+
+# Give <variant>'s fake build a core phpunit.xml.dist, so that phpunit makes
+# its own config (printed by the shim as CONFIG:file …).
+_core_config() {
+  ddev exec "echo '<phpunit bootstrap=\"tests/bootstrap.php\"><testsuites><testsuite name=\"unit\"/></testsuites></phpunit>' > ${FAKE_BUILD}/$1/web/core/phpunit.xml.dist"
+}
+
+# The port of the build server a run used (from its SIMPLETEST_BASE_URL line).
+_server_port() {
+  printf '%s\n' "${output}" | sed -nE 's#^SIMPLETEST_BASE_URL:http://web:([0-9]+)/web$#\1#p' | head -n 1
+}
+
+# Prints "GONE" when nothing listens on <port> and no server process has it.
+_server_gone() {
+  ddev exec "sleep 0.5; if curl -s -o /dev/null --max-time 2 http://127.0.0.1:$1/; then echo LISTENING; elif pgrep -f '0[.]0[.]0[.]0:$1 ' >/dev/null; then echo RUNNING; else echo GONE; fi"
+}
+
+@test "variant phpunit: the build is served on its own PHP and a free port, under /web as in CI, for the run only" {
+  _variant_setup
+  _ci_yml '  OPT_IN_TEST_NEXT_MINOR: "1"' '  OPT_IN_TEST_MAX_PHP: "1"'
+  _fake_build next-minor
+  _fake_build max-php
+  # The developer's (or the Selenium add-on's) settings are for the site.
+  run in_container_run "${MODULE}" "SIMPLETEST_BASE_URL=http://site BROWSERTEST_OUTPUT_BASE_URL=https://site.ddev.site" variants run next-minor phpunit
+  assert_success
+  assert_output --regexp "Serving the build at http://web:[0-9]+/web with PHP's built-in server \(php8\.3, 4 workers\)\."
+  assert_line --regexp '^SIMPLETEST_BASE_URL:http://web:(2[0-9]{4})/web$'
+  assert_line "SERVED:SERVED_BY:php8.3 SCRIPT_NAME:/web/index.php"
+  # As Apache: /web is redirected to /web/, and what is outside it is a 404
+  # page (Chrome shows its own page, of another origin, for an empty one).
+  assert_line --regexp '^SERVED_NOSLASH:301 http://web:[0-9]+/web/$'
+  assert_line --regexp '^SERVED_OUTSIDE:Not Found.* 404$'
+  assert_line "BROWSERTEST_OUTPUT_DIRECTORY:${FAKE_BUILD}/next-minor/web/sites/simpletest/browser_output"
+  assert_line "BROWSERTEST_OUTPUT_BASE_URL:unset"
+  port="$(_server_port)"
+  [ -n "${port}" ]
+  run _server_gone "${port}"
+  assert_output "GONE"
+  # Its log is kept in the build; the run's temporary one is gone.
+  run ddev exec "ls -A ${FAKE_BUILD}/next-minor/.module-developer/ | grep php-server"
+  assert_output "php-server.log"
+
+  # Max PHP's is PHP 8.5's, and PHP_CLI_SERVER_WORKERS sets the workers.
+  run in_container_run "${MODULE}" "PHP_CLI_SERVER_WORKERS=2" variants run max-php phpunit
+  assert_success
+  assert_output --partial "(php8.5, 2 workers)"
+  assert_line "SERVED:SERVED_BY:php8.5 SCRIPT_NAME:/web/index.php"
+
+  # A failing run stops it too, and passes on phpunit's exit code.
+  run in_container_run "${MODULE}" "SHIM_EXIT=3" variants run next-minor phpunit
+  [ "${status}" -eq 3 ]
+  run _server_gone "$(_server_port)"
+  assert_output "GONE"
+
+  # And so does checks.
+  run _fc_checks ""
+  assert_success
+  assert_line "SERVED:SERVED_BY:php8.3 SCRIPT_NAME:/web/index.php"
+  assert_line "SERVED:SERVED_BY:php8.5 SCRIPT_NAME:/web/index.php"
+  _drop_build_dbs
+}
+
+@test "variant phpunit: two runs at once get a server each" {
+  _variant_setup
+  _ci_yml '  OPT_IN_TEST_NEXT_MINOR: "1"'
+  _fake_build next-minor
+  run ddev exec "cd /var/www/html/${MODULE}; export BASH_ENV= PATH=${FAKE_SHIMS}:\$PATH MODULE_DEVELOPER_TEMPLATES_BASE_URL=${FAKE_BASE_URL} SHIM_SLEEP=3
+    bash /var/www/html/.ddev/commands/web/variants run next-minor phpunit > /tmp/md-a.out 2>&1 & a=\$!
+    bash /var/www/html/.ddev/commands/web/variants run next-minor phpunit > /tmp/md-b.out 2>&1 & b=\$!
+    wait \$a; echo A=\$?; wait \$b; echo B=\$?; grep -h '^SERVED:\|^SIMPLETEST_BASE_URL:' /tmp/md-a.out /tmp/md-b.out; rm -f /tmp/md-a.out /tmp/md-b.out"
+  assert_success
+  assert_line "A=0"
+  assert_line "B=0"
+  [ "$(printf '%s\n' "${output}" | grep -c '^SERVED:SERVED_BY:php8.3 ')" -eq 2 ]
+  [ "$(printf '%s\n' "${output}" | grep '^SIMPLETEST_BASE_URL:' | sort -u | wc -l)" -eq 2 ]
+  _drop_build_dbs
+}
+
+@test "variant phpunit: the server is stopped on INT, and when the run is killed outright" {
+  _variant_setup
+  _ci_yml '  OPT_IN_TEST_NEXT_MINOR: "1"'
+  _fake_build next-minor
+  # INT to the run's process group, as Ctrl-C in a terminal sends it (job
+  # control gives the background run a group of its own, without SIGINT
+  # ignored).
+  run ddev exec "cd /var/www/html/${MODULE}; set -m; export BASH_ENV= PATH=${FAKE_SHIMS}:\$PATH MODULE_DEVELOPER_TEMPLATES_BASE_URL=${FAKE_BASE_URL} SHIM_SLEEP=30
+    bash /var/www/html/.ddev/commands/web/variants run next-minor phpunit > /tmp/md-int.out 2>&1 & p=\$!
+    for _ in \$(seq 100); do grep -q SHIM_SLEEPING /tmp/md-int.out && break; sleep 0.1; done
+    kill -INT -- -\$p; rc=0; wait \$p || rc=\$?; echo RC=\$rc; cat /tmp/md-int.out; rm -f /tmp/md-int.out"
+  assert_line "RC=130"
+  port="$(_server_port)"
+  [ -n "${port}" ]
+  run _server_gone "${port}"
+  assert_output "GONE"
+
+  # Killed outright (SIGKILL: no trap runs), the kernel stops the server
+  # (setpriv --pdeathsig).
+  run in_container_run "${MODULE}" "SHIM_KILL_PARENT=1" variants run next-minor phpunit
+  assert_failure
+  port="$(_server_port)"
+  [ -n "${port}" ]
+  run _server_gone "${port}"
+  assert_output "GONE"
+  _drop_build_dbs
+}
+
+@test "variant phpunit: FunctionalJavascript runs only when a WebDriver answers, with CI's browser options" {
+  _variant_setup
+  _js_tests
+  _ci_yml '  OPT_IN_TEST_NEXT_MINOR: "1"'
+  _fake_build next-minor
+  _core_config next-minor
+  local js="${FAKE_BUILD}/next-minor/${FAKE_MODULE}/tests/src/FunctionalJavascript"
+
+  # No WebDriver: the FunctionalJavascript directory is excluded, and said so.
+  run in_container_run "${MODULE}" "" variants run next-minor phpunit
+  assert_success
+  assert_output --partial "<exclude>${js}</exclude>"
+  assert_output --partial "Not run against a build: 1 FunctionalJavascript test classes (they need Selenium: 'ddev add-on get ddev/ddev-selenium-standalone-chrome && ddev restart'; see TROUBLESHOOTING.md in ddev-module-developer)."
+  refute_output --partial "FunctionalJavascript tests use"
+
+  # A WebDriver: everything runs, with CI's options (core 11.1 and later)
+  # sent to the local WebDriver's URL.
+  _fake_webdriver
+  run in_container_run "${MODULE}" "$(_mink "${WD_PORT}")" variants run next-minor phpunit
+  assert_success
+  refute_output --partial "<exclude>"
+  refute_output --partial "Not run against a build"
+  assert_output --partial "FunctionalJavascript tests use the WebDriver at http://127.0.0.1:${WD_PORT}/wd/hub"
+  assert_line "MINK_DRIVER_ARGS_WEBDRIVER:[\"chrome\",{\"browserName\":\"chrome\",\"goog:chromeOptions\":{\"w3c\":true,\"args\":[\"--no-sandbox\",\"--ignore-certificate-errors\",\"--allow-insecure-localhost\",\"--headless\",\"--dns-prefetch-disable\"]}},\"http://127.0.0.1:${WD_PORT}/wd/hub\"]"
+
+  # Core up to 11.0: CI's legacy options.
+  ddev exec "mkdir -p ${FAKE_BUILD}/next-minor/web/core/lib && printf '%s\n' '<?php' 'class Drupal {' \"  const VERSION = '11.0.9';\" '}' > ${FAKE_BUILD}/next-minor/web/core/lib/Drupal.php"
+  run in_container_run "${MODULE}" "$(_mink "${WD_PORT}")" variants run next-minor phpunit
+  assert_success
+  assert_line "MINK_DRIVER_ARGS_WEBDRIVER:[\"chrome\",{\"browserName\":\"chrome\",\"goog:chromeOptions\":{\"args\":[\"--disable-dev-shm-usage\",\"--disable-gpu\",\"--headless\",\"--dns-prefetch-disable\"]}},\"http://127.0.0.1:${WD_PORT}/wd/hub\"]"
+
+  # The module's own MINK_DRIVER_ARGS_WEBDRIVER replaces CI's, as in CI; the
+  # URL is still the local WebDriver's.
+  printf '%s\n' 'variables:' '  SKIP_ESLINT: "1"' '  OPT_IN_TEST_NEXT_MINOR: "1"' "phpunit:" '  variables:' \
+    "    MINK_DRIVER_ARGS_WEBDRIVER: '[\"chrome\", {\"goog:chromeOptions\":{\"args\":[\"--module-flag\"]}}, \"http://selenium:4444\"]'" > "${MODULE}/.gitlab-ci.yml"
+  _fake_build next-minor
+  _core_config next-minor
+  run in_container_run "${MODULE}" "$(_mink "${WD_PORT}")" variants run next-minor phpunit
+  assert_success
+  assert_line "MINK_DRIVER_ARGS_WEBDRIVER:[\"chrome\",{\"goog:chromeOptions\":{\"args\":[\"--module-flag\"]}},\"http://127.0.0.1:${WD_PORT}/wd/hub\"]"
+
+  # Only FunctionalJavascript tests, and no WebDriver: nothing runs.
+  rm -rf "${MODULE}/tests/src/Unit" "${MODULE}/tests/src/Functional"
+  ddev mutagen sync >/dev/null 2>&1 || true
+  run in_container_run "${MODULE}" "" variants run next-minor phpunit
+  assert_success
+  assert_output --partial "There are no other tests to run."
+  refute_output --partial "BUILD_PHPUNIT"
   _drop_build_dbs
 }
 
@@ -1186,7 +1379,7 @@ _lenient_build() {
   assert_line "  ⚠  PHPUnit (next major · 11.9.1 · PHP 8.5)  (warning — allowed to fail by default, as in CI)"
   _assert_next_major_restored
   run ddev exec "grep -h core_version_requirement ${FAKE_BUILD}/next-major/web/modules/contrib/dep_mod/dep_mod.info.yml ${FAKE_BUILD}/next-major/web/modules/contrib/dep_mod/modules/dep_mod_extra/dep_mod_extra.info.yml; ls -A ${FAKE_BUILD}/next-major/.module-developer"
-  assert_output $'core_version_requirement: ^10 || ^11\ncore_version_requirement: ^11\nnext-major-amend.lock\nstamp.json'
+  assert_output $'core_version_requirement: ^10 || ^11\ncore_version_requirement: ^11\nnext-major-amend.lock\nphp-server.log\nstamp.json'
 
   # _PHPUNIT_LENIENT_COMPATIBILITY "0": only the module's own files.
   _ci_yml '  OPT_IN_TEST_NEXT_MAJOR: "1"' '  _LENIENT_ALLOW_LIST: "dep_mod"' '  SKIP_PHPSTAN: "1"' '  _PHPUNIT_LENIENT_COMPATIBILITY: "0"'

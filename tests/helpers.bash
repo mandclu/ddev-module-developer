@@ -120,8 +120,10 @@ fake_build_setup() {
     cat > "${TESTDIR}/.md-shims/php${v}" <<'SHIM'
 #!/usr/bin/env bash
 echo "PHPBIN:$(basename "$0")"
+# -S: PHP's built-in server, which tells which PHP it is for (SHIM_PHPBIN).
+export SHIM_PHPBIN="$(basename "$0")"
 case "$1" in
-  *.php | -r) exec /usr/bin/php "$@" ;;
+  *.php | -r | -S) exec /usr/bin/php "$@" ;;
 esac
 exec "$@"
 SHIM
@@ -139,6 +141,9 @@ rm -rf "${B}"
 mkdir -p "${B}/.module-developer" "${B}/vendor/bin" "${B}/vendor/behat/mink" "${B}/web/core/tests" "${F}"
 echo '<?php' > "${B}/vendor/autoload.php"
 echo '<?php' > "${B}/web/core/tests/bootstrap.php"
+# What the build's server serves at its base URL: which PHP runs it, and the
+# base path (CI's is /<web root>/).
+echo '<?php echo "SERVED_BY:" . getenv("SHIM_PHPBIN") . " SCRIPT_NAME:" . $_SERVER["SCRIPT_NAME"];' > "${B}/web/index.php"
 for tool in phpstan phpunit parallel-lint; do
   label="BUILD_$(printf '%s' "${tool}" | tr 'a-z-' 'A-Z_')"
   cat > "${B}/vendor/bin/${tool}" <<SHIM
@@ -150,6 +155,20 @@ echo "SIMPLETEST_DB:\${SIMPLETEST_DB-unset}"
 echo "SIMPLETEST_BASE_URL:\${SIMPLETEST_BASE_URL-unset}"
 echo "BROWSERTEST_OUTPUT_DIRECTORY:\${BROWSERTEST_OUTPUT_DIRECTORY-unset}"
 echo "SYMFONY_DEPRECATIONS_HELPER:\${SYMFONY_DEPRECATIONS_HELPER-unset}"
+echo "MINK_DRIVER_ARGS_WEBDRIVER:\${MINK_DRIVER_ARGS_WEBDRIVER-unset}"
+echo "BROWSERTEST_OUTPUT_BASE_URL:\${BROWSERTEST_OUTPUT_BASE_URL-unset}"
+if [ -n "\${SIMPLETEST_BASE_URL:-}" ]; then
+  echo "SERVED:\$(curl -s --max-time 5 "\${SIMPLETEST_BASE_URL}/")"
+  # The base URL without its slash (Apache redirects it), and a path outside
+  # the web root.
+  echo "SERVED_NOSLASH:\$(curl -s -o /dev/null --max-time 5 -w '%{http_code} %{redirect_url}' "\${SIMPLETEST_BASE_URL}")"
+  echo "SERVED_OUTSIDE:\$(curl -s --max-time 5 -w ' %{http_code}' "\${SIMPLETEST_BASE_URL%/*}/vendor/autoload.php" | grep -o 'Not Found.* [0-9]*\$')"
+fi
+# SHIM_SLEEP: wait this long (killable: INT ends it), after saying so.
+if [ -n "\${SHIM_SLEEP:-}" ]; then
+  echo "SHIM_SLEEPING"
+  sleep "\${SHIM_SLEEP}"
+fi
 # SHIM_SHOW_INFO: each *.info.yml below the working directory, whether it is
 # a file in the build (a copy) or resolves to the live module, and its core
 # line. SHIM_KILL_PARENT: kill the command that ran the shim, so that no trap

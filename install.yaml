@@ -23,6 +23,7 @@ project_files:
   - module-developer/lib/ci-versions.sh
   - module-developer/lib/variants.sh
   - module-developer/lib/phpunit-config.php
+  - module-developer/lib/php-server-router.php
   - module-developer/scripts/remove-volume.sh
   - module-developer/config/phpcs.xml
   - module-developer/config/phpstan.neon

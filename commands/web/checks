@@ -2,8 +2,8 @@
 #ddev-generated
 
 ## Description: Run all Drupal GitLab CI code quality checks locally
-## Usage: checks [--bonus] [--strict|--no-strict] [--env-warnings|--no-env-warnings] [path]
-## Example: "ddev checks" or "ddev checks --bonus web/modules/custom/mymodule" or "ddev checks --strict"
+## Usage: checks [--bonus] [--strict|--no-strict] [--env-warnings|--no-env-warnings] [--fresh-current|--no-fresh-current] [path]
+## Example: "ddev checks" or "ddev checks --bonus web/modules/custom/mymodule" or "ddev checks --strict" or "ddev checks --fresh-current"
 ## ExecRaw: true
 ## HostWorkingDir: true
 
@@ -32,6 +32,7 @@ BONUS=0
 TARGET="."
 STRICT_FLAG=""
 ENV_WARNINGS_FLAG=""
+FRESH_CURRENT_FLAG=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --bonus)     BONUS=1 ;;
@@ -39,6 +40,8 @@ while [ "$#" -gt 0 ]; do
     --no-strict) STRICT_FLAG=0 ;;
     --env-warnings)    ENV_WARNINGS_FLAG=1 ;;
     --no-env-warnings) ENV_WARNINGS_FLAG=0 ;;
+    --fresh-current)    FRESH_CURRENT_FLAG=1 ;;
+    --no-fresh-current) FRESH_CURRENT_FLAG=0 ;;
     --*)         ;; # Ignore unrecognised flags.
     *)           TARGET="$1" ;;
   esac
@@ -63,6 +66,16 @@ elif [ "${MODULE_DEVELOPER_ENV_WARNINGS:-1}" = "0" ]; then
   ENV_WARNINGS=0
 else
   ENV_WARNINGS=1
+fi
+
+# --fresh-current: build CI's `current` variant when it is missing or stale,
+# and run parallel-lint, phpstan and phpunit against it. Off by default.
+if [ -n "${FRESH_CURRENT_FLAG}" ]; then
+  FRESH_CURRENT="${FRESH_CURRENT_FLAG}"
+elif [ "${MODULE_DEVELOPER_FRESH_CURRENT:-0}" = "1" ]; then
+  FRESH_CURRENT=1
+else
+  FRESH_CURRENT=0
 fi
 
 # ---------------------------------------------------------------------------
@@ -218,12 +231,16 @@ results=()
 #   <allow> is "0", "1", or "<0|1>:<source>" as printed by _allow_failure.
 # ---------------------------------------------------------------------------
 
+# RUN_ENV holds NAME=value assignments for the script (the build's
+# MODULE_DEVELOPER_DRUPAL_ROOT for the checks --fresh-current routes to it).
+RUN_ENV=()
+
 run_check() {
   local label="${1}" allow="${2%%:*}" source="" script="${3}"
   case "${2}" in *:*) source="${2#*:}" ;; esac
   shift 3
   printf "\n── %s ─────────────────────────────────────────────\n" "${label}"
-  if bash "${COMMANDS_DIR}/${script}" "$@"; then
+  if env "${RUN_ENV[@]}" bash "${COMMANDS_DIR}/${script}" "$@"; then
     results+=("  ✓  ${label}")
     pass=$((pass + 1))
   elif [ "${allow}" = "1" ]; then
@@ -275,6 +292,143 @@ ci_check() {
 }
 
 # ---------------------------------------------------------------------------
+# --fresh-current: the current build
+# ---------------------------------------------------------------------------
+#
+# parallel-lint, phpstan and phpunit are the checks whose results depend on
+# the PHP and Drupal core versions. With --fresh-current they run against a
+# build of CI's `current` variant (`ddev variants build current`), built here
+# first when it is missing or stale, before any check, as CI's composer job
+# runs first. The other checks stay on the site. The build's output goes to
+# its build.log; only a summary is printed. A build that fails, or can't be
+# made at all (no module, upstream unavailable, no php${V}), makes all three
+# ✗ whatever allow_failure says, as CI's jobs fail without their composer
+# job. No build is attempted when none of the three would run.
+#
+# BUILD_LABEL is the routed checks' label suffix; BUILD_FAILED the reason the
+# build can't be used. With neither set, the three run on the site.
+
+BUILD_DIR=""
+BUILD_LABEL=""
+BUILD_FAILED=""
+BUILD_OUT=""
+trap '[ -z "${BUILD_OUT}" ] || rm -f "${BUILD_OUT}"' EXIT
+
+# _on_build <label>: for a build-routed check, return 1 (having recorded ✗)
+# when the build failed; otherwise 0. The site's checks always return 0.
+_on_build() {
+  case "${1}" in *" (current build"*) ;; *) return 0 ;; esac
+  [ -n "${BUILD_FAILED}" ] || return 0
+  results+=("  ✗  ${1}  (build failed — ${BUILD_FAILED})")
+  fail=$((fail + 1))
+  return 1
+}
+
+# Print the label for a build-routed check: <name> with the build's suffix
+# when --fresh-current is on, else <name>.
+_build_label() {
+  if [ -n "${BUILD_LABEL}" ]; then
+    printf '%s (%s)' "${1}" "${BUILD_LABEL}"
+  elif [ -n "${BUILD_FAILED}" ]; then
+    printf '%s (current build)' "${1}"
+  else
+    printf '%s' "${1}"
+  fi
+}
+
+# Build (or confirm) current for the module at TARGET, and set BUILD_DIR and
+# BUILD_LABEL, or BUILD_FAILED.
+_fresh_current_build() {
+  local root build_yml started rc reason php
+  # shellcheck source=../../module-developer/lib/variants.sh
+  source "${DDEV_MODULE_DEVELOPER_DIR}/lib/variants.sh"
+  printf "\n── %s ─────────────────────────────────────────────\n" "Current build (--fresh-current)"
+  if ! root="$(ddev_module_developer_variants_module_root "${TARGET}")"; then
+    BUILD_FAILED="no module at ${TARGET} (no *.info.yml or recipe.yml)"
+    printf "Can't build current: %s.\n" "${BUILD_FAILED}"
+    return
+  fi
+  # The build reads the module root's .gitlab-ci.yml, as `ddev variants
+  # build` and the tools do; reload the target's afterwards if it differs.
+  build_yml="$(ddev_module_developer_find_ci_yml "${root}")"
+  [ "${build_yml}" = "${CI_YML}" ] || ddev_module_developer_ci_versions_load "${build_yml}"
+  ddev_module_developer_variants_project "${root}"
+  BUILD_DIR="$(ddev_module_developer_variant_dir current)"
+
+  # Say what is about to happen. The script hashes come from the cache here;
+  # the build itself downloads them and decides.
+  DDEV_MODULE_DEVELOPER_SCRIPTS_DIR="$(ddev_module_developer_ci_versions_scripts_cache_dir)"
+  [ -s "${DDEV_MODULE_DEVELOPER_SCRIPTS_DIR}/expand_composer_json.php" ] || DDEV_MODULE_DEVELOPER_SCRIPTS_DIR=""
+  ddev_module_developer_variant_status "${root}" current
+  case "${MDV_STATUS}" in
+    fresh) ;;
+    stale)     printf 'Building current for %s (stale: %s)…\n' "${MDV_PROJECT_NAME}" "${MDV_REASON}" ;;
+    failed)    printf 'Building current for %s (the last build failed)…\n' "${MDV_PROJECT_NAME}" ;;
+    *)         printf 'Building current for %s (not built yet)…\n' "${MDV_PROJECT_NAME}" ;;
+  esac
+  [ "${MDV_STATUS}" = "fresh" ] || printf '  Log: %s/.module-developer/build.log\n' "${BUILD_DIR}"
+
+  BUILD_OUT="$(mktemp)"
+  started="${SECONDS}"
+  rc=0
+  ddev_module_developer_variant_build "${root}" current 0 > "${BUILD_OUT}" 2>&1 || rc=$?
+  DDEV_MODULE_DEVELOPER_SCRIPTS_DIR=""
+  ddev_module_developer_variant_status "${root}" current
+
+  if [ "${rc}" -eq 0 ] && [ "${MDV_STATUS}" = "fresh" ]; then
+    php="$(jq -r '.inputs.php // ""' "${BUILD_DIR}/.module-developer/stamp.json" 2>/dev/null)"
+    BUILD_LABEL="current build${MDV_INSTALLED:+ · ${MDV_INSTALLED}}${php:+ · PHP ${php}}"
+    if grep -q 'is already built and up to date' "${BUILD_OUT}"; then
+      printf 'current for %s is up to date (Drupal %s, PHP %s, built %s ago).\n' "${MDV_PROJECT_NAME}" \
+        "${MDV_INSTALLED:-?}" "${php:-?}" "$(_md_human_age $(( $(date +%s) - ${MDV_TIME:-$(date +%s)} )))"
+    else
+      printf 'Built current for %s: Drupal %s, PHP %s (%s).\n' "${MDV_PROJECT_NAME}" \
+        "${MDV_INSTALLED:-?}" "${php:-?}" "$(_md_human_age $(( SECONDS - started )))"
+    fi
+  else
+    # The reason: a build that can't start says so in one line; else the
+    # stamp's error; else the last line of output.
+    reason="$(sed -n "s/^Can't build current for [^:]*: //p" "${BUILD_OUT}" | head -1)"
+    case "${rc}:${MDV_STATUS}" in
+      0:stale) [ -n "${reason}" ] || reason="the new build already reads as stale (${MDV_REASON})" ;;
+      *:failed) [ -n "${reason}" ] || reason="${MDV_REASON}" ;;
+    esac
+    [ -n "${reason}" ] || reason="$(grep -v '^[[:space:]]*$' "${BUILD_OUT}" | tail -n 1)"
+    BUILD_FAILED="${reason:-unknown error}"
+    printf 'Building current for %s FAILED: %s\n' "${MDV_PROJECT_NAME}" "${BUILD_FAILED}"
+    printf '  Last lines of output:\n'
+    tail -n 20 "${BUILD_OUT}" | sed 's/^/  | /'
+    # A build that couldn't start leaves the previous build's log.
+    if ! grep -q "^Can't build current for " "${BUILD_OUT}" && [ -f "${BUILD_DIR}/.module-developer/build.log" ]; then
+      printf '  Log: %s/.module-developer/build.log\n' "${BUILD_DIR}"
+    fi
+    BUILD_DIR=""
+  fi
+  rm -f "${BUILD_OUT}"
+  BUILD_OUT=""
+  [ "${build_yml}" = "${CI_YML}" ] || ddev_module_developer_ci_versions_load "${CI_YML}"
+}
+
+# Whether any of the three would run: PHP Lint unless SKIP_COMPOSER_LINT;
+# phpstan and phpunit unless skipped or opted out of current.
+_fresh_current_needed() {
+  [ "$(_is_skip SKIP_COMPOSER_LINT)" != "1" ] && return 0
+  [ -z "${CURRENT_OPT_OUT}" ] || return 1
+  [ "$(_is_skip SKIP_PHPSTAN)" != "1" ] && return 0
+  [ "$(_is_skip SKIP_PHPUNIT)" != "1" ]
+}
+
+# Run <label> <allow> <script> [args…] against the build (RUN_ENV), or
+# record ✗ when the build failed.
+_build_check() {
+  _on_build "${1}" || return 0
+  RUN_ENV=()
+  [ -z "${BUILD_DIR}" ] || RUN_ENV=(MODULE_DEVELOPER_DRUPAL_ROOT="${BUILD_DIR}" MODULE_DEVELOPER_PHP=)
+  run_check "$@"
+  RUN_ENV=()
+}
+
+# ---------------------------------------------------------------------------
 # Phase 1: CI-equivalent checks in Drupal GitLab Templates job order
 # ---------------------------------------------------------------------------
 
@@ -298,26 +452,42 @@ fi
 if [ -n "$(_ci_var _PHPUNIT_ALLOW_FAILURE)" ]; then
   printf "Deprecated: _PHPUNIT_ALLOW_FAILURE is not a Drupal GitLab CI variable. Set 'allow_failure: true' on the 'phpunit:' job in .gitlab-ci.yml instead.\n"
 fi
+if [ "${FRESH_CURRENT}" = "1" ]; then
+  if _fresh_current_needed; then
+    _fresh_current_build
+  else
+    printf "Fresh current: not built, since PHP Lint, PHPStan and PHPUnit are all skipped.\n"
+  fi
+fi
+LINT_LABEL="$(_build_label "PHP Lint")"
+PHPSTAN_LABEL="$(_build_label "PHPStan")"
+PHPUNIT_LABEL="$(_build_label "PHPUnit")"
 
 # PHP Lint — skip gracefully when parallel-lint is not installed. The binary
 # is installed at container build time; an older image may not have it yet.
 if [ "$(_is_skip "SKIP_COMPOSER_LINT")" = "1" ]; then
   results+=("  -  PHP Lint  (skipped — SKIP_COMPOSER_LINT)")
   skip_count=$((skip_count + 1))
-elif ! command -v parallel-lint >/dev/null 2>&1 && \
+elif [ "${LINT_LABEL}" = "PHP Lint" ] && ! command -v parallel-lint >/dev/null 2>&1 && \
      [ ! -x "${DDEV_APPROOT}/vendor/bin/parallel-lint" ]; then
   results+=("  -  PHP Lint  (skipped — parallel-lint not installed; run 'ddev restart')")
   skip_count=$((skip_count + 1))
 else
-  run_check "PHP Lint" "$(_allow_failure composer-lint _COMPOSER_LINT_ALLOW_FAILURE 0)" parallel-lint "${TARGET}"
+  _build_check "${LINT_LABEL}" "$(_allow_failure composer-lint _COMPOSER_LINT_ALLOW_FAILURE 0)" parallel-lint "${TARGET}"
 fi
 # Job names and defaults follow includes/include.drupalci.main.yml in Drupal
 # GitLab Templates: phpcs, phpstan (via .phpstan-base), eslint, stylelint and
 # cspell have job-level `allow_failure: true`; composer-lint has none.
 #        label             skip variable   job        allow variable            default script
 ci_check "PHP CodeSniffer" SKIP_PHPCS      phpcs      _PHPCS_ALLOW_FAILURE      1       phpcs     "${TARGET}"
-_opted_out_of_current "PHPStan" || \
-ci_check "PHPStan"         SKIP_PHPSTAN    phpstan    _PHPSTAN_ALLOW_FAILURE    1       phpstan   "${TARGET}"
+if _opted_out_of_current "PHPStan"; then
+  :
+elif [ "$(_is_skip SKIP_PHPSTAN)" = "1" ]; then
+  results+=("  -  PHPStan  (skipped — SKIP_PHPSTAN)")
+  skip_count=$((skip_count + 1))
+else
+  _build_check "${PHPSTAN_LABEL}" "$(_allow_failure phpstan _PHPSTAN_ALLOW_FAILURE 1)" phpstan "${TARGET}"
+fi
 results+=("${variant_phpstan[@]}")
 ci_check "ESLint"         SKIP_ESLINT     eslint     _ESLINT_ALLOW_FAILURE     1       eslint    "${TARGET}"
 ci_check "Stylelint"       SKIP_STYLELINT  stylelint  _STYLELINT_ALLOW_FAILURE  1       stylelint "${TARGET}/**/*.css"
@@ -346,9 +516,14 @@ if _opted_out_of_current "PHPUnit"; then
 elif [ "$(_is_skip SKIP_PHPUNIT)" = "1" ]; then
   results+=("  -  PHPUnit  (skipped — SKIP_PHPUNIT)")
   skip_count=$((skip_count + 1))
+elif [ -n "${BUILD_FAILED}" ]; then
+  _on_build "${PHPUNIT_LABEL}"
 elif [ "${fail}" -gt 0 ]; then
   results+=("  -  PHPUnit  (skipped — preceding checks failed)")
   skip_count=$((skip_count + 1))
+elif [ -n "${BUILD_DIR}" ]; then
+  # The build's own bootstrap and mink are checked by phpunit's build branch.
+  _build_check "${PHPUNIT_LABEL}" "$(_allow_failure phpunit _PHPUNIT_ALLOW_FAILURE 0 0)" phpunit "${TARGET}"
 elif [ ! -f "${BOOTSTRAP}" ] && ddev_module_developer_core_tests_from_dist; then
   results+=("  -  PHPUnit  (skipped — core/tests missing: drupal/core was installed from dist; run 'ddev phpunit' for how to fix)")
   skip_count=$((skip_count + 1))
@@ -381,7 +556,11 @@ if [ "${ENV_WARNINGS}" = "1" ]; then
   if [ -n "${CURRENT_OPT_OUT}" ] || [ "$(_is_skip SKIP_PHPUNIT)" = "1" ]; then
     _env_db=0
   fi
-  mapfile -t env_lines < <(ddev_module_developer_env_warnings "${_env_db}")
+  # With the build used, PHP and core match CI by construction; the database
+  # compared is the build's (SQLite).
+  _env_build=0
+  [ -z "${BUILD_DIR}" ] || _env_build=1
+  mapfile -t env_lines < <(ddev_module_developer_env_warnings "${_env_db}" "${_env_build}")
   if [ "${#env_lines[@]}" -gt 0 ]; then
     printf "\n── %s ─────────────────────────────────────────────\n" "Environment vs CI"
     printf '%s\n' "${env_lines[@]}"

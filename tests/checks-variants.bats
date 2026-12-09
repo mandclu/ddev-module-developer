@@ -42,8 +42,9 @@ teardown_file() {
 _cleanup() {
   cd "${TESTDIR}"
   rm -rf "${UPSTREAM_DIR}" vendor web/core
-  rm -f .gitlab-ci.yml "${MODULE}/.gitlab-ci.yml" phpcs.xml phpstan.neon phpunit.xml
-  ddev exec "rm -rf ${CACHE_DIR}"
+  rm -f .gitlab-ci.yml "${MODULE}/.gitlab-ci.yml" "${MODULE}/composer.json" phpcs.xml phpstan.neon phpunit.xml
+  rm -rf .md-shims
+  ddev exec "find ${FAKE_DATA} -mindepth 1 -maxdepth 1 -exec rm -rf {} +"
 }
 
 setup() {
@@ -370,4 +371,308 @@ YAML
   run ddev checks "${MODULE}"
   assert_success
   assert_output --partial "PHPStan (next major · main-dev · PHP 8.5)  (not built)"
+}
+
+# ---------------------------------------------------------------------------
+# --fresh-current
+# ---------------------------------------------------------------------------
+#
+# The real build function runs (ddev_module_developer_variant_build), with
+# the fake_build_setup upstream fixtures and scripts, and PATH shims for
+# php8.3 / php8.5 (PHP scripts and -r go to the image's php), composer and
+# git, as in tests/variants-build.bats. The composer shim's `install` writes a
+# vendor/ whose bin/ has BUILD_* shims for parallel-lint, phpstan and phpunit
+# (like fake_build's), plus behat/mink; git's checkout adds core's tests/. A
+# log in .md-shims/log records each composer call, so a test can tell
+# whether a build ran.
+
+SHIM_LOG="${FAKE_SHIMS}/log"
+
+_build_shims() {
+  local d="${TESTDIR}/.md-shims" v
+  fake_build_setup
+  : > "${d}/log"
+  for v in 8.3 8.5; do
+    cat > "${d}/php${v}" <<'SHIM'
+#!/usr/bin/env bash
+case "$1" in
+  *.php | -r) exec /usr/bin/php "$@" ;;
+esac
+echo "PHPBIN:$(basename "$0")"
+exec "$@"
+SHIM
+  done
+  cat > "${d}/composer" <<'SHIM'
+#!/usr/bin/env bash
+echo "COMPOSER_ARGS:$*" >> /var/www/html/.md-shims/log
+case "$1" in
+  global | require | show) exit 0 ;;
+  install)
+    if [ -n "${SHIM_COMPOSER_FAIL:-}" ]; then echo "shim: composer install failed" >&2; exit 1; fi
+    mkdir -p vendor/composer vendor/bin vendor/behat/mink web/core/lib
+    printf '%s\n' '<?php' "require_once '/usr/local/composer/vendor/autoload.php';" \
+      "require_once __DIR__ . '/../web/core/lib/Drupal.php';" > vendor/autoload.php
+    printf '<?php class Drupal { const VERSION = "11.9.1"; }\n' > web/core/lib/Drupal.php
+    echo '{"packages":[{"name":"drupal/core","installation-source":"dist"}]}' > vendor/composer/installed.json
+    printf '{"packages":[{"name":"drupal/core","version":"11.9.1","source":{"type":"git","url":"https://github.com/drupal/core.git","reference":"0123456789abcdef0123456789abcdef01234567"}}],"packages-dev":[]}\n' > composer.lock
+    for tool in phpstan phpunit parallel-lint; do
+      label="BUILD_$(printf '%s' "${tool}" | tr 'a-z-' 'A-Z_')"
+      printf '#!/usr/bin/env bash\necho "%s"\necho "PWD:$(pwd)"\necho "ARGS:$*"\nexit ${SHIM_EXIT:-0}\n' "${label}" > "vendor/bin/${tool}"
+      chmod +x "vendor/bin/${tool}"
+    done
+    ;;
+esac
+exit 0
+SHIM
+  cat > "${d}/git" <<'SHIM'
+#!/usr/bin/env bash
+args=("$@")
+dir=.
+if [ "$1" = "-C" ]; then dir="$2"; shift 2; fi
+if [ "$1" = "-c" ]; then shift 2; fi
+case "$1" in
+  fetch) exit 0 ;;
+  checkout)
+    mkdir -p "${dir}/tests"
+    echo '<?php // from source' > "${dir}/tests/bootstrap.php"
+    exit 0
+    ;;
+esac
+exec /usr/bin/git "${args[@]}"
+SHIM
+  chmod +x "${d}"/*
+  ddev mutagen sync >/dev/null 2>&1 || true
+}
+
+# _checks with the shims first on PATH and the fixture base URL.
+# Usage: _fc_checks "<VAR=value …>" [<args>…]
+_fc_checks() {
+  local env="${1}"
+  shift
+  _checks "BASH_ENV= PATH=${FAKE_SHIMS}:\$PATH ${env}" "$@"
+}
+
+# How many times the build ran composer install.
+_installs() {
+  ddev exec "grep -c '^COMPOSER_ARGS:install' ${SHIM_LOG} || true"
+}
+
+@test "fresh-current: a missing build is built first; PHP Lint, PHPStan and PHPUnit run on it, the rest on the site" {
+  _build_shims
+  _ci_yml
+  run _fc_checks "" --fresh-current
+  assert_success
+  assert_output --partial "── Current build (--fresh-current) ──"
+  assert_output --partial "Building current for clean_module (not built yet)…"
+  assert_output --regexp "Built current for clean_module: Drupal 11\.9\.1, PHP 8\.3 \([0-9]+s\)\."
+  # The build's own output goes to build.log, not the terminal.
+  refute_output --partial "==> composer install"
+  refute_output --partial "expand_composer_json.php"
+  # The build comes before the first check.
+  [ "$(printf '%s\n' "${output}" | grep -n 'Built current' | cut -d: -f1)" -lt \
+    "$(printf '%s\n' "${output}" | grep -n '── PHP Lint' | cut -d: -f1)" ]
+
+  assert_output --partial "BUILD_PARALLEL_LINT"
+  assert_output --partial "BUILD_PHPSTAN"
+  assert_output --partial "BUILD_PHPUNIT"
+  assert_output --partial "PWD:${FAKE_BUILD}/current/${FAKE_MODULE}"
+  refute_output --partial "SHIM_PARALLEL_LINT"
+  refute_output --partial "SHIM_PHPSTAN"
+  refute_output --partial "SHIM_PHPUNIT"
+  assert_output --partial "SHIM_PHPCS"
+
+  run _summary
+  assert_line --index 1 "  ✓  PHP Lint (current build · 11.9.1 · PHP 8.3)"
+  assert_line --index 2 "  ✓  PHP CodeSniffer"
+  assert_line --index 3 "  ✓  PHPStan (current build · 11.9.1 · PHP 8.3)"
+  assert_line "  ✓  PHPUnit (current build · 11.9.1 · PHP 8.3)"
+  assert_line "Result: passed  (3 skipped, 4 passed)"
+  run _installs
+  assert_output "1"
+}
+
+@test "fresh-current: environment warnings leave out PHP and core, and compare the build's SQLite" {
+  _build_shims
+  _ci_yml
+  run _fc_checks "" --fresh-current
+  assert_success
+  refute_output --partial "⚠  PHP "
+  refute_output --partial "⚠  Drupal core"
+  assert_output --regexp "  ⚠  Database SQLite in the current build; CI uses MySQL [0-9.]+ \(_TARGET_DB_TYPE, _TARGET_DB_VERSION\)"
+
+  # Without the flag: the site's PHP (when it isn't CI's) and database.
+  run _fc_checks ""
+  assert_success
+  refute_output --partial "in the current build"
+  assert_output --regexp "⚠  Database [A-Za-z]+ [0-9.]+ here; CI uses MySQL"
+  if [ "$(ddev exec "php -r 'echo PHP_MAJOR_VERSION.\".\".PHP_MINOR_VERSION;'")" != "8.3" ]; then
+    assert_output --regexp "⚠  PHP [0-9.]+ here; CI uses 8\.3 \(_TARGET_PHP\)"
+  fi
+}
+
+@test "fresh-current: a fresh build isn't rebuilt; a stale one is" {
+  _build_shims
+  _ci_yml
+  run _fc_checks "" --fresh-current
+  assert_success
+  run _fc_checks "" --fresh-current
+  assert_success
+  assert_output --regexp "current for clean_module is up to date \(Drupal 11\.9\.1, PHP 8\.3, built [0-9]+s ago\)\."
+  run _installs
+  assert_output "1"
+
+  echo '{"name": "drupal/clean_module", "type": "drupal-module"}' > "${MODULE}/composer.json"
+  ddev mutagen sync >/dev/null 2>&1 || true
+  run _fc_checks "" --fresh-current
+  assert_success
+  assert_output --partial "Building current for clean_module (stale: composer.json changed)…"
+  assert_line "  ✓  PHPStan (current build · 11.9.1 · PHP 8.3)"
+  run _installs
+  assert_output "2"
+}
+
+@test "fresh-current: a hand-made fresh build (fake_build) is used as it is" {
+  _build_shims
+  _ci_yml
+  # fake_build's stamp hashes the upstream scripts only when they're cached.
+  in_container_run "${MODULE}" "" variants list >/dev/null
+  fake_build current
+  run _fc_checks "" --fresh-current
+  assert_success
+  assert_output --partial "current for clean_module is up to date (Drupal 11.9.1, PHP 8.3"
+  assert_line "  ✓  PHP Lint (current build · 11.9.1 · PHP 8.3)"
+  run _installs
+  assert_output "0"
+}
+
+@test "fresh-current: a failed build makes all three ✗ whatever allow_failure says, and exits 1" {
+  _build_shims
+  _ci_yml '  _COMPOSER_LINT_ALLOW_FAILURE: "1"' '  _PHPSTAN_ALLOW_FAILURE: "1"' '  _PHPUNIT_ALLOW_FAILURE: "1"'
+  run _fc_checks "SHIM_COMPOSER_FAIL=1" --fresh-current
+  [ "${status}" -eq 1 ]
+  assert_output --partial "Building current for clean_module FAILED: composer install failed"
+  assert_output --partial "  | shim: composer install failed"
+  assert_output --partial "  Log: ${FAKE_BUILD}/current/.module-developer/build.log"
+  refute_output --partial "BUILD_"
+  refute_output --partial "SHIM_PARALLEL_LINT"
+  refute_output --partial "SHIM_PHPSTAN"
+  refute_output --partial "SHIM_PHPUNIT"
+  assert_output --partial "SHIM_PHPCS"
+  run _summary
+  assert_line --index 1 "  ✗  PHP Lint (current build)  (build failed — composer install failed)"
+  assert_line --index 3 "  ✗  PHPStan (current build)  (build failed — composer install failed)"
+  # Not "skipped — preceding checks failed".
+  assert_line "  ✗  PHPUnit (current build)  (build failed — composer install failed)"
+  assert_line "Result: FAILED  (3 failed, 0 warned, 3 skipped, 1 passed)"
+}
+
+@test "fresh-current: a build that can't be made (no php\${V}) is ✗ too, and the site's results are as usual" {
+  _build_shims
+  cat > "${MODULE}/.gitlab-ci.yml" <<'YAML'
+variables:
+  SKIP_ESLINT: "1"
+  SKIP_STYLELINT: "1"
+  SKIP_CSPELL: "1"
+composer:
+  variables:
+    PHP_VERSION: "9.9"
+YAML
+  run _fc_checks "" --fresh-current
+  [ "${status}" -eq 1 ]
+  assert_output --partial "Building current for clean_module FAILED: PHP 9.9 not in image: the web container has no php9.9"
+  # Only the log line printed before the build: a build that can't start
+  # writes no log of its own.
+  [ "$(printf '%s\n' "${output}" | grep -c '^  Log: ')" -eq 1 ]
+  assert_line "  ✗  PHP Lint (current build)  (build failed — PHP 9.9 not in image: the web container has no php9.9)"
+  assert_line "  ✓  PHP CodeSniffer"
+  # With the build unusable, the environment lines are the site's.
+  assert_output --regexp "⚠  PHP [0-9.]+ here; CI uses 9\.9 \(PHP_VERSION\)"
+  run _installs
+  assert_output "0"
+}
+
+@test "fresh-current: no module at the target is ✗ for the three" {
+  _build_shims
+  _ci_yml
+  run ddev exec "cd /var/www/html && BASH_ENV= PATH=${FAKE_SHIMS}:\$PATH MODULE_DEVELOPER_TEMPLATES_BASE_URL=${BASE_URL} bash .ddev/commands/web/checks --fresh-current web/modules"
+  [ "${status}" -eq 1 ]
+  assert_line "  ✗  PHPStan (current build)  (build failed — no module at web/modules (no *.info.yml or recipe.yml))"
+}
+
+@test "fresh-current: the flag beats MODULE_DEVELOPER_FRESH_CURRENT; only \"1\" turns it on" {
+  _build_shims
+  _ci_yml
+  run _fc_checks "MODULE_DEVELOPER_FRESH_CURRENT=1" --no-fresh-current
+  assert_success
+  refute_output --partial "Current build"
+  assert_line "  ✓  PHPStan"
+  run _fc_checks "MODULE_DEVELOPER_FRESH_CURRENT=yes"
+  assert_success
+  refute_output --partial "Current build"
+  run _installs
+  assert_output "0"
+
+  run _fc_checks "MODULE_DEVELOPER_FRESH_CURRENT=0" --fresh-current
+  assert_success
+  assert_line "  ✓  PHPStan (current build · 11.9.1 · PHP 8.3)"
+  run _fc_checks "MODULE_DEVELOPER_FRESH_CURRENT=1"
+  assert_success
+  assert_line "  ✓  PHPStan (current build · 11.9.1 · PHP 8.3)"
+  run _installs
+  assert_output "1"
+}
+
+@test "fresh-current: without the flag, checks is unchanged even when a fresh build exists" {
+  _build_shims
+  _ci_yml
+  run _fc_checks "" --fresh-current
+  assert_success
+  run _fc_checks ""
+  assert_success
+  refute_output --partial "Current build"
+  refute_output --partial "BUILD_"
+  assert_output --partial "SHIM_PARALLEL_LINT"
+  assert_output --partial "SHIM_PHPSTAN"
+  assert_output --partial "SHIM_PHPUNIT"
+  run _summary
+  assert_line --index 1 "  ✓  PHP Lint"
+  assert_line --index 3 "  ✓  PHPStan"
+  assert_line "  ✓  PHPUnit"
+  assert_line "Result: passed  (3 skipped, 4 passed)"
+}
+
+@test "fresh-current: no build when the three are all skipped; the opt-out still builds for PHP Lint" {
+  _build_shims
+  _ci_yml '  SKIP_COMPOSER_LINT: "1"' '  SKIP_PHPSTAN: "1"' '  SKIP_PHPUNIT: "1"'
+  run _fc_checks "" --fresh-current
+  assert_success
+  assert_output --partial "Fresh current: not built, since PHP Lint, PHPStan and PHPUnit are all skipped."
+  assert_line "  -  PHPStan  (skipped — SKIP_PHPSTAN)"
+  run _installs
+  assert_output "0"
+
+  _ci_yml '  SKIP_COMPOSER_LINT: "1"' '  OPT_IN_TEST_CURRENT: "0"'
+  run _fc_checks "" --fresh-current
+  assert_success
+  assert_output --partial "Fresh current: not built"
+
+  # CI's composer-lint runs on the current build even when opted out.
+  _ci_yml '  OPT_IN_TEST_CURRENT: "0"'
+  run _fc_checks "" --fresh-current
+  assert_success
+  assert_line "  ✓  PHP Lint (current build · 11.9.1 · PHP 8.3)"
+  assert_line '  -  PHPStan  (skipped — opted out of current, OPT_IN_TEST_CURRENT is "0")'
+  assert_line '  -  PHPUnit  (skipped — opted out of current, OPT_IN_TEST_CURRENT is "0")'
+  run _installs
+  assert_output "1"
+}
+
+@test "fresh-current: a hard failure on the build still gates PHPUnit, as without the flag" {
+  _build_shims
+  _ci_yml
+  run _fc_checks "SHIM_EXIT=1" --fresh-current
+  [ "${status}" -eq 1 ]
+  assert_line "  ✗  PHP Lint (current build · 11.9.1 · PHP 8.3)"
+  assert_line "  ⚠  PHPStan (current build · 11.9.1 · PHP 8.3)  (warning — allowed to fail by default, as in CI; --strict makes this ✗)"
+  assert_line "  -  PHPUnit  (skipped — preceding checks failed)"
 }

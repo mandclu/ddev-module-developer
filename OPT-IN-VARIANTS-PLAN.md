@@ -795,6 +795,20 @@ git submodule update --init
 - Site-mode `ddev phpstan --no-progress` (flags only) and
   `ddev phpunit --stop-on-failure` pass no path, unlike CI; build runs add
   one since Step 7.
+- The "preceding checks failed" gate before PHPUnit has no CI
+  counterpart: CI's `phpunit` job has `needs: [composer]`, so it runs
+  whatever the validate jobs do. Kept for site and `--fresh-current` runs
+  alike, at the maintainer's choice (Step 8).
+- CI's `composer-lint` job also runs `composer validate` on the generated
+  and the module's `composer.json`; `ddev checks` (and `--fresh-current`)
+  only runs parallel-lint. Found in Step 8.
+- With `--fresh-current`, phpcs, eslint, stylelint and cspell still run on
+  the site, so the drupal/coder version difference above still applies to
+  phpcs. Found in Step 8.
+- `checks` reads `SKIP_*` and allow_failure from the target's
+  `.gitlab-ci.yml`, while `--fresh-current` builds from the module root's
+  (as `ddev variants build` and the tools do). They differ only when a
+  subdirectory of the module has its own `.gitlab-ci.yml`. Found in Step 8.
 - **Follow up: stylelint can't find `stylelint-order` in the bats test
   projects.** Found while doing Step 1 (December 2026); it was already failing
   before Step 1 (reproduced at `9453abc`). Five tests fail with

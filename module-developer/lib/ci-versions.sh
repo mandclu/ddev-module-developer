@@ -796,10 +796,15 @@ _md_db_label() {
 # - Database (unless <with_db> is 0): engine, then major version, against
 #   _TARGET_DB_TYPE / _TARGET_DB_VERSION. MariaDB and MySQL differ.
 #
-# Usage: ddev_module_developer_env_warnings [<with_db:0|1>]
+# With <build> 1 (`checks --fresh-current` ran the version-sensitive checks
+# on the current build), PHP and core aren't compared, since the build has
+# CI's by construction, and the database compared is the build's: phpunit
+# uses SQLite there (until variants get their own databases).
+#
+# Usage: ddev_module_developer_env_warnings [<with_db:0|1>] [<build:0|1>]
 ddev_module_developer_env_warnings() {
-  local with_db="${1:-1}" unknown=() info local_php="" local_core="" raw src
-  local ci_php ci_core latest ci_type ci_ver db local_type local_ver lmm here there
+  local with_db="${1:-1}" build="${2:-0}" unknown=() info local_php="" local_core="" raw src
+  local ci_php ci_core latest ci_type ci_ver db local_type local_ver lmm here there where
   local unavailable="" names
   [ "${DDEV_MODULE_DEVELOPER_UPSTREAM_STATUS}" = "unavailable" ] && unavailable=1
 
@@ -815,6 +820,10 @@ ddev_module_developer_env_warnings() {
     }
     echo "\n";' "${DDEV_APPROOT}/vendor/autoload.php" 2>/dev/null)"
   { read -r local_php; read -r local_core; } <<< "${info}"
+  if [ "${build}" = "1" ]; then
+    local_php=""
+    local_core=""
+  fi
 
   # PHP
   ci_php="$(ddev_module_developer_ci_versions_var current PHP_VERSION)"
@@ -825,7 +834,7 @@ ddev_module_developer_env_warnings() {
     if [ -n "${local_php}" ] && [ "${local_php}" != "${ci_php}" ]; then
       echo "  ⚠  PHP ${local_php} here; CI uses ${ci_php} (${src})"
     fi
-  elif [ -n "${unavailable}" ]; then
+  elif [ -n "${unavailable}" ] && [ "${build}" != "1" ]; then
     unknown+=("PHP")
   fi
 
@@ -857,7 +866,7 @@ ddev_module_developer_env_warnings() {
     if [ -z "${ci_type}" ]; then
       [ -z "${unavailable}" ] || unknown+=("database")
     else
-      db="$(_md_local_db)"
+      if [ "${build}" = "1" ]; then db="sqlite -"; else db="$(_md_local_db)"; fi
       local_type="${db%% *}"
       local_ver="${db#* }"
       if [ -n "${local_type}" ]; then
@@ -866,8 +875,10 @@ ddev_module_developer_env_warnings() {
           here="$(_md_db_label "${local_type}")"
           there="$(_md_db_label "${ci_type}")"
           [ "${local_type}" = "sqlite" ] || here+=" ${local_ver}"
+          where="here"
+          [ "${build}" != "1" ] || where="in the current build"
           [ "${ci_type}" = "sqlite" ] || there+=" ${ci_ver}"
-          echo "  ⚠  Database ${here} here; CI uses ${there} (_TARGET_DB_TYPE, _TARGET_DB_VERSION)"
+          echo "  ⚠  Database ${here} ${where}; CI uses ${there} (_TARGET_DB_TYPE, _TARGET_DB_VERSION)"
         fi
       fi
     fi

@@ -36,7 +36,7 @@ command running inside the web container.
 
 | Command        | Tool                                     | Language  |
 | -------------- | ---------------------------------------- | --------- |
-| `checks`       | Orchestrator — runs all CI checks        | all       |
+| `checks`       | Orchestrator — runs all CI checks (`--fresh-current`: three of them against a CI-style `current` build) | all       |
 | `checks-fixes` | Orchestrator — runs all auto-fixers      | all       |
 | `parallel-lint`| php-parallel-lint (PHP syntax)           | PHP       |
 | `phpcs`        | PHP_CodeSniffer                          | PHP       |
@@ -349,6 +349,48 @@ Nothing is printed when everything matches; with any `⚠`, one
 - `--env-warnings` / `--no-env-warnings` / `MODULE_DEVELOPER_ENV_WARNINGS`
   (default `1`; only `"0"` turns it off).
 
+### `--fresh-current`
+
+`--fresh-current` / `--no-fresh-current` / `MODULE_DEVELOPER_FRESH_CURRENT`
+(default `0`; only `"1"` turns it on). `_fresh_current_build` runs after the
+header lines and before Phase 1, as CI's `composer` job comes first. It finds
+the module root (`ddev_module_developer_variants_module_root "${TARGET}"`),
+loads the root's `.gitlab-ci.yml` when it differs from `CI_YML` (and reloads
+`CI_YML` afterwards), then calls `ddev_module_developer_variant_build <root>
+current 0`, the same function `ddev variants build` uses. It builds when the
+build is missing, failed or stale, and is a no-op when it is fresh. Its output
+goes to a `mktemp` file (removed on every path, with an EXIT trap) and to the
+build's own `build.log`. Only a summary is printed, plus the last 20 lines on
+failure.
+
+- **Routing.** `_build_check` runs PHP Lint, PHPStan and PHPUnit through
+  `run_check` with `RUN_ENV=(MODULE_DEVELOPER_DRUPAL_ROOT=<build>
+  MODULE_DEVELOPER_PHP=)` (`run_check` runs `env "${RUN_ENV[@]}" bash …`),
+  so the tools' build branches (see "Running against a variant build")
+  apply. Their labels get `(current build · <installed core> · PHP <V>)`.
+  The other checks, `--bonus` and the variant lines are unchanged.
+- **Failure.** Anything that leaves no usable build sets `BUILD_FAILED`: a
+  failed step, the preflight (upstream unavailable, blank versions, no
+  `php${V}`), no module, a held lock, or a build that still reads as stale.
+  `_on_build` then records each of the three as
+  `✗ <name> (current build)  (build failed — <reason>)`, counted in `fail`,
+  without running, whatever allow_failure says. PHPUnit is ✗, not "skipped —
+  preceding checks failed". The reason is the `Can't build current for …:`
+  line, else the stamp's error, else the last line of output.
+- **Skips.** `_fresh_current_needed` builds only when at least one of the
+  three would run. `SKIP_*` and the opt-out apply as without the flag; with
+  `OPT_IN_TEST_CURRENT=0`, PHP Lint still runs on the build (CI's
+  `composer-lint` still `needs: [composer]`). The "preceding checks failed"
+  gate stays. With a build, Phase 3's site bootstrap and mink checks are
+  skipped, because phpunit's build branch checks the build's own.
+- **Environment warnings.** With a usable build,
+  `ddev_module_developer_env_warnings <with_db> 1` leaves out PHP and core
+  and compares SQLite (the build's phpunit database):
+  `Database SQLite in the current build; CI uses …`. With a failed build the
+  lines are the site's.
+- **Without the flag** nothing changes: `RUN_ENV` is empty and the labels are
+  plain.
+
 **Flags** — the argument loop records each flag as `""` (not given), `"0"` or `"1"`
 and resolves it against its `MODULE_DEVELOPER_*` variable afterwards, so later
 settings follow the same pattern. Unknown `--*` flags are ignored, for
@@ -535,7 +577,8 @@ variant (`current`, `max-php`, `previous-minor`, `previous-major`,
 stability, a status (always `not built` for now; `unknown` when upstream is
 unavailable) and a note saying why CI would skip the variant or why it can't
 run here. `checks` reports the same rows (see "CI variants (report only)" under
-`checks`); it never reads or makes builds yet. The build subcommands are
+`checks`); it doesn't run variant builds yet, and builds only `current`,
+with `--fresh-current`. The build subcommands are
 described under "Variant builds" below.
 
 The logic lives in `module-developer/lib/ci-versions.sh`, sourced after
@@ -547,7 +590,7 @@ any variable expanded as a variant's composer job (or the globals) sees it;
 `ddev_module_developer_ci_versions_jobs <variant>` prints the variant's
 phpstan/phpunit jobs as `tool<TAB>job name` (e.g. `phpstan (next minor)`);
 `ddev_module_developer_ci_versions_min_php` prints the lowest PHP CI uses (see
-"phpcompat specifics"); `ddev_module_developer_env_warnings [<with_db>]` prints
+"phpcompat specifics"); `ddev_module_developer_env_warnings [<with_db>] [<build>]` prints
 the environment lines (see "Environment warnings" under `checks`);
 `ddev_module_developer_ci_versions_names <variant>` lists every variable name a
 variant's composer job can see; `ddev_module_developer_ci_versions_scripts`
@@ -646,8 +689,9 @@ project folder is `<_WEB_ROOT>/<type>s/custom/<name>` or
 `recipe.yml` (`ddev_module_developer_variants_module_root`).
 
 **Explicit builds are the intended exception to "No per-start
-installation"**, like `core-js-install`: only `ddev variants build` installs
-anything, and nothing calls it. `checks` must not build.
+installation"**, like `core-js-install`: only `ddev variants build` and
+`checks --fresh-current` (explicitly requested, `current` only) install
+anything. Nothing else may call `ddev_module_developer_variant_build`.
 
 `ddev_module_developer_variant_build` follows `.composer-base` in `main.yml`
 (read at `default-ref` commit `36d594cc`), in order:
@@ -841,8 +885,8 @@ corresponding file here.
 - **No per-start installation.** All tools must be installed in `web-build/Dockerfile`.
   Commands must not `composer require` or `npm install` at runtime. The intended
   exceptions are commands whose whole job is installing, run only on explicit
-  request: `core-js-install` and `variants build`. Nothing may call them as a
-  side effect.
+  request: `core-js-install`, `variants build` and `checks --fresh-current`.
+  Nothing may call them as a side effect.
 - **Project-local binary wins.** When the project vendors a tool (e.g. phpcs via
   `drupal/coder`), that binary takes precedence over the globally installed one.
 - **`HostWorkingDir: true` is set on every command** so the container's working

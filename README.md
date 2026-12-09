@@ -273,6 +273,52 @@ web_environment:
   - MODULE_DEVELOPER_ENV_WARNINGS=0
 ```
 
+With [`--fresh-current`](#a-fresh-current-build---fresh-current), the PHP and Drupal core lines are left out, and the database compared is the build's (SQLite, for now).
+
+### A fresh current build (`--fresh-current`)
+
+PHP Lint, PHPStan and PHPUnit are the checks whose results depend on the PHP and Drupal core versions. `--fresh-current` runs those three against a build of CI's `current` variant instead of your site (see [CI variants](#ci-variants)). It's the codebase CI's `composer` job makes, with CI's PHP. The other checks stay on the site.
+
+```sh
+ddev checks --fresh-current
+ddev checks --fresh-current web/modules/custom/mymodule
+```
+
+Before the first check, `ddev checks` builds `current` when it is missing or stale, without asking, just as `ddev variants build current` would. A fresh build is used as it is. The build's Composer output goes to its `build.log`, so only a summary is printed:
+
+```
+── Current build (--fresh-current) ─────────────────────────────────────────────
+Building current for mymodule (stale: composer.json changed)…
+  Log: /var/lib/module-developer/mymodule/current/.module-developer/build.log
+Built current for mymodule: Drupal 11.4.14, PHP 8.3 (20s).
+```
+
+The three results say they came from the build, with its Drupal core and PHP:
+
+```
+  ✓  PHP Lint (current build · 11.4.14 · PHP 8.3)
+  ⚠  PHP CodeSniffer  (warning — allowed to fail by default, as in CI; --strict makes this ✗)
+  ⚠  PHPStan (current build · 11.4.14 · PHP 8.3)  (warning — allowed to fail by default, as in CI; --strict makes this ✗)
+  ✓  ESLint
+  ✓  Stylelint
+  ✓  CSpell
+  ✓  PHPUnit (current build · 11.4.14 · PHP 8.3)
+```
+
+They run as [`ddev variants run current <tool>`](#running-tools-against-a-build) does, with the usual allow_failure rules. PHPUnit uses an SQLite database inside the build for now, so the [environment warnings](#environment-warnings) still compare that database with CI's.
+
+- **A build that fails, or can't be made, makes all three `✗`**, whatever allow_failure says, and `ddev checks` exits 1. That includes a failed Composer step, the Drupal GitLab Templates being unavailable, a PHP version the web container doesn't have, and no module at the path. The reason is in the summary (`✗  PHPStan (current build)  (build failed — composer install failed)`), and the last lines of the build's output are printed. An earlier good build isn't removed when a new one can't start, but it isn't used either.
+- `SKIP_COMPOSER_LINT`, `SKIP_PHPSTAN`, `SKIP_PHPUNIT` and `OPT_IN_TEST_CURRENT: "0"` skip the same checks as without the flag. When all three are skipped, nothing is built. With `OPT_IN_TEST_CURRENT: "0"`, PHP Lint still runs on the build, as CI's `composer-lint` still runs on its current build.
+- PHPUnit is still skipped after a hard failure in an earlier check.
+- `--bonus` checks and the variant lines are unchanged.
+
+Building needs the network the first time; later builds use Composer's cache. Nothing else in `ddev checks` builds. To make it the default, set `MODULE_DEVELOPER_FRESH_CURRENT=1` under `web_environment` (in any of the files listed under [Strict mode](#strict-mode)), then run `ddev restart`. `--no-fresh-current` turns it off for one run; a flag always beats the variable.
+
+```yaml
+web_environment:
+  - MODULE_DEVELOPER_FRESH_CURRENT=1
+```
+
 
 ### Skipping checks
 
@@ -456,7 +502,7 @@ ddev exec 'cd web/modules/custom/mymodule && MODULE_DEVELOPER_DRUPAL_ROOT=/var/l
 
 ### Variants in `ddev checks`
 
-`ddev checks` reads the same opt-ins. It doesn't run variants yet, and it never builds one, so each opted-in variant is listed as a `-` line in the summary (still `(not built)`, even after `ddev variants build`), one for each CI job the variant has, after the site's own job of that tool. Previous minor has no phpstan job in CI, so it gets a PHPUnit line only:
+`ddev checks` reads the same opt-ins. It doesn't run variants yet, and it never builds one (only `current`, with [`--fresh-current`](#a-fresh-current-build---fresh-current)), so each opted-in variant is listed as a `-` line in the summary (still `(not built)`, even after `ddev variants build`), one for each CI job the variant has, after the site's own job of that tool. Previous minor has no phpstan job in CI, so it gets a PHPUnit line only:
 
 ```
   ⚠  PHPStan  (warning — allowed to fail by default, as in CI; --strict makes this ✗)

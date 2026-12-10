@@ -742,7 +742,11 @@ ddev_module_developer_variant_build() {
     echo "  Steps of drupal_cms's site-templates.ci.yml ${_MD_DCMS_MIRRORED_REF}; the templates include drupal_cms ${DDEV_MODULE_DEVELOPER_DCMS_REF:-?} (${DDEV_MODULE_DEVELOPER_DCMS_STATUS:-unknown})"
   else
     echo "  Drupal core ${MDV_ROW_CORE}, PHP ${MDV_ROW_PHP} ($(command -v "${MDV_PHP_BIN}")), stability ${MDV_ROW_STABILITY}"
-    echo "  Templates ${DDEV_MODULE_DEVELOPER_TEMPLATES_REPO} @ ${DDEV_MODULE_DEVELOPER_TEMPLATES_REF} (scripts ${DDEV_MODULE_DEVELOPER_SCRIPTS_STATUS})"
+    if [ "${DDEV_MODULE_DEVELOPER_FILES_REPO}@${DDEV_MODULE_DEVELOPER_FILES_REF}" = "${DDEV_MODULE_DEVELOPER_TEMPLATES_REPO}@${DDEV_MODULE_DEVELOPER_TEMPLATES_REF}" ]; then
+      echo "  Templates ${DDEV_MODULE_DEVELOPER_TEMPLATES_REPO} @ ${DDEV_MODULE_DEVELOPER_TEMPLATES_REF} (scripts ${DDEV_MODULE_DEVELOPER_SCRIPTS_STATUS})"
+    else
+      echo "  Templates ${DDEV_MODULE_DEVELOPER_TEMPLATES_REPO} @ ${DDEV_MODULE_DEVELOPER_TEMPLATES_REF}; scripts from ${DDEV_MODULE_DEVELOPER_FILES_REPO} @ ${DDEV_MODULE_DEVELOPER_FILES_REF} (${DDEV_MODULE_DEVELOPER_SCRIPTS_STATUS}), as CI's get-file-via-curl.sh"
+    fi
   fi
   echo "  Into ${MDV_DIR}"
   [ -z "${note}" ] || echo "  Note: ${note}"

@@ -933,6 +933,22 @@ callers, not user settings.
   instance level), so the template's `ref: $_GITLAB_TEMPLATES_REF` means
   `default-ref`. When the file sets them, `DDEV_MODULE_DEVELOPER_TEMPLATES_IGNORED`
   is set and `variants list` prints a note.
+- **Scripts and assets ref, as `get-file-via-curl.sh`:** main.yml's
+  `.calculate-gitlab-ref` fetches every `scripts/…` and `assets/…` from
+  `$_CURL_TEMPLATES_REPO` / `$_CURL_TEMPLATES_REF`, falling back to
+  `_GITLAB_TEMPLATES_REPO` / `_REF` (the instance's: `project/gitlab_templates`,
+  `default-ref`), not from the include's ref; upstream's
+  `docs/info/templates-version.md` tells a project that pins `ref:` to set
+  `_CURL_TEMPLATES_REF` too. `_md_resolve_files_ref` reads both from the file's
+  top-level variables (a single `$VAR` expanded; `$_GITLAB_TEMPLATES_*` is the
+  default) into `DDEV_MODULE_DEVELOPER_FILES_REPO` / `_REF` / `_REF_SOURCE`.
+  `_md_download_file` takes `includes/…` from the include's repo and ref and
+  everything else from these; `_md_files_cache_dir` (the same directory when
+  the two agree) holds `scripts/` and `assets/`. `variants list` prints a
+  `Scripts, assets:` line when they differ from the include, and
+  `ddev_module_developer_ci_versions_files_note` when a pinned include has no
+  `_CURL_TEMPLATES_*`. The scripts' hashes are build inputs, so a change of
+  scripts ref makes a build stale only when the scripts differ.
 - **Precedence, as GitLab:** upstream files < `main.yml` globals
   (`PHP_VERSION: $_TARGET_PHP`, `DRUPAL_CORE: $CORE_STABLE`) < project top-level
   `variables:` < the template job's `variables:` < the project's `variables:` for

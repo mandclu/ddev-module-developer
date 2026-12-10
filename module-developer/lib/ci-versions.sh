@@ -133,6 +133,13 @@ DDEV_MODULE_DEVELOPER_TEMPLATES_REPO=""
 DDEV_MODULE_DEVELOPER_TEMPLATES_REF=""
 # Where the ref came from: "include: ref:" or "default".
 DDEV_MODULE_DEVELOPER_TEMPLATES_REF_SOURCE=""
+# Where CI's jobs fetch the templates' scripts and assets (get-file-via-curl.sh):
+# _CURL_TEMPLATES_REPO / _CURL_TEMPLATES_REF, else the instance's
+# _GITLAB_TEMPLATES_REPO / _REF (project/gitlab_templates, default-ref). Not the
+# include's ref. FILES_REF_SOURCE is "_CURL_TEMPLATES_REF" or "default".
+DDEV_MODULE_DEVELOPER_FILES_REPO=""
+DDEV_MODULE_DEVELOPER_FILES_REF=""
+DDEV_MODULE_DEVELOPER_FILES_REF_SOURCE=""
 # "_GITLAB_TEMPLATES_REF: main" (etc.) when the file sets variables CI ignores
 # in push and merge-request pipelines; blank otherwise.
 DDEV_MODULE_DEVELOPER_TEMPLATES_IGNORED=""
@@ -218,6 +225,53 @@ _md_resolve_templates_ref() {
   DDEV_MODULE_DEVELOPER_TEMPLATES_REF="${ref:-default-ref}"
   DDEV_MODULE_DEVELOPER_TEMPLATES_REF_SOURCE="${source:-default}"
   DDEV_MODULE_DEVELOPER_TEMPLATES_IGNORED="${ignored}"
+  _md_resolve_files_ref "${file}"
+}
+
+# Resolve where CI's jobs fetch scripts and assets: main.yml's
+# `.calculate-gitlab-ref` takes _CURL_TEMPLATES_REPO / _CURL_TEMPLATES_REF and
+# falls back to _GITLAB_TEMPLATES_REPO / _GITLAB_TEMPLATES_REF, which a push or
+# merge-request pipeline takes from the instance (see _md_resolve_templates_ref).
+# Upstream's docs/info/templates-version.md tells a project that pins the
+# include's `ref:` to set _CURL_TEMPLATES_REF to the same value. Only the
+# file's top-level variables are read; a single `$VAR` is expanded from them,
+# and `$_GITLAB_TEMPLATES_*` means the default.
+_md_resolve_files_ref() {
+  local file="$1" name raw value repo="" ref=""
+  for name in _CURL_TEMPLATES_REPO _CURL_TEMPLATES_REF; do
+    raw="$(ddev_module_developer_ci_var "${file}" "${name}")"
+    case "${raw}" in
+      '$_GITLAB_TEMPLATES_'* | '${_GITLAB_TEMPLATES_'*) value="" ;;
+      *) value="$(_md_deref_ci_var "${file}" "${raw}")" ;;
+    esac
+    [ "${value#\$}" = "${value}" ] || value=""
+    case "${name}" in
+      *REPO) repo="${value}" ;;
+      *REF) ref="${value}" ;;
+    esac
+  done
+  DDEV_MODULE_DEVELOPER_FILES_REPO="${repo:-project/gitlab_templates}"
+  DDEV_MODULE_DEVELOPER_FILES_REF="${ref:-default-ref}"
+  DDEV_MODULE_DEVELOPER_FILES_REF_SOURCE="default"
+  [ -z "${ref}" ] || DDEV_MODULE_DEVELOPER_FILES_REF_SOURCE="_CURL_TEMPLATES_REF"
+}
+
+# Print a note when the include pins a ref but scripts and assets still come
+# from another one (no _CURL_TEMPLATES_REF), as upstream's docs warn; nothing
+# otherwise.
+ddev_module_developer_ci_versions_files_note() {
+  local pinned="${DDEV_MODULE_DEVELOPER_TEMPLATES_REF}" from="${DDEV_MODULE_DEVELOPER_FILES_REF}" vars="_CURL_TEMPLATES_REF is"
+  [ "${DDEV_MODULE_DEVELOPER_TEMPLATES_REF_SOURCE}" != "default" ] || return 0
+  [ "${DDEV_MODULE_DEVELOPER_FILES_REF_SOURCE}" = "default" ] || return 0
+  if [ "${DDEV_MODULE_DEVELOPER_FILES_REPO}" != "${DDEV_MODULE_DEVELOPER_TEMPLATES_REPO}" ]; then
+    pinned="${DDEV_MODULE_DEVELOPER_TEMPLATES_REPO} @ ${pinned}"
+    from="${DDEV_MODULE_DEVELOPER_FILES_REPO} @ ${from}"
+    vars="_CURL_TEMPLATES_REPO and _CURL_TEMPLATES_REF are"
+  elif [ "${from}" = "${pinned}" ]; then
+    return 0
+  fi
+  printf "the include pins %s, but CI's jobs fetch scripts and assets from %s unless %s set too (upstream's docs say to set them to the same values)" \
+    "${pinned}" "${from}" "${vars}"
 }
 
 # ---------------------------------------------------------------------------
@@ -233,8 +287,18 @@ _md_cache_ttl_seconds() {
 }
 
 _md_cache_dir() {
+  _md_cache_key_dir "${DDEV_MODULE_DEVELOPER_TEMPLATES_REPO}" "${DDEV_MODULE_DEVELOPER_TEMPLATES_REF}"
+}
+
+# The cache directory for scripts and assets (see _md_resolve_files_ref). The
+# same as _md_cache_dir unless the two refs differ.
+_md_files_cache_dir() {
+  _md_cache_key_dir "${DDEV_MODULE_DEVELOPER_FILES_REPO}" "${DDEV_MODULE_DEVELOPER_FILES_REF}"
+}
+
+_md_cache_key_dir() {
   # One directory per repo and ref; "/" in either becomes "--".
-  local key="${DDEV_MODULE_DEVELOPER_TEMPLATES_REPO//\//--}@${DDEV_MODULE_DEVELOPER_TEMPLATES_REF//\//--}"
+  local key="${1//\//--}@${2//\//--}"
   printf '%s/cache/upstream/%s' "${DDEV_MODULE_DEVELOPER_DATA_DIR}" "${key}"
 }
 
@@ -246,15 +310,21 @@ _md_cache_complete() {
   done
 }
 
-# Download one file of the templates repository at the resolved ref (<path>
-# relative to the repository root) to <dest>. Prints the error on failure.
+# Download one file of the templates repository (<path> relative to the
+# repository root) to <dest>: includes/… at the include's repo and ref, as
+# GitLab includes them; anything else (scripts/…, assets/…) where CI's
+# get-file-via-curl.sh fetches it (see _md_resolve_files_ref). Prints the
+# error on failure.
 # MODULE_DEVELOPER_TEMPLATES_BASE_URL (test-only; may be file://) replaces
 # https://git.drupalcode.org.
 _md_download_file() {
   local path="$1" dest="$2" base url err
   base="${MODULE_DEVELOPER_TEMPLATES_BASE_URL:-https://git.drupalcode.org}"
   base="${base%/}"
-  url="${base}/${DDEV_MODULE_DEVELOPER_TEMPLATES_REPO}/-/raw/${DDEV_MODULE_DEVELOPER_TEMPLATES_REF}/${path}"
+  case "${path}" in
+    includes/*) url="${base}/${DDEV_MODULE_DEVELOPER_TEMPLATES_REPO}/-/raw/${DDEV_MODULE_DEVELOPER_TEMPLATES_REF}/${path}" ;;
+    *) url="${base}/${DDEV_MODULE_DEVELOPER_FILES_REPO}/-/raw/${DDEV_MODULE_DEVELOPER_FILES_REF}/${path}" ;;
+  esac
   if ! err="$(curl -fsSL --connect-timeout "${DDEV_MODULE_DEVELOPER_CONNECT_TIMEOUT:-5}" \
       --max-time "${DDEV_MODULE_DEVELOPER_MAX_TIME:-30}" -o "${dest}" "${url}" 2>&1)"; then
     printf 'could not download %s: %s' "${url}" "${err##*curl: }"
@@ -353,13 +423,13 @@ DDEV_MODULE_DEVELOPER_SCRIPTS_NOTE=""
 # volume can't be written). Blank when unavailable.
 DDEV_MODULE_DEVELOPER_SCRIPTS_DIR=""
 
-# Print the cache directory for the upstream scripts of the resolved ref.
+# Print the cache directory for the upstream scripts (see _md_resolve_files_ref).
 ddev_module_developer_ci_versions_scripts_cache_dir() {
-  printf '%s/scripts' "$(_md_cache_dir)"
+  printf '%s/scripts' "$(_md_files_cache_dir)"
 }
 
-# Fetch scripts/expand_composer_json.php and scripts/symlink_project.php for
-# the resolved templates ref (call after ddev_module_developer_ci_versions_load),
+# Fetch scripts/expand_composer_json.php and scripts/symlink_project.php from
+# where CI fetches them (see _md_resolve_files_ref) (call after ddev_module_developer_ci_versions_load),
 # with the same cache, TTL and offline fallback as the variable files. Sets
 # DDEV_MODULE_DEVELOPER_SCRIPTS_DIR / _STATUS / _NOTE. Returns 1 when neither
 # a download nor the cache has them.
@@ -429,7 +499,7 @@ ddev_module_developer_ci_versions_scripts() {
   return 1
 }
 
-# Print the path of the templates' assets/<name> for the resolved ref (see
+# Print the path of the templates' assets/<name> (see
 # ddev_module_developer_ci_file). Returns 1 when there is none, including when
 # the cache isn't writable.
 #
@@ -449,8 +519,8 @@ _md_upstream_file_ok() {
   esac
 }
 
-# Fetch the templates' <path> (assets/…, scripts/…) for the resolved ref, as
-# CI's get-file-via-curl.sh does: the cached copy at <cache>/<path> while it is
+# Fetch the templates' <path> (assets/…, scripts/…) from where CI's
+# get-file-via-curl.sh fetches it (see _md_resolve_files_ref): the cached copy at <cache>/<path> while it is
 # fresh (MODULE_DEVELOPER_UPSTREAM_CACHE_TTL), else a download into the cache,
 # else (offline) the cached copy whatever its age. Call after
 # ddev_module_developer_ci_versions_load (or _ensure).
@@ -463,7 +533,7 @@ _md_upstream_file_ok() {
 # Usage: ddev_module_developer_ci_file <path> [<dest>]
 ddev_module_developer_ci_file() {
   local path="$1" dest="${2:-}" file now ttl fetched tmp err=""
-  file="$(_md_cache_dir)/${path}"
+  file="$(_md_files_cache_dir)/${path}"
   now="$(date +%s)"
   ttl="$(_md_cache_ttl_seconds)"
   if [ -s "${file}" ]; then

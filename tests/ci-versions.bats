@@ -426,7 +426,7 @@ YAML
   _assert_row current 'yes +~11\.0 '
 }
 
-@test "ref: an issue-fork include: project: is downloaded from the fork" {
+@test "ref: an issue-fork include: project: is downloaded from the fork; its scripts aren't, as in CI" {
   local dest="${TESTDIR}/${UPSTREAM_DIR}/issue/gitlab_templates-1234567/-/raw/1234567-fix/includes"
   mkdir -p "${dest}"
   sed -e "s/^  CORE_STABLE: .*/  CORE_STABLE: '~11.7'/" "${DIR}/tests/testdata/upstream/hidden-variables.yml" > "${dest}/include.drupalci.hidden-variables.yml"
@@ -440,8 +440,75 @@ YAML
   run _list "" "${MODULE}"
   assert_success
   assert_output --partial "Templates:        issue/gitlab_templates-1234567 @ 1234567-fix (from include: ref:)"
-  refute_output --partial "Note:"
+  assert_output --partial "Scripts, assets:  project/gitlab_templates @ default-ref (default)"
+  assert_output --partial "Note:             the include pins issue/gitlab_templates-1234567 @ 1234567-fix, but CI's jobs fetch scripts and assets from project/gitlab_templates @ default-ref unless _CURL_TEMPLATES_REPO and _CURL_TEMPLATES_REF are set too"
   _assert_row current 'yes +~11\.7 '
+}
+
+# Publish the fixture scripts for <ref>.
+_upstream_scripts() {
+  local dest="${TESTDIR}/${UPSTREAM_DIR}/project/gitlab_templates/-/raw/${1}/scripts"
+  mkdir -p "${dest}"
+  cp "${DIR}/tests/testdata/upstream/scripts/"*.php "${dest}/"
+}
+
+@test "ref: scripts and assets come from default-ref when the include is pinned without _CURL_TEMPLATES_REF, as in CI" {
+  _upstream 1.17.1 "s/^  CORE_STABLE: .*/  CORE_STABLE: '~10.9'/"
+  _upstream_scripts default-ref
+  cat > "${MODULE}/.gitlab-ci.yml" <<'YAML'
+include:
+  - project: $_GITLAB_TEMPLATES_REPO
+    ref: '1.17.1'
+    file: '/includes/include.drupalci.main.yml'
+YAML
+  run _list "" "${MODULE}"
+  assert_success
+  assert_output --partial "Templates:        project/gitlab_templates @ 1.17.1 (from include: ref:)"
+  assert_output --partial "Scripts, assets:  project/gitlab_templates @ default-ref (default)"
+  assert_output --partial "Note:             the include pins 1.17.1, but CI's jobs fetch scripts and assets from default-ref unless _CURL_TEMPLATES_REF is set too (upstream's docs say to set them to the same values)."
+  # The variables still come from the pinned ref; the scripts from default-ref.
+  _assert_row current 'yes +~10\.9 '
+  run ddev exec "ls ${CACHE_DIR}/upstream/project--gitlab_templates@default-ref/scripts/ ${CACHE_DIR}/upstream/project--gitlab_templates@1.17.1/"
+  assert_output --partial "expand_composer_json.php"
+  refute_output --regexp "^scripts\$"
+}
+
+@test "ref: _CURL_TEMPLATES_REF (and _CURL_TEMPLATES_REPO) say where scripts and assets come from" {
+  _upstream 1.17.1
+  _upstream_scripts 1.17.1
+  cat > "${MODULE}/.gitlab-ci.yml" <<'YAML'
+include:
+  - project: $_GITLAB_TEMPLATES_REPO
+    ref: '1.17.1'
+    file: '/includes/include.drupalci.main.yml'
+variables:
+  PINNED: '1.17.1'
+  _CURL_TEMPLATES_REF: $PINNED
+YAML
+  run _list "" "${MODULE}"
+  assert_success
+  assert_output --partial "Templates:        project/gitlab_templates @ 1.17.1 (from include: ref:)"
+  refute_output --partial "Scripts, assets:"
+  refute_output --partial "Note:"
+  run ddev exec "ls ${CACHE_DIR}/upstream/project--gitlab_templates@1.17.1/scripts/"
+  assert_output --partial "expand_composer_json.php"
+
+  # Unpinned include, another repo and ref for the files.
+  local dest="${TESTDIR}/${UPSTREAM_DIR}/issue/gitlab_templates-1234567/-/raw/1234567-fix/scripts"
+  mkdir -p "${dest}"
+  cp "${DIR}/tests/testdata/upstream/scripts/"*.php "${dest}/"
+  cat > "${MODULE}/.gitlab-ci.yml" <<'YAML'
+variables:
+  _CURL_TEMPLATES_REPO: issue/gitlab_templates-1234567
+  _CURL_TEMPLATES_REF: 1234567-fix
+YAML
+  run _list "" "${MODULE}"
+  assert_success
+  assert_output --partial "Templates:        project/gitlab_templates @ default-ref (default)"
+  assert_output --partial "Scripts, assets:  issue/gitlab_templates-1234567 @ 1234567-fix (from _CURL_TEMPLATES_REF)"
+  refute_output --partial "Note:"
+  run ddev exec "ls ${CACHE_DIR}/upstream/issue--gitlab_templates-1234567@1234567-fix/scripts/"
+  assert_output --partial "expand_composer_json.php"
 }
 
 @test "ref: a remote: include URL gives the ref" {

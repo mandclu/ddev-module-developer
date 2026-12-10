@@ -85,6 +85,7 @@ These are the Drupal GitLab Templates' own variables, so setting one changes CI 
 | `_PHPUNIT_LENIENT_COMPATIBILITY` | next major's compatibility rewrite of `_LENIENT_ALLOW_LIST` projects | [Running tools against a build](variants.md#running-tools-against-a-build) |
 | `MINK_DRIVER_ARGS_WEBDRIVER` | the browser options for FunctionalJavascript tests against a build | [The build's web server](variants.md#the-builds-web-server) |
 | `_DCMS_SITE_TEMPLATE_NAME`, `_DCMS_SITE_TEMPLATE_VERSION`, `PAGES`, `_AUTORUN_DRUPAL_CMS` | the Drupal CMS job | [The Drupal CMS job](variants.md#the-drupal-cms-job) |
+| `_CURL_TEMPLATES_REF`, `_CURL_TEMPLATES_REPO` (top level) | where the templates' scripts and default configs come from (default `project/gitlab_templates` at `default-ref`); set the ref to your include's `ref:` when you pin it | [CI variants](variants.md#ci-variants-and-builds) |
 
 
 ## Precedence
@@ -183,7 +184,7 @@ CI's phpcs job uses your module's own `.phpcs.xml`, `phpcs.xml`, `.phpcs.xml.dis
 
 1. your module's own config, at the module's root (its git repository's top level, or its outermost directory with a `*.info.yml`), as in CI;
 2. a config in your project root, which CI doesn't see, so a site-wide standard keeps working;
-3. the templates' `assets/phpcs.xml.dist` for your templates ref, downloaded and cached like the CI variant versions;
+3. the templates' `assets/phpcs.xml.dist` (from `_CURL_TEMPLATES_REF`, as CI fetches it; see [Templates ref](variants.md#ci-variants-and-builds)), downloaded and cached like the CI variant versions;
 4. offline with nothing cached, the add-on's copy of it, with a note.
 
 Nothing is written into your project. Earlier versions downloaded the default into your project root as `phpcs.xml.dist`; if that file is still there and you didn't add it yourself, delete it, or it is used as your project's config (step 2). A `--standard` you pass yourself is used as it is.

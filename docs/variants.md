@@ -298,6 +298,8 @@ web_environment:
 
 When the download fails (no network, or git.drupalcode.org is down), the cache is used whatever its age, and the `Upstream files:` line says `OFFLINE, using the cache from …`. With nothing cached, the versions show as `?` and every status as `unknown`. A ref that doesn't exist is reported as `DOWNLOAD FAILED` rather than offline.
 
+The same cache holds the other files the templates provide for the checks: the default `phpcs.xml.dist`, and cspell's `prepare-cspell.php` and default `.cspell.json`. So `ddev cspell` and `ddev phpcs` work offline once they have run online. With nothing cached and no network, `ddev cspell` stops with an error.
+
 
 ## The module-developer volume
 

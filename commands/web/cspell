@@ -153,8 +153,8 @@ if [ "${GITIGNORE_ON}" -eq 1 ]; then
   unset TRACKED_IGNORED TRACKED_IGNORED_COUNT
 fi
 
-# Download prepare-cspell.php from the GitLab Templates repository, exactly
-# as the CI job does.
+# prepare-cspell.php comes from the GitLab Templates, as in CI's job (see
+# below); it is copied here because the cleanup removes this file.
 PREPARE_SCRIPT=$(mktemp /tmp/prepare-cspell-XXXXXX.php)
 CONFIG_BACKUP=""
 DICT_TMP=""
@@ -195,30 +195,37 @@ run_cspell() {
   return "${rc}"
 }
 
-curl -fsSL -o "${PREPARE_SCRIPT}" \
-  https://git.drupalcode.org/project/gitlab_templates/-/raw/default-ref/scripts/prepare-cspell.php
+# The active .gitlab-ci.yml: the first one found walking up from the path
+# argument, or the current directory. Loading it resolves the templates ref.
+CI_YML="$(ddev_module_developer_find_ci_yml_for_args "$@")"
+ddev_module_developer_ci_versions_ensure "${CI_YML}"
+
+# CI's job fetches scripts/prepare-cspell.php, and assets/.cspell.json when
+# the project has none, from the GitLab Templates. They come from the same
+# cache as the other upstream files (MODULE_DEVELOPER_UPSTREAM_CACHE_TTL; the
+# cached copy when offline).
+if ! ddev_module_developer_ci_file scripts/prepare-cspell.php "${PREPARE_SCRIPT}"; then
+  echo "Error: couldn't get the GitLab Templates' scripts/prepare-cspell.php, and there is no cached copy." >&2
+  exit 1
+fi
 
 # If the project has its own .cspell.json, back it up before prepare-cspell.php
-# modifies it in place. Otherwise download the canonical default from the
-# GitLab Templates repository (identical to the CI job).
+# modifies it in place. Otherwise use the GitLab Templates' default, as CI does.
 HAS_CONFIG=0
 if [ -f ".cspell.json" ]; then
   HAS_CONFIG=1
   CONFIG_BACKUP=$(mktemp /tmp/cspell-config-XXXXXX.json)
   cp ".cspell.json" "${CONFIG_BACKUP}"
-else
-  curl -fsSL -o ".cspell.json" \
-    https://git.drupalcode.org/project/gitlab_templates/-/raw/default-ref/assets/.cspell.json
+elif ! ddev_module_developer_ci_file assets/.cspell.json .cspell.json; then
+  echo "Error: couldn't get the GitLab Templates' assets/.cspell.json, and there is no cached copy." >&2
+  exit 1
 fi
 
 # The _CSPELL_* variables as CI's cspell job sees them, from the active
-# .gitlab-ci.yml (the first one found walking up from the path argument, or
-# the current directory): the job's variables:, then the top level, else the
+# .gitlab-ci.yml: the job's variables:, then the top level, else the
 # environment, else upstream's default. prepare-cspell.php reads most of them
 # from the environment; _CSPELL_EXTRA and _CSPELL_SHOW_PROGRESS go on the
 # cspell command line, as in CI.
-CI_YML="$(ddev_module_developer_find_ci_yml_for_args "$@")"
-ddev_module_developer_ci_versions_ensure "${CI_YML}"
 for var in _CSPELL_WORDS _CSPELL_FLAGWORDS _CSPELL_MINWORDLENGTH _CSPELL_IGNORE_PATHS \
            _CSPELL_IGNORE_STANDARD_FILES _CSPELL_DICTIONARY _CSPELL_EXTRA _CSPELL_SHOW_PROGRESS; do
   if value="$(ddev_module_developer_ci_job_env_var "${CI_YML}" cspell "${var}")"; then

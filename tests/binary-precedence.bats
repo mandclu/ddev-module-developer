@@ -228,6 +228,29 @@ XML
   [ ! -e "${FAKE_MODULE}/.cspell.json" ]
 }
 
+@test "cspell: prepare-cspell.php and .cspell.json come from the upstream cache, also offline; none at all is an error" {
+  make_shim web/core/node_modules/.bin/cspell CORE_CSPELL
+  run in_container_run "${FAKE_MODULE}" "" cspell README.md
+  assert_success
+  assert_output --partial "CORE_CSPELL"
+  run ddev exec "find ${FAKE_DATA}/cache -path '*/scripts/prepare-cspell.php' -o -path '*/assets/.cspell.json' | sort"
+  assert_line --regexp "/assets/\.cspell\.json\$"
+  assert_line --regexp "/scripts/prepare-cspell\.php\$"
+  [ ! -e "${FAKE_MODULE}/.cspell.json" ]
+
+  # Offline, with the cache expired: the cached copies.
+  run in_container_run "${FAKE_MODULE}" "MODULE_DEVELOPER_TEMPLATES_BASE_URL=file:///nonexistent MODULE_DEVELOPER_UPSTREAM_CACHE_TTL=0" cspell README.md
+  assert_success
+  assert_output --partial "CORE_CSPELL"
+
+  # Offline with no cache: an error, cspell doesn't run, and nothing is left behind.
+  run in_container_run "${FAKE_MODULE}" "MODULE_DEVELOPER_TEMPLATES_BASE_URL=file:///nonexistent DDEV_MODULE_DEVELOPER_DATA_DIR=/nonexistent-md" cspell README.md
+  assert_failure
+  assert_output --partial "couldn't get the GitLab Templates' scripts/prepare-cspell.php"
+  refute_output --partial "CORE_CSPELL"
+  [ ! -e "${FAKE_MODULE}/.cspell.json" ]
+}
+
 @test "phpmd: project vendor/bin binary takes precedence" {
   make_shim vendor/bin/phpmd LOCAL_PHPMD
 

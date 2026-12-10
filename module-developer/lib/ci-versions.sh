@@ -429,37 +429,85 @@ ddev_module_developer_ci_versions_scripts() {
   return 1
 }
 
-# Print the path of the templates' assets/<name> for the resolved ref: the
-# cached copy while it is fresh (MODULE_DEVELOPER_UPSTREAM_CACHE_TTL), else a
-# download into the cache, else (offline) the cached copy whatever its age.
-# Returns 1 when there is none, including when the cache isn't writable.
+# Print the path of the templates' assets/<name> for the resolved ref (see
+# ddev_module_developer_ci_file). Returns 1 when there is none, including when
+# the cache isn't writable.
 #
 # Usage: ddev_module_developer_ci_asset <name>
 ddev_module_developer_ci_asset() {
-  local name="$1" cache file now ttl fetched tmp
-  cache="$(_md_cache_dir)/assets"
-  file="${cache}/${name}"
+  ddev_module_developer_ci_file "assets/$1"
+}
+
+# Whether a downloaded upstream file looks like what it should be, so an error
+# page is never used or cached: a .php file has `<?php`, a .json file parses,
+# anything else isn't empty.
+_md_upstream_file_ok() {
+  [ -s "$2" ] || return 1
+  case "$1" in
+    *.php) grep -q '<?php' "$2" ;;
+    *.json) jq empty "$2" >/dev/null 2>&1 ;;
+  esac
+}
+
+# Fetch the templates' <path> (assets/…, scripts/…) for the resolved ref, as
+# CI's get-file-via-curl.sh does: the cached copy at <cache>/<path> while it is
+# fresh (MODULE_DEVELOPER_UPSTREAM_CACHE_TTL), else a download into the cache,
+# else (offline) the cached copy whatever its age. Call after
+# ddev_module_developer_ci_versions_load (or _ensure).
+#
+# Without <dest>, prints the cached file's path; returns 1 when there is none,
+# including when the cache isn't writable. With <dest>, copies the file there,
+# downloading it straight there when the cache can't be written; returns 1,
+# with the reason on stderr, when neither works.
+#
+# Usage: ddev_module_developer_ci_file <path> [<dest>]
+ddev_module_developer_ci_file() {
+  local path="$1" dest="${2:-}" file now ttl fetched tmp err=""
+  file="$(_md_cache_dir)/${path}"
   now="$(date +%s)"
   ttl="$(_md_cache_ttl_seconds)"
   if [ -s "${file}" ]; then
     fetched="$(cat "${file}.fetched-at" 2>/dev/null)"
     [[ "${fetched}" =~ ^[0-9]+$ ]] || fetched=0
     if [ "${ttl}" -gt 0 ] && [ $(( now - fetched )) -lt "${ttl}" ]; then
-      printf '%s\n' "${file}"
-      return 0
+      _md_ci_file_out "${file}" "${dest}"
+      return
     fi
   fi
   tmp="$(mktemp)"
-  if _md_download_file "assets/${name}" "${tmp}" >/dev/null && [ -s "${tmp}" ] \
-      && mkdir -p "${cache}" 2>/dev/null && cp "${tmp}" "${file}" 2>/dev/null \
+  if err="$(_md_download_file "${path}" "${tmp}")"; then
+    _md_upstream_file_ok "${path}" "${tmp}" || err="${_MD_LAST_URL:-${path}} isn't a usable ${path##*/}"
+  fi
+  if [ -z "${err}" ] && mkdir -p "$(dirname "${file}")" 2>/dev/null && cp "${tmp}" "${file}" 2>/dev/null \
       && echo "${now}" > "${file}.fetched-at" 2>/dev/null; then
     rm -f "${tmp}"
-    printf '%s\n' "${file}"
+    _md_ci_file_out "${file}" "${dest}"
+    return
+  fi
+  if [ -z "${err}" ] && [ -n "${dest}" ]; then
+    # Downloaded, but the cache can't be written.
+    cp "${tmp}" "${dest}"
+    rm -f "${tmp}"
     return 0
   fi
   rm -f "${tmp}"
-  [ -s "${file}" ] || return 1
-  printf '%s\n' "${file}"
+  if [ -s "${file}" ]; then
+    _md_ci_file_out "${file}" "${dest}"
+    return
+  fi
+  if [ -n "${dest}" ]; then
+    [ -n "${err}" ] || err="${path}: not cached, and ${DDEV_MODULE_DEVELOPER_DATA_DIR} is not writable"
+    printf '%s\n' "${err}" >&2
+  fi
+  return 1
+}
+
+_md_ci_file_out() {
+  if [ -n "$2" ]; then
+    cp "$1" "$2"
+  else
+    printf '%s\n' "$1"
+  fi
 }
 
 # Print the name of every variable a variant's composer job can see (upstream

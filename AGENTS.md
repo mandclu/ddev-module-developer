@@ -698,10 +698,14 @@ which CI never sees, is kept between the two (Decisions: maintainer's choice):
    non-flag argument, else `.`: its `.phpcs.xml`, `phpcs.xml`,
    `.phpcs.xml.dist`, `phpcs.xml.dist` (phpcs's own order);
 2. `${DDEV_APPROOT}`'s, in the same order;
-3. `ddev_module_developer_ci_asset phpcs.xml.dist` (ci-versions.sh):
-   `<upstream cache>/assets/<name>` for the resolved ref, with the same TTL
-   and offline fallback as the other upstream files; 1 when there is none or
-   the cache isn't writable;
+3. `ddev_module_developer_ci_asset phpcs.xml.dist` (ci-versions.sh), a
+   wrapper of `ddev_module_developer_ci_file assets/<name>`:
+   `<upstream cache>/<path>` for the resolved ref, with the same TTL
+   and offline fallback as the other upstream files, a content check
+   (`_md_upstream_file_ok`: `.php` has `<?php`, `.json` parses) before
+   anything is used or cached; 1 when there is none or the cache isn't
+   writable (`ci_file <path> <dest>` copies instead, downloading straight
+   to `<dest>` when the cache can't be written);
 4. the bundled `config/phpcs.xml`, with a note on stderr.
 
 Passing it explicitly makes the choice independent of the working directory.
@@ -805,6 +809,12 @@ with core's at the build root (CI's `cat … >>`), replacing the link to it.
 
 
 ## cspell specifics
+
+`scripts/prepare-cspell.php` and, when the module has no `.cspell.json`,
+`assets/.cspell.json` come from `ddev_module_developer_ci_file <path> <dest>`
+(see "phpcs specifics"), after `ddev_module_developer_ci_versions_ensure`; with
+neither a download nor a cached copy the command exits 1 before touching the
+module. Nothing is downloaded from a hard-coded URL.
 
 `cspell` has no native autofix — there is nothing in a source file to rewrite for
 a spelling issue. `ddev cspell --accept-words` does not fix any misspellings; it

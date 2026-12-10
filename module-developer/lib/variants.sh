@@ -1025,6 +1025,31 @@ RC
 # Running tools against a build
 # ---------------------------------------------------------------------------
 
+# Print what to do about the failed build at <dir> of <variant>, for after
+# "… failed (<reason>), so it can't be used.": where its log is. A build the
+# preflight refused (failed_step "preflight": a missing php${V}, blank
+# versions, no composer.json for drupal-cms) never started and wrote no log,
+# so none is named. The reasons with a TROUBLESHOOTING.md entry get a pointer.
+# Usage: _mdv_failed_hint <dir> <variant> <reason>
+_mdv_failed_hint() {
+  local dir="$1" variant="$2" reason="$3" log step
+  log="${dir}/.module-developer/build.log"
+  step="$(jq -r '.failed_step // ""' "${dir}/.module-developer/stamp.json" 2>/dev/null)"
+  if [ "${step}" = "preflight" ]; then
+    printf "It was refused before anything was built, so there is no build log. Fix the problem and run 'ddev variants build %s'." "${variant}"
+  elif [ -s "${log}" ]; then
+    printf "Fix the problem and run 'ddev variants build %s'; the log is %s." "${variant}" "${log}"
+  else
+    printf "Fix the problem and run 'ddev variants build %s'." "${variant}"
+  fi
+  case "${reason}" in
+    "PHP "*" not in image"*)
+      printf " See \"A variant needs a PHP version the web container doesn't have\" in TROUBLESHOOTING.md." ;;
+    *"composer.json"*"CI's Drupal CMS job needs"*)
+      printf " See \"The drupal-cms build is refused: no name or type\" in TROUBLESHOOTING.md." ;;
+  esac
+}
+
 # Prepare to run a tool against the build at <dir> (MODULE_DEVELOPER_DRUPAL_ROOT),
 # as parallel-lint, phpstan and phpunit do through
 # ddev_module_developer_drupal_root in init.sh. Everything about the build
@@ -1100,7 +1125,7 @@ ddev_module_developer_variant_use() {
       ;;
     *)
       reason="${MDV_REASON:+ (${MDV_REASON})}"
-      echo "The ${variant} build of ${module} failed${reason}, so it can't be used. Fix the problem and run 'ddev variants build ${variant}'; the log is ${dir}/.module-developer/build.log." >&2
+      echo "The ${variant} build of ${module} failed${reason}, so it can't be used. $(_mdv_failed_hint "${dir}" "${variant}" "${MDV_REASON}")" >&2
       return 1
       ;;
   esac
@@ -1884,7 +1909,7 @@ ddev_module_developer_dcms_run() {
       ;;
     *)
       reason="${MDV_REASON:+ (${MDV_REASON})}"
-      echo "The drupal-cms build of ${MDV_PROJECT_NAME} failed${reason}, so it can't be used. Fix the problem and run 'ddev variants build drupal-cms'; the log is ${meta}/build.log." >&2
+      echo "The drupal-cms build of ${MDV_PROJECT_NAME} failed${reason}, so it can't be used. $(_mdv_failed_hint "${dir}" drupal-cms "${MDV_REASON}")" >&2
       exit 1
       ;;
   esac

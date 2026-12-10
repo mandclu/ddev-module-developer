@@ -43,6 +43,6 @@ Two differences from CI's `stylelint` job are known, and kept:
 **Builds and jobs**
 
 - CI's `composer-lint` job also runs `composer validate` on the module's and the generated `composer.json`. `ddev checks` runs only parallel-lint.
-- A variant CI runs but the web container can't (`PHP 8.1 not in image`) is a `-` line in `ddev checks`, which doesn't change the exit code, while CI may fail on it. See [TROUBLESHOOTING.md](../TROUBLESHOOTING.md#a-variant-needs-a-php-version-the-web-container-doesnt-have).
+- A variant CI runs but the web container can't (`PHP 8.1 not in image`) is a `-` line in `ddev checks`, which doesn't change the exit code, while CI may fail on it. An [environment warning](checks.md#environment-warnings) names the jobs and which of them fail the pipeline. See [TROUBLESHOOTING.md](../TROUBLESHOOTING.md#a-variant-needs-a-php-version-the-web-container-doesnt-have).
 - Core's test files are added to a build from core's source; a patch to a core test file isn't applied, and a test file a patch deletes comes back. See [Building variants](variants.md#building-variants).
 - The Drupal CMS job: the local run waits up to 30 seconds for `drush serve` to answer, where CI waits 2 seconds, so a slow server can fail in CI only. `PAGES` is split on whitespace as in CI, but its words aren't expanded as file patterns, as CI's shell would.

@@ -167,6 +167,49 @@ _summary() {
   assert_line "Result: passed  (3 skipped, 4 passed)"
 }
 
+# The environment line for a variant CI runs on a PHP the web container
+# doesn't have (the fixture's previous major is PHP 8.1).
+UNRUNNABLE_SEE='(see "A variant needs a PHP version the web container doesn'"'"'t have" in TROUBLESHOOTING.md)'
+
+@test "unrunnable: an opted-in variant on a PHP the container lacks gets an environment line; counts unchanged" {
+  _ci_yml '  OPT_IN_TEST_PREVIOUS_MAJOR: "1"'
+  run _checks ""
+  assert_success
+  # phpunit (previous major) sets no allow_failure and extends phpunit, so it
+  # fails the pipeline; phpstan (previous major) is allowed to fail.
+  assert_line "  ⚠  CI runs phpstan (previous major) and phpunit (previous major) on PHP 8.1, which the web container doesn't have, so they don't run here; a failure in phpunit (previous major) fails the pipeline ${UNRUNNABLE_SEE}"
+  assert_line "  Local results may differ from CI. --no-env-warnings hides this."
+  run _summary
+  assert_line "  -  PHPUnit (previous major · ~10.0 · PHP 8.1)  (PHP 8.1 not in image)"
+  assert_line "Result: passed  (3 skipped, 4 passed)"
+}
+
+@test "unrunnable: the line follows CI's allow_failure and SKIP_* for each job" {
+  _ci_yml '  OPT_IN_TEST_PREVIOUS_MAJOR: "1"' 'phpunit (previous major):' '  allow_failure: true'
+  run _checks ""
+  assert_success
+  assert_line "  ⚠  CI runs phpstan (previous major) and phpunit (previous major) on PHP 8.1, which the web container doesn't have, so they don't run here; CI allows them to fail ${UNRUNNABLE_SEE}"
+
+  _ci_yml '  OPT_IN_TEST_PREVIOUS_MAJOR: "1"' '  SKIP_PHPUNIT: "1"' '  _PHPSTAN_ALLOW_FAILURE: "0"'
+  run _checks ""
+  assert_success
+  assert_line "  ⚠  CI runs phpstan (previous major) on PHP 8.1, which the web container doesn't have, so it doesn't run here; a failure in phpstan (previous major) fails the pipeline ${UNRUNNABLE_SEE}"
+}
+
+@test "unrunnable: no line for a variant CI doesn't run, or with --no-env-warnings" {
+  # Only named: CI doesn't run it, so it can't fail the pipeline.
+  _ci_yml
+  run _checks "" --variants=previous-major
+  assert_success
+  assert_line "  -  PHPUnit (previous major · ~10.0 · PHP 8.1)  (PHP 8.1 not in image)"
+  refute_output --partial "CI runs phpstan (previous major)"
+
+  _ci_yml '  OPT_IN_TEST_PREVIOUS_MAJOR: "1"'
+  run _checks "" --no-env-warnings
+  assert_success
+  refute_output --partial "CI runs phpstan (previous major)"
+}
+
 @test "opt-in: only the opted-in variant is listed" {
   _ci_yml '  OPT_IN_TEST_NEXT_MINOR: "1"'
   run _checks ""

@@ -510,6 +510,15 @@ Nothing is printed when everything matches; with any `⚠`, one
   `built` stamp or no installed.json, a `-` line names the local versions
   and why (Decisions: the maintainer chose a line even then). Coder isn't
   pinned in the image.
+- **Variants CI runs that can't run here**: `checks` itself appends
+  `_unrunnable_variant_lines`: one `⚠` per opted-in variant (not one only
+  named in `--variants`) with entries whose note is `PHP X not in image`,
+  naming those jobs and, by the same allow_failure as their result lines
+  (`_allow_failure … phpstan 0`, `_variant_phpunit_allow`, `_dcms_allow`),
+  which fail the pipeline (`phpunit (previous major)`: none of its own,
+  extends `phpunit`). The result lines stay `-` and uncounted (Decisions:
+  "A variant can't be built or run"); this is the run's only sign that CI
+  may fail. Jobs CI skips have other notes and aren't named.
 - **Unavailable**: values the project sets literally are still compared;
   one `-  <names> not compared with CI  (CI versions unknown — upstream files
   unavailable)` line names the rest.
@@ -1161,7 +1170,11 @@ exit code passes straight through. Nothing here builds.
   only for `ddev_module_developer_variant_status <root> <variant> <dir>`,
   with timeouts of 2s and 10s, and the script hashes come from the cache
   only. No stamp, a failed stamp, or `building` with the lock held: exit 1
-  with the reason. Stale: a warning on stderr, then it runs. A missing
+  with the reason. For a failed one, `_mdv_failed_hint` names `build.log`
+  only when the build started (a preflight refusal, `failed_step:
+  preflight`, writes only the stamp) and points at the TROUBLESHOOTING.md
+  entry for a missing `php${V}` or drupal-cms's `composer.json`; `ddev
+  variants run drupal-cms` uses it too. Stale: a warning on stderr, then it runs. A missing
   `php${V}`: exit 1. It sets `DDEV_MODULE_DEVELOPER_BUILD`, `_BUILD_VARIANT`,
   `_BUILD_SOURCE` (live module root), `_BUILD_PROJECT` (CI's
   `$DRUPAL_PROJECT_FOLDER`), `_BUILD_WEB` and `DDEV_MODULE_DEVELOPER_PHP_CMD`

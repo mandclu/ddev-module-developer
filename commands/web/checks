@@ -962,6 +962,69 @@ _variant_jobs() {
   done
 }
 
+# ---------------------------------------------------------------------------
+# _unrunnable_variant_lines
+#   Prints one environment line per opted-in variant whose jobs CI runs but
+#   the web container can't, because it has no php${V} (the entry's note is
+#   "PHP X not in image"): the jobs, and which of them fail the pipeline by
+#   CI's allow_failure (phpunit (previous major), for one). Their result
+#   lines stay `-` and don't count (Decisions: "A variant can't be built or
+#   run"); this line is how the run says CI may still fail. Variants only
+#   named in --variants aren't CI's, and jobs CI skips (SKIP_*, a blank
+#   CORE_*) have other notes, so neither is included.
+# ---------------------------------------------------------------------------
+
+_unrunnable_variant_lines() {
+  local entry v tool job label note php allow jobs hard they them
+  local -a order=()
+  local -A v_jobs=() v_hard=() v_php=()
+  for entry in "${variant_jobs[@]}"; do
+    IFS=$'\x1f' read -r v tool job label note php <<< "${entry}"
+    [[ "${note}" == "PHP "*" not in image" ]] || continue
+    case " ${variants_not_opted[*]} " in *" ${v} "*) continue ;; esac
+    case "${tool}" in
+      phpstan)    allow="$(_allow_failure "${job}" _PHPSTAN_ALLOW_FAILURE 1 1 phpstan 0)" ;;
+      phpunit)    allow="$(_variant_phpunit_allow "${job}" "${v}")" ;;
+      drupal-cms) allow="$(_dcms_allow)" ;;
+      *)          continue ;;
+    esac
+    [ -n "${v_jobs[${v}]+x}" ] || order+=("${v}")
+    v_jobs["${v}"]+="${v_jobs[${v}]:+|}${job}"
+    [ "${allow%%:*}" = "1" ] || v_hard["${v}"]+="${v_hard[${v}]:+|}${job}"
+    v_php["${v}"]="${php}"
+  done
+  for v in "${order[@]}"; do
+    jobs="$(_and_list "${v_jobs[${v}]}")"
+    case "${v_jobs[${v}]}" in
+      *"|"*) they="they don't"; them="them" ;;
+      *)     they="it doesn't";  them="it" ;;
+    esac
+    if [ -n "${v_hard[${v}]:-}" ]; then
+      hard="a failure in $(_and_list "${v_hard[${v}]}") fails the pipeline"
+    else
+      hard="CI allows ${them} to fail"
+    fi
+    echo "  ⚠  CI runs ${jobs} on PHP ${v_php[${v}]}, which the web container doesn't have, so ${they} run here; ${hard} (see \"A variant needs a PHP version the web container doesn't have\" in TROUBLESHOOTING.md)"
+  done
+}
+
+# _and_list "a|b|c" prints "a, b and c".
+_and_list() {
+  local -a items
+  local out="" i
+  IFS='|' read -r -a items <<< "${1}"
+  for i in "${!items[@]}"; do
+    if [ "${i}" -eq 0 ]; then
+      out="${items[i]}"
+    elif [ "${i}" -eq $(( ${#items[@]} - 1 )) ]; then
+      out+=" and ${items[i]}"
+    else
+      out+=", ${items[i]}"
+    fi
+  done
+  printf '%s\n' "${out}"
+}
+
 # The Drupal CMS job against the drupal-cms build (from _variant_jobs).
 
 # Whether the drupal-cms build of <v> failed in one of CI's steps (not in the
@@ -1176,6 +1239,8 @@ if [ "${ENV_WARNINGS}" = "1" ]; then
     _env_yml="$(ddev_module_developer_find_ci_yml "$(ddev_module_developer_variants_module_root "${TARGET}")")"
   fi
   mapfile -t env_lines < <(ddev_module_developer_env_warnings "${_env_db}" "${_env_build}" "${_env_yml}" "${PHPUNIT_BUILDS_RAN[@]}")
+  # Opted-in variants CI runs on a PHP the web container doesn't have.
+  mapfile -t -O "${#env_lines[@]}" env_lines < <(_unrunnable_variant_lines)
   # The site's PHP_CodeSniffer and Coder against the current build's (CI's
   # phpcs job's), when phpcs ran on the site. The build is found from the
   # module root's .gitlab-ci.yml (PROJECT_NAME), as `ddev variants` finds it.

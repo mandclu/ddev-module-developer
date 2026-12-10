@@ -78,11 +78,21 @@ $ ddev variants list
 previous-major   yes   ~10.0   8.1   …   PHP 8.1 not in image
 
 $ ddev checks
+── Environment vs CI ─────────────────────────────────────────────
+  ⚠  CI runs phpstan (previous major) and phpunit (previous major) on PHP 8.1, which the web container doesn't have, so they don't run here; a failure in phpunit (previous major) fails the pipeline (see …)
+…
   -  PHPStan (previous major · ~10.0 · PHP 8.1)  (PHP 8.1 not in image)
 
 $ ddev variants build previous-major
 Can't build previous-major for mymodule: PHP 8.1 not in image: the web container has no php8.1
+
+$ ddev variants run previous-major phpstan
+The previous-major build of mymodule failed (PHP 8.1 not in image: the web container has no php8.1), so it can't be used. It was refused before anything was built, so there is no build log. …
 ```
+
+The `-` lines don't change `ddev checks`' exit code, but CI runs these jobs,
+and a failure in one without `allow_failure` fails the pipeline. Until the
+PHP version is added, their results are only known from CI.
 
 PHP installed on your computer (with Homebrew, for example) doesn't help:
 every command runs inside the web container.

@@ -397,6 +397,11 @@ _assert_row() {
 
   run _variants "" list
   _assert_row current 'yes +~11\.0 +8\.3 +- +failed +- +[0-9.]+[KMG] +[0-9]+s +composer install failed$'
+
+  # A build that started and failed has a log, and running against it says where.
+  run _variants "" run current phpstan
+  assert_failure 1
+  assert_output --partial "The current build of clean_module failed (composer install failed), so it can't be used. Fix the problem and run 'ddev variants build current'; the log is ${DATA}/clean_module/current/.module-developer/build.log."
 }
 
 @test "build: a missing php\${V} exits 1 and records failed; an existing build isn't touched" {
@@ -407,6 +412,13 @@ _assert_row() {
   assert_output "failed"
   run _variants "" list
   _assert_row previous-major 'no +~10\.0 +8\.1 +- +failed +- .* +PHP 8\.1 not in image: the web container has no php8\.1$'
+
+  # The preflight refused it, so nothing was built and there is no log to
+  # point at; the missing PHP has a TROUBLESHOOTING.md entry.
+  run _variants "" run previous-major phpstan
+  assert_failure 1
+  assert_output --partial "The previous-major build of clean_module failed (PHP 8.1 not in image: the web container has no php8.1), so it can't be used. It was refused before anything was built, so there is no build log. Fix the problem and run 'ddev variants build previous-major'. See \"A variant needs a PHP version the web container doesn't have\" in TROUBLESHOOTING.md."
+  refute_output --partial "build.log"
 
   # With a good build in place, a build that can't start leaves it alone.
   run _variants "" build max-php

@@ -2,10 +2,13 @@
 
 Problems you may meet when running Drupal GitLab CI's checks and variants
 locally with this add-on, and how to fix them. Some fixes change your DDEV
-project's configuration; each one says what it changes. General problems
-(commands not found, PHPStan configuration) are under
-[Troubleshooting in the README](README.md#troubleshooting).
+project's configuration; each one says what it changes. For how the commands
+work, see the [README](README.md) and [`docs/`](docs/).
 
+- [Error: unknown command](#error-unknown-command)
+- [ESLint or Stylelint reports missing plugin errors](#eslint-or-stylelint-reports-missing-plugin-errors)
+- [Updating the add-on doesn't seem to take effect](#updating-the-add-on-doesnt-seem-to-take-effect)
+- [PHPStan cannot find Drupal classes](#phpstan-cannot-find-drupal-classes)
 - [A variant needs a PHP version the web container doesn't have](#a-variant-needs-a-php-version-the-web-container-doesnt-have)
 - [FunctionalJavascript tests don't run against a build](#functionaljavascript-tests-dont-run-against-a-build)
 - [A build's tests use SQLite instead of the database server](#a-builds-tests-use-sqlite-instead-of-the-database-server)
@@ -15,6 +18,53 @@ project's configuration; each one says what it changes. General problems
 - [`ddev core-js-install` fails](#ddev-core-js-install-fails)
 - [Stylelint fails locally but passes in CI](#stylelint-fails-locally-but-passes-in-ci)
 - [A tool sees old files after `git checkout`](#a-tool-sees-old-files-after-git-checkout)
+
+## Error: unknown command
+
+Commands are only available when the DDEV project type is `drupal`. Confirm the type in `.ddev/config.yaml`:
+
+```yaml
+type: drupal
+```
+
+> [!TIP]
+> Run `ddev restart` after editing `.ddev/config.yaml`.
+
+## ESLint or Stylelint reports missing plugin errors
+
+The bundled fallback configs use globally installed plugins. If you are pointing ESLint or Stylelint at a custom config that references plugins not installed globally, either install those plugins inside the container or add them to your project's `package.json` and run `yarn install` / `npm install`.
+
+## Updating the add-on doesn't seem to take effect
+
+`ddev add-on get` will not overwrite a project file that lacks the `#ddev-generated` marker, since that's how it tells apart its own generated files from ones you've customized. If a file was ever installed by a version of this add-on before that marker was added to it (this happened historically for `.eslintrc.json` and `.prettierrc.json`), later updates to that file will silently be skipped forever, even though every other file updates normally. `ddev add-on get` reports this case explicitly:
+
+```
+NOT overwriting .ddev/module-developer/config/.eslintrc.json. The #ddev-generated signature was not found in the file, so it will not be overwritten.
+```
+
+If you see this message, remove the affected file and reinstall so it gets rebuilt with the marker in place, then rebuild the container:
+
+```sh
+rm .ddev/module-developer/config/.eslintrc.json
+ddev add-on get mandclu/ddev-module-developer
+ddev restart
+```
+
+Once reinstalled, the file carries the marker and future updates apply automatically.
+
+The add-on's image steps are now in `.ddev/web-build/Dockerfile.module-developer`. Older versions installed them as `.ddev/web-build/Dockerfile`, which `ddev add-on get` now moves out of the way (see [The add-on's old web-build/Dockerfile](#the-add-ons-old-web-builddockerfile)).
+
+## PHPStan cannot find Drupal classes
+
+Make sure `drupal_root` is set correctly. When using the bundled config the `phpstan` command sets this automatically from `$DDEV_DOCROOT`. If you supply your own `phpstan.neon`, add:
+
+```neon
+parameters:
+  drupal:
+    drupal_root: /var/www/html/web
+```
+
+Adjust the path to match your project's docroot.
 
 ## A variant needs a PHP version the web container doesn't have
 
@@ -63,7 +113,7 @@ Against a variant build (`ddev variants run <variant> phpunit`, the variant
 PHPUnit lines of `ddev checks`, `ddev checks --fresh-current`), every test
 type runs, Functional tests included: phpunit serves the build with PHP's
 built-in server for the run (see
-[The build's web server](README.md#the-builds-web-server)).
+[The build's web server](docs/variants.md#the-builds-web-server)).
 FunctionalJavascript tests also need a browser, and without one they are
 left out. You see:
 
@@ -127,8 +177,8 @@ To watch the browser, open the add-on's noVNC page with `ddev launch :7900`.
 ## A build's tests use SQLite instead of the database server
 
 phpunit against a build normally uses a database of the build's own on your
-project's DDEV database server, `variant_<module>__<variant>` (see "Build
-databases" in the README). When it can't create one, the run falls back to
+project's DDEV database server, `variant_<module>__<variant>` (see
+[Build databases](docs/variants.md#build-databases)). When it can't create one, the run falls back to
 SQLite inside the build and says why:
 
 ```
@@ -243,7 +293,7 @@ downloads that Yarn version the first time, so it needs the network.
 Without core's JavaScript dependencies, `ddev stylelint` uses the add-on's
 fallback config, with newer rules than CI's. Run `ddev core-js-install`. The
 add-on also checks more CSS files than CI does. See
-[Stylelint and CI](README.md#stylelint-and-ci).
+[Stylelint and CI](docs/ci-differences.md#stylelint-and-ci).
 
 ## A tool sees old files after `git checkout`
 

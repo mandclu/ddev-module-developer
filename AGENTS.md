@@ -27,7 +27,9 @@ web-build/
   Dockerfile.module-developer  # Installs all tools at container-build time (a DDEV Dockerfile.* snippet)
 docker-compose.module-developer.yaml  # The project-scoped module-developer volume
 install.yaml        # DDEV add-on manifest
-TROUBLESHOOTING.md  # Fixes that change the user's project (missing PHP, Selenium, the volume, …)
+README.md           # Install, the commands, a first `ddev checks`; links into docs/
+docs/               # User documentation (see "User documentation" below)
+TROUBLESHOOTING.md  # Fixes for common problems, incl. ones that change the user's project
 tests/test.bats     # Bats integration tests
 ```
 
@@ -1378,9 +1380,9 @@ nothing matches, stylelint gets the pattern and searches everything).
 `stylelint` and `checks` (`"${TARGET}/**/*.css"`) quote the pattern, so
 stylelint's own glob library searches every directory. This was chosen
 deliberately (the files ship with the module), so it is documented
-(README "Stylelint and CI") rather than changed. The bundled fallback config
+(docs/ci-differences.md, "Stylelint and CI") rather than changed. The bundled fallback config
 (no `web/core/node_modules`) also runs newer rules than core's pinned
-versions; the README says so, and points at `core-js-install`.
+versions; the docs say so, and point at `core-js-install`.
 
 
 ## `core-js-install` specifics
@@ -1475,7 +1477,28 @@ corresponding file here.
    `tests/helpers.bash`. The `ddev help` assertion needs no edit: it checks every
    file in `commands/web/` after a directory install, and the commands the
    installed manifest lists after a release install.
-8. Document the new command in `README.md` and update the command table in `AGENTS.md`.
+8. Add the command to the README's command list, document it in `docs/` (see "User documentation"), and update the command table in `AGENTS.md`.
+
+
+## User documentation
+
+Written for module developers using the add-on; AGENTS.md is for
+contributors. Each user-facing change updates the page it belongs to:
+
+| File | Covers |
+| ---- | ------ |
+| `README.md` | What the add-on is, install, the command list, a first `ddev checks`, `checks-fixes`; links to the rest |
+| `docs/checks.md` | `ddev checks`: options, allow_failure, strict mode, skips, environment warnings, `--fresh-current`, PHPUnit |
+| `docs/variants.md` | CI variants, builds, `variants run`, the build's server and databases, the Drupal CMS job, the volume |
+| `docs/configuration.md` | Every flag, `web_environment` variable and `.gitlab-ci.yml` variable (the settings reference), precedence, config files |
+| `docs/ci-differences.md` | Every known difference from CI, kept on purpose or not yet fixed |
+| `TROUBLESHOOTING.md` | Fixes; seven command messages name this file, so it stays at the root |
+
+A new setting goes in the settings reference in `docs/configuration.md`
+as well as on its own page; a new precedence rule under "Precedence"
+there; a difference from CI found or kept, in `docs/ci-differences.md`.
+Links between pages use GitHub's heading anchors; check them after
+renaming a heading.
 
 
 ## Testing

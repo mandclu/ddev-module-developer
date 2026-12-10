@@ -1,0 +1,48 @@
+# Differences from CI
+
+The add-on's goal is parity with the [Drupal GitLab Templates](https://www.drupal.org/project/gitlab_templates): code that passes locally should pass in the pipeline, and a failure in the pipeline should be reproducible locally. This page lists where the local commands still behave differently, so that a result that doesn't match CI can be explained. Some differences are kept on purpose; others are known gaps.
+
+The biggest difference is the codebase. By default, the checks run on your site: its PHP, Drupal core, database and tool versions, which CI doesn't use. `ddev checks` warns when they differ (see [Environment warnings](checks.md#environment-warnings)), and [`--fresh-current`](checks.md#a-fresh-current-build---fresh-current) runs the version-sensitive checks against a build made the way CI's `composer` job makes it.
+
+
+## Stylelint and CI
+
+Two differences from CI's `stylelint` job are known, and kept:
+
+- **Which files.** CI runs `stylelint ./**/*.css` from the module's folder, unquoted, in a shell without `globstar`. There `**` matches like `*`, so CI checks only CSS files exactly one directory down (`css/*.css`), and misses CSS at the module's top level and further down (a submodule's `modules/foo/css/*.css`, say). If nothing matches, stylelint gets the pattern itself and does search every directory. `ddev stylelint` and `ddev checks` pass the pattern quoted, so stylelint always searches every directory. They can therefore report problems in files CI never checks. Checking them is deliberate: they ship with the module.
+- **Which rules.** Without core's JavaScript dependencies (`ddev core-js-install`), the bundled fallback config runs the latest `stylelint-config-standard`. CI runs the version core's `yarn.lock` pins, with core's `.stylelintrc.json`. Newer rules such as `selector-no-invalid` can fail locally where CI passes. Run `ddev core-js-install` to use core's.
+
+
+## Other differences kept on purpose
+
+- **PHP Lint's file types.** `ddev parallel-lint` checks `.php`, `.module`, `.install`, `.theme`, `.inc` and `.profile` files. CI's `composer-lint` job uses `DRUPAL_PHP_FILE_TYPES`, which also includes `.engine`, `.info` and `.test`, and it passes `--exclude` for the web root and `--no-progress`.
+- **PHPUnit after a failure.** `ddev checks` skips PHPUnit (the site's, the current build's and the variants') when an earlier check failed hard. In CI, the `phpunit` jobs need only the `composer` job, so they run whatever the lint jobs do. The local rule saves a slow test run when there is already something to fix. The Drupal CMS line follows the same rule; CI's `Drupal CMS` job needs nothing either.
+- **Your project root's phpcs config.** CI never sees your site, so it uses the module's own phpcs config or the templates' default. `ddev phpcs` uses a config in your project root when the module has none, so a site-wide standard keeps working. See [PHP_CodeSniffer's standard](configuration.md#php_codesniffers-standard).
+- **PHPStan extensions your site has.** With your site's own PHPStan, extensions that CI's project doesn't have are switched off, but only those listed in [PHPStan extensions your site has but CI doesn't](configuration.md#phpstan-extensions-your-site-has-but-ci-doesnt). Against a build there is nothing to switch off.
+- **The database engine of a build.** CI gives each phpunit job a fresh database container, MySQL 8 by default. A build's tests use a database on your project's own server, whatever its engine (DDEV's default is MariaDB). The environment warnings name the difference. See [Build databases](variants.md#build-databases).
+
+## Known gaps
+
+**PHPUnit**
+
+- CI's default `phpunit` job runs core's `run-tests.sh`. `ddev phpunit` runs PHPUnit with the same configuration and deprecation flags (see [PHPUnit prerequisites](checks.md#phpunit-prerequisites)), but not `run-tests.sh` itself, which:
+  - discovers the tests itself, and on Drupal 10 stops the whole run at a test class without an `@group` annotation;
+  - runs each test class in a process of its own, and reports per class;
+  - exits 2 for errors.
+- CI skips the phpunit jobs of a module with no tests (no `tests/**/*Test.php`). `ddev checks` runs PHPUnit anyway.
+- With only flags and no path (`ddev phpunit --stop-on-failure`, `ddev phpstan --no-progress`), the site's tools get no path, where CI always passes the module. Runs against a build add the module's path.
+- A build's tests are served by PHP's built-in server (see [The build's web server](variants.md#the-builds-web-server)); CI uses Apache. CI runs the tests as `www-data`; here they run as the web container's user.
+- CI's browser for FunctionalJavascript tests is `selenium/standalone-chrome:127.0`. The Selenium add-on runs a newer Chromium.
+
+**CI variables**
+
+- Variables set in the GitLab UI, or at instance level on drupal.org, aren't visible locally.
+- `eslint`, `stylelint`, `cspell` and `parallel-lint` read their variables from the top level of `.gitlab-ci.yml` only, not from a job's `variables:`, and don't expand `$VAR` references in them. See [Precedence](configuration.md#a-gitlab-ciyml-variables-value).
+- The templates ref is taken as a push or merge-request pipeline sees it. `_GITLAB_TEMPLATES_REF` and `_GITLAB_TEMPLATES_REPO` in `.gitlab-ci.yml` are ignored, as they are in those pipelines (manual, scheduled and triggered pipelines can honour them).
+
+**Builds and jobs**
+
+- CI's `composer-lint` job also runs `composer validate` on the module's and the generated `composer.json`. `ddev checks` runs only parallel-lint.
+- A variant CI runs but the web container can't (`PHP 8.1 not in image`) is a `-` line in `ddev checks`, which doesn't change the exit code, while CI may fail on it. See [TROUBLESHOOTING.md](../TROUBLESHOOTING.md#a-variant-needs-a-php-version-the-web-container-doesnt-have).
+- Core's test files are added to a build from core's source; a patch to a core test file isn't applied, and a test file a patch deletes comes back. See [Building variants](variants.md#building-variants).
+- The Drupal CMS job: the local run waits up to 30 seconds for `drush serve` to answer, where CI waits 2 seconds, so a slow server can fail in CI only. `PAGES` is split on whitespace as in CI, but its words aren't expanded as file patterns, as CI's shell would.

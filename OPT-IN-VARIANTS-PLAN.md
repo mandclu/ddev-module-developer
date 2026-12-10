@@ -57,6 +57,8 @@ there.
 - [x] Lint commands' CI variables (2026-12-10, agreed with the maintainer)
   — 737b385 eslint, stylelint, cspell and parallel-lint read their variables as CI's jobs see them (`ddev_module_developer_ci_job_env_var`: the job's `variables:`, top level, `$VAR` expanded; then the environment; then upstream's default); a value set to `''` counts as set in `ci_tool_file_var`, so `_ESLINT_EXTRA: ''` drops `--quiet`; cspell gained `_CSPELL_MINWORDLENGTH`, `_CSPELL_EXTRA` and `_CSPELL_SHOW_PROGRESS`. Still top-level only: `SKIP_*` and `_*_ALLOW_FAILURE`.
   — 3214553 cspell's `prepare-cspell.php` and default `.cspell.json` come from the upstream cache (`ddev_module_developer_ci_file`, the generalised `ci_asset`, with a content check), not a hard-coded `default-ref` URL; offline it uses the cached copies.
+- [x] Scripts and assets from `_CURL_TEMPLATES_REF` (2026-12-10, agreed with the maintainer)
+  — 497d13e scripts and assets come from `_CURL_TEMPLATES_REPO`/`_CURL_TEMPLATES_REF` (top-level, single `$VAR` expanded), else `project/gitlab_templates` at `default-ref`, as main.yml's `.calculate-gitlab-ref` and upstream's `docs/info/templates-version.md`; includes still come from the include's ref; `variants list` shows a `Scripts, assets:` line when they differ and notes a pinned include without `_CURL_TEMPLATES_*`.
 
 ---
 
@@ -877,7 +879,6 @@ git submodule update --init
 
 ## Later: investigate, not scheduled
 
-- **Scripts and assets come from `_CURL_TEMPLATES_REF`, not the include's ref** (found 2026-12-10). main.yml fetches every script and asset with `get-file-via-curl.sh` from `$_CURL_TEMPLATES_REPO`/`$_CURL_TEMPLATES_REF`, which fall back to `$_GITLAB_TEMPLATES_REPO`/`_REF` (`.calculate-gitlab-ref`); upstream's `docs/info/templates-version.md` tells a project that pins `ref:` to set `_CURL_TEMPLATES_REF` to the same value. The add-on fetches them from the include's ref, so for a pinned project without `_CURL_TEMPLATES_REF` it uses the pinned scripts (`expand_composer_json.php`, `symlink_project.php`, `prepare-cspell.php`) and assets (`phpcs.xml.dist`, `.cspell.json`) where CI uses `default-ref`'s; it never reads `_CURL_TEMPLATES_*`. Unpinned projects aren't affected. Fix: a files ref (project `_CURL_TEMPLATES_REF`, else `default-ref`) and repo, its own cache directory; the scripts' hashes are build inputs, so affected builds go stale once.
 
 - Environment warnings in `checks-fixes` and the standalone commands. Versions
   affect what phpcbf and rector rewrite.

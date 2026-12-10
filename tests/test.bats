@@ -150,6 +150,35 @@ _remove_answering() {
   assert_failure
 }
 
+@test "remove: the variant build databases are dropped while the project runs; stopped, a note says how" {
+  set -eu -o pipefail
+  run ddev add-on get "${DIR}"
+  assert_success
+  run ddev restart -y
+  assert_success
+  # A build database as phpunit's build branch makes it, with db's grant,
+  # and one the add-on doesn't own.
+  ddev exec "mysql --no-defaults -h db -uroot -proot -e \"CREATE DATABASE variant_clean_module__next_minor; GRANT ALL PRIVILEGES ON \\\`variant\\_clean\\_module\\_\\_next\\_minor\\\`.* TO 'db'@'%'; CREATE DATABASE variant_other\""
+
+  run ddev add-on remove module-developer
+  assert_success
+  assert_output --partial "Dropped the database variant_clean_module__next_minor."
+  run ddev exec "mysql --no-defaults -h db -uroot -proot -N -e \"SHOW DATABASES LIKE 'variant%'\""
+  assert_output "variant_other"
+  run ddev exec "mysql --no-defaults -h db -uroot -proot -N -e \"SHOW GRANTS FOR 'db'@'%'\""
+  refute_output --partial "variant"
+
+  # Stopped: nothing can reach the db server, so a note says how.
+  run ddev add-on get "${DIR}"
+  assert_success
+  run ddev stop
+  assert_success
+  run ddev add-on remove module-developer
+  assert_success
+  assert_output --partial "were not dropped:"
+  assert_output --partial "'ddev delete' removes them"
+}
+
 # bats test_tags=release
 @test "install from release" {
   set -eu -o pipefail

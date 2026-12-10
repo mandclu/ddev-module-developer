@@ -22,7 +22,7 @@ module-developer/
                     # variants.sh — builds variant codebases in the volume (sourced by `variants`)
                     # phpunit-config.php — core's phpunit.xml.dist limited to given tests
                     # php-server-router.php — serves a build's web root under /<web root>/
-  scripts/          # remove-volume.sh — run on the host by removal_actions
+  scripts/          # remove-volume.sh, drop-build-databases.sh — run on the host by removal_actions
 web-build/
   Dockerfile.module-developer  # Installs all tools at container-build time (a DDEV Dockerfile.* snippet)
 docker-compose.module-developer.yaml  # The project-scoped module-developer volume
@@ -1113,6 +1113,16 @@ it and git never sees it.
   It must use `/dev/tty`, because DDEV captures an action's stdout and prints
   it only when the action ends. Without a terminal it leaves the volume and
   prints `docker volume rm …`. It never fails the removal.
+  The build databases are on the db server, not in the volume, so an
+  earlier `removal_actions` entry runs `module-developer/scripts/
+  drop-build-databases.sh` (host, bash 3.2) first, before anything may stop
+  the project: with the web and db containers running, `ddev exec` sources
+  init.sh, ci-versions.sh and variants.sh and calls
+  `ddev_module_developer_variant_db_drop_all` (engine-aware, revokes the
+  grants; verified that `ddev exec` works inside `ddev add-on remove`).
+  Stopped (`ddev stop` removes the containers, so nothing reaches the
+  server), or when that fails, it prints how to drop them later. A project
+  without a db container is skipped. Test: `tests/test.bats`.
 - **Action text is a Go template.** DDEV renders `removal_actions` /
   `post_install_actions` as templates, so `{{…}}` (e.g. a docker `--format`)
   turns into `<no value>`. Put such commands in a script file.

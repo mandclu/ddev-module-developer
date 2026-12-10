@@ -70,6 +70,8 @@ there.
   — e3e4ca8 `_variant_declined` / `_variant_declined_file` in `checks`: `<volume>/<module>/.<variant>.declined` holds the answer's epoch; for `VARIANT_DECLINE_DAYS` (7) days the variant isn't asked about (unless named in `--variants`), a note before the checks gives `ddev variants build <v>`, and its `-` lines say `not built, as answered; … asked again from <date>`. `y` removes the record.
 - [x] `SKIP_*` and `_*_ALLOW_FAILURE` as CI's jobs see them (2026-12-10, item #5 of the pending-issues review)
   — 83492ee `checks`' `_ci_job_var <job> <parent> <NAME>`: the job's `variables:`, then the job it extends (every `phpstan (…)` / `phpunit (…)` job `extends:` the plain one, at 36d594cc), then the top level, `$VAR` expanded, `''` counting as set. `_is_skip` (job from `SKIP_JOB`; variant entries pass their job and tool) and `_allow_failure` steps 1–2 use it, as does the `_PHPUNIT_ALLOW_FAILURE` notice. GitLab's job-rules docs use a job variable in `rules:if`; whether a `$VAR` value is expanded there isn't documented, and it is expanded here, as the tool options are.
+- [x] `ddev add-on remove` drops the build databases (2026-12-10, from the Later list, at the maintainer's request)
+  — (committed with this entry) a `removal_actions` entry before the volume's runs `module-developer/scripts/drop-build-databases.sh`: with the project running, `ddev exec` calls `ddev_module_developer_variant_db_drop_all` (MySQL/MariaDB/PostgreSQL, grants revoked); stopped, `ddev stop` has removed the containers, so it prints how to drop them (or `ddev delete`).
 ---
 
 ## Background: what upstream does
@@ -930,8 +932,6 @@ git submodule update --init
 - CI's `.phpunit-tests-exist-rule` (`**/tests/**/*Test.php`) skips the
   phpunit jobs of a module with no tests; `checks` runs phpunit anyway
   (site and builds). Found in Step 11.
-- `ddev add-on remove` removes the volume but not the build databases
-  (`variant_…__…`) on the db server; `ddev delete` does. Found in Step 11.
 - **Browser tests need memory.** On a 4 GB Docker VM with three DDEV
   projects up, two FunctionalJavascript runs at once got the Selenium
   container OOM-killed (`tab crashed`, then `Could not open connection`), and

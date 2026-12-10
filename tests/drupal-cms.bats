@@ -62,6 +62,7 @@ _cleanup() {
 setup() {
   _cleanup
   copy_fixture clean_module
+  add_test_class "${MODULE}"
   # A description, so that checks' Composer lint (composer validate) passes.
   printf '{\n  "name": "drupal/clean_module",\n  "type": "drupal-module",\n  "description": "A clean module.",\n  "license": "GPL-2.0-or-later"\n}\n' > "${MODULE}/composer.json"
   fake_build_setup

@@ -296,6 +296,8 @@ ddev checks --stale-builds=use       # run stale builds as they are
 
 The lint jobs (Composer lint, PHP CodeSniffer, ESLint, Stylelint, CSpell) keep running, as they do in CI. These two are ordinary skipped checks: they count as skipped and don't change the exit code.
 
+**A module without tests.** When nothing in the module matches `**/tests/**/*Test.php`, CI runs none of its phpunit jobs, and the variants' PHPUnit lines say so: `-  PHPUnit (next minor · …)  (not run in CI — no tests: nothing matches **/tests/**/*Test.php)`. Their PHPStan lines are unaffected, and a variant with only a PHPUnit job (previous minor) isn't asked about. See [Skipping checks](checks.md#skipping-checks).
+
 
 ## Upstream cache and offline use
 

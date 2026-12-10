@@ -50,6 +50,7 @@ teardown() {
         .cspell-project-words.txt .gitlab-ci.yml
   rm -f web/modules/custom/clean_module/composer.json web/modules/custom/clean_module/composer.lock \
         web/modules/custom/clean_module/bad_syntax.php
+  rm -rf web/modules/custom/clean_module/tests
 }
 
 # Write clean_module's composer.json: "valid" has everything `composer
@@ -383,9 +384,19 @@ YAML
 variables:
   SKIP_PHPSTAN: "1"
 YAML
+  # A test class, or CI's tests-exist rule would leave PHPUnit out first.
+  add_test_class web/modules/custom/clean_module
   run ddev checks web/modules/custom/clean_module
-  assert_output --partial "PHPUnit"
-  assert_output --partial "skipped"
+  assert_output --partial "  -  PHPUnit  (skipped — Drupal test bootstrap not installed)"
+}
+
+@test "checks: a module with no test class gets no PHPUnit, as CI's tests-exist rule" {
+  cat > .gitlab-ci.yml <<'YAML'
+variables:
+  SKIP_PHPSTAN: "1"
+YAML
+  run ddev checks web/modules/custom/clean_module
+  assert_output --partial "  -  PHPUnit  (not run in CI — no tests: nothing matches **/tests/**/*Test.php)"
 }
 
 # ---------------------------------------------------------------------------

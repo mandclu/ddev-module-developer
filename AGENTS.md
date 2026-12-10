@@ -341,7 +341,8 @@ network costs about 2s at most. A cached run adds about 0.15s.
   then `skipped — SKIP_PHPSTAN` / `SKIP_PHPUNIT` (the variant jobs carry
   the skip rules too), then `versions unknown — upstream files unavailable`,
   then `not run in CI — CORE_PHP_MAX equals …` (blank for a named variant:
-  it was asked for), then any other skip reason (`PHP 8.1 not in image`) as
+  it was asked for), then, for phpunit, `NO_TESTS` (below), then any other
+  skip reason (`PHP 8.1 not in image`) as
   is. A blank note means "runs if the build is fresh".
 - **Build states.** `_variant_builds`, before Phase 1 and before
   `--fresh-current`'s build, sources `variants.sh`, finds the module root of
@@ -475,6 +476,17 @@ network costs about 2s at most. A cached run adds about 0.15s.
   `SKIP_*` and the "preceding checks failed" gate, as the rule comes first in
   CI. `?` (upstream unavailable and the file doesn't set it) keeps them
   running. Lint jobs and the variant jobs are unaffected.
+- **`.phpunit-tests-exist-rule`.** CI's phpunit jobs (plain and variant)
+  end their rules with `exists: '**/tests/**/*Test.php'`. `NO_TESTS`, set
+  before the entries when `ddev_module_developer_module_root "${TARGET}"`
+  has no `*Test.php` under a `tests` directory (`find`, pruning `.git`,
+  `vendor` and `node_modules`; no module: unset), makes the site PHPUnit a
+  counted `-  PHPUnit  (not run in CI — no tests: nothing matches
+  **/tests/**/*Test.php)` after the opt-out and `SKIP_PHPUNIT`, is each
+  variant phpunit entry's note (after the max PHP check, so a named max PHP
+  gets it), keeps `--fresh-current` from building for phpunit, and turns
+  off the database comparison. Tests that need PHPUnit to run call
+  `add_test_class` (tests/helpers.bash): clean_module has no tests.
 
 ### Environment warnings
 
@@ -499,8 +511,8 @@ Nothing is printed when everything matches; with any `⚠`, one
   (DDEV sets `COMPOSER_CACHE_DIR`), the only release list available offline;
   major.minor are compared. Without it, local major.minor is checked against
   the range and the line says `compared by X.Y only`. No network call.
-- **Database** (`with_db` = 0 when `SKIP_PHPUNIT` or the current opt-out
-  applies): engine, then major version, against `_TARGET_DB_TYPE` /
+- **Database** (`with_db` = 0 when `SKIP_PHPUNIT`, the current opt-out
+  or `NO_TESTS` applies): engine, then major version, against `_TARGET_DB_TYPE` /
   `_TARGET_DB_VERSION` (globals). Local: `SIMPLETEST_DB=sqlite:…` →
   `sqlite`; else `DDEV_DATABASE` (`mariadb:11.8`, `mysql:8.0`,
   `postgres:16` → `pgsql`); else `SELECT VERSION()` / `SHOW server_version`.

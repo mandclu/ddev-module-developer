@@ -73,7 +73,9 @@ there.
 - [x] `ddev add-on remove` drops the build databases (2026-12-10, from the Later list, at the maintainer's request)
   — (committed with this entry) a `removal_actions` entry before the volume's runs `module-developer/scripts/drop-build-databases.sh`: with the project running, `ddev exec` calls `ddev_module_developer_variant_db_drop_all` (MySQL/MariaDB/PostgreSQL, grants revoked); stopped, `ddev stop` has removed the containers, so it prints how to drop them (or `ddev delete`).
 - [x] CI fixes and small Later items (2026-12-10, at the maintainer's request)
-  — 5ef18b0 the workflow's `--filter-tags !release` is unquoted (the add-on test action runs `$TEST_COMMAND` unquoted, and bats 1.14 fails an empty suite, so every push and PR run failed). d3c455a the old add-on Dockerfiles are fixtures, not `git show` (CI's checkout is shallow). (committed with this entry) the stylelint-order follow-up is gone: the five tests pass, and "checks: exits 0 on clean_module…" now runs with `--strict` and refuses `passed with warnings`; a TROUBLESHOOTING entry for browser tests running out of memory; documented: test sites left in a build's database, a shared `browser_output`, the Drupal CMS build's absolute path, Nightwatch, and the target's versus the module root's `.gitlab-ci.yml`. Left for later as not small: CI's `.phpunit-tests-exist-rule` (clean_module has no tests, so five test files' PHPUnit expectations change), a path for flags-only site runs, the Selenium version in the env lines.
+  — 5ef18b0 the workflow's `--filter-tags !release` is unquoted (the add-on test action runs `$TEST_COMMAND` unquoted, and bats 1.14 fails an empty suite, so every push and PR run failed). d3c455a the old add-on Dockerfiles are fixtures, not `git show` (CI's checkout is shallow). a5c91fb the stylelint-order follow-up is gone: the five tests pass, and "checks: exits 0 on clean_module…" now runs with `--strict` and refuses `passed with warnings`; a TROUBLESHOOTING entry for browser tests running out of memory; documented: test sites left in a build's database, a shared `browser_output`, the Drupal CMS build's absolute path, Nightwatch, and the target's versus the module root's `.gitlab-ci.yml`. Left for later as not small: CI's `.phpunit-tests-exist-rule` (clean_module has no tests, so five test files' PHPUnit expectations change), a path for flags-only site runs, the Selenium version in the env lines.
+- [x] CI's `.phpunit-tests-exist-rule` (2026-12-10, from the Later list, at the maintainer's request)
+  — (committed with this entry) `checks`' `NO_TESTS`: no `*Test.php` under a `tests` directory of the module root (`vendor`, `node_modules`, `.git` pruned) makes the site PHPUnit `-  PHPUnit  (not run in CI — no tests: nothing matches **/tests/**/*Test.php)` (counted, after the opt-out and `SKIP_PHPUNIT`), every variant phpunit entry's note (after the max PHP check, upstream's rule order at 36d594cc), keeps `--fresh-current` from building for phpunit alone, and drops the database comparison. Tests that need PHPUnit to run use `add_test_class` (clean_module has no tests).
 ---
 
 ## Background: what upstream does
@@ -931,9 +933,6 @@ git submodule update --init
   (`MissingGroupException`, which stops the whole run); it runs one process
   per class and reports per class; its exit codes differ (2 for errors).
 - A MySQL 8 sidecar for exact database parity.
-- CI's `.phpunit-tests-exist-rule` (`**/tests/**/*Test.php`) skips the
-  phpunit jobs of a module with no tests; `checks` runs phpunit anyway
-  (site and builds). Found in Step 11.
 - **Browser tests need memory.** On a 4 GB Docker VM with three DDEV
   projects up, two FunctionalJavascript runs at once got the Selenium
   container OOM-killed (`tab crashed`, then `Could not open connection`), and

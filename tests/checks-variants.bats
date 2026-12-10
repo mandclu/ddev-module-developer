@@ -44,7 +44,7 @@ _cleanup() {
   cd "${TESTDIR}"
   rm -rf "${UPSTREAM_DIR}" vendor web/core
   rm -f .gitlab-ci.yml "${MODULE}/.gitlab-ci.yml" "${MODULE}/composer.json" phpcs.xml phpstan.neon phpunit.xml
-  rm -rf .md-shims "${MODULE}/modules" "${MODULE}/tests"
+  rm -rf .md-shims "${MODULE}/modules" "${MODULE}/tests" "${MODULE}/vendor"
   ddev exec "find ${FAKE_DATA} -mindepth 1 -maxdepth 1 -exec rm -rf {} +"
   ddev exec "[ ! -f /tmp/md-fake-wd.pid ] || kill \$(cat /tmp/md-fake-wd.pid) 2>/dev/null; rm -f /tmp/md-fake-wd.pid /tmp/md-fake-wd.php" || true
 }
@@ -53,6 +53,7 @@ setup() {
   _cleanup
   _upstream
   _shims
+  add_test_class "${MODULE}"
 }
 
 teardown() {
@@ -322,6 +323,64 @@ YAML
   assert_line '  -  PHPStan  (skipped — opted out of current, OPT_IN_TEST_CURRENT is "0")'
   assert_line "  -  PHPStan (next minor · 11.5.x-dev · PHP 8.3)  (not built)"
   assert_line "  -  PHPUnit (next minor · 11.5.x-dev · PHP 8.3)  (not built)"
+}
+
+# ---------------------------------------------------------------------------
+# CI's .phpunit-tests-exist-rule
+# ---------------------------------------------------------------------------
+
+NO_TESTS_NOTE="not run in CI — no tests: nothing matches **/tests/**/*Test.php"
+
+@test "no tests: the site and variant PHPUnit are left out, as CI's phpunit jobs are; PHPStan still runs" {
+  rm -rf "${MODULE}/tests"
+  _ci_yml '  OPT_IN_TEST_NEXT_MINOR: "1"'
+  run _checks ""
+  assert_success
+  assert_output --partial "SHIM_PHPSTAN"
+  refute_output --partial "SHIM_PHPUNIT"
+  assert_line "  -  PHPUnit  (${NO_TESTS_NOTE})"
+  assert_line "  -  PHPStan (next minor · 11.5.x-dev · PHP 8.3)  (not built)"
+  assert_line "  -  PHPUnit (next minor · 11.5.x-dev · PHP 8.3)  (${NO_TESTS_NOTE})"
+  assert_line "Result: passed  (4 skipped, 3 passed)"
+}
+
+@test "no tests: tests/FooTest.php counts, as **/ matches no directory; vendor/ and node_modules/ don't" {
+  rm -rf "${MODULE}/tests"
+  mkdir -p "${MODULE}/vendor/acme/lib/tests" "${MODULE}/node_modules/x/tests"
+  printf '<?php\n' > "${MODULE}/vendor/acme/lib/tests/LibTest.php"
+  printf '<?php\n' > "${MODULE}/node_modules/x/tests/XTest.php"
+  _ci_yml
+  run _checks ""
+  assert_success
+  assert_line "  -  PHPUnit  (${NO_TESTS_NOTE})"
+
+  rm -rf "${MODULE}/vendor" "${MODULE}/node_modules"
+  mkdir -p "${MODULE}/tests"
+  printf '<?php\n' > "${MODULE}/tests/FooTest.php"
+  run _checks ""
+  assert_success
+  assert_output --partial "SHIM_PHPUNIT"
+  refute_output --partial "${NO_TESTS_NOTE}"
+}
+
+@test "no tests: SKIP_PHPUNIT and CI's max PHP check come first, as in the jobs' rules; a named max PHP gets the note" {
+  rm -rf "${MODULE}/tests"
+  _ci_yml '  SKIP_PHPUNIT: "1"' '  OPT_IN_TEST_NEXT_MINOR: "1"'
+  run _checks ""
+  assert_success
+  assert_line "  -  PHPUnit  (skipped — SKIP_PHPUNIT)"
+  assert_line "  -  PHPUnit (next minor · 11.5.x-dev · PHP 8.3)  (skipped — SKIP_PHPUNIT)"
+
+  _ci_yml '  OPT_IN_TEST_MAX_PHP: "1"' "  CORE_PHP_MAX: '8.3'"
+  run _checks ""
+  assert_success
+  assert_line "  -  PHPUnit (max PHP · ~11.0 · PHP 8.3)  (not run in CI — CORE_PHP_MAX equals CORE_PHP_MIN (8.3))"
+
+  _ci_yml "  CORE_PHP_MAX: '8.3'"
+  run _checks "" --variants=max-php
+  assert_success
+  assert_line "  -  PHPStan (max PHP · ~11.0 · PHP 8.3)  (not built)"
+  assert_line "  -  PHPUnit (max PHP · ~11.0 · PHP 8.3)  (${NO_TESTS_NOTE})"
 }
 
 # ---------------------------------------------------------------------------

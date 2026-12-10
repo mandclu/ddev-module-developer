@@ -29,6 +29,7 @@ setup_file() {
   ddev start -y
 
   copy_fixture clean_module
+  add_test_class "${MODULE}"
 }
 
 teardown_file() {

@@ -294,6 +294,22 @@ _variant_label() {
 # phpunit jobs. The lint jobs keep running. Upstream unavailable ("?") keeps
 # them running.
 CURRENT_OPT_OUT=""
+
+# Set when the module has no test class: CI's `.phpunit-tests-exist-rule`
+# (`exists: '**/tests/**/*Test.php'`, the last rule of every phpunit job at
+# 36d594cc) then leaves out all its phpunit jobs. GitLab matches the glob
+# against the repository, from $CI_PROJECT_DIR (the module root); `**/`
+# also matches no directory, so tests/FooTest.php counts. vendor and
+# node_modules, never in a CI clone, are left out. No module: unset, and
+# PHPUnit runs as before.
+NO_TESTS=""
+if _nt_root="$(ddev_module_developer_module_root "${TARGET}")"; then
+  if [ -z "$(cd "${_nt_root}" && find . \( -name .git -o -name vendor -o -name node_modules \) -prune \
+    -o -type f -name '*Test.php' -path '*/tests/*' -print -quit 2>/dev/null)" ]; then
+    NO_TESTS="not run in CI — no tests: nothing matches **/tests/**/*Test.php"
+  fi
+fi
+
 # One entry per variant job, in main.yml's order:
 # "<variant> <tool> <CI job> <label> <note> <php>", separated by \x1f (not a
 # tab, which `read` would collapse when <note> is empty). A blank <note> means the
@@ -325,17 +341,24 @@ while IFS=$'\t' read -r _v_name _v_job _v_opted _v_core _v_php _v_stability _v_r
       *) continue ;;
     esac
     # Same order as the CI job's rules: the opt-in rule (a blank CORE_*),
-    # then SKIP_*, then the max PHP check. Other reasons (a missing
-    # php${V}, a blank DRUPAL_CORE) only stop the variant here. A variant
-    # named in --variants runs even when CI's max PHP check would skip it.
+    # then SKIP_*, then the max PHP check, then (phpunit) the tests-exist
+    # rule. Other reasons (a missing php${V}, a blank DRUPAL_CORE) only
+    # stop the variant here. A variant named in --variants runs even when
+    # CI's max PHP check would skip it.
+    _v_max=0
+    [[ "${_v_reason}" != "CORE_PHP_MAX equals CORE_PHP_MIN"* ]] || _v_max=1
     if [[ "${_v_reason}" == CORE_*" is blank" ]]; then
       _v_note="not run in CI — ${_v_reason}"
     elif [ "$(_is_skip "${_v_skip}" "${_v_ci_job}" "${_v_tool}")" = "1" ]; then
       _v_note="skipped — ${_v_skip}"
     elif [ "${_v_reason}" = "upstream versions unavailable" ]; then
       _v_note="versions unknown — upstream files unavailable"
-    elif [[ "${_v_reason}" == "CORE_PHP_MAX equals CORE_PHP_MIN"* ]]; then
-      if [ -n "${_v_named}" ]; then _v_note=""; else _v_note="not run in CI — ${_v_reason}"; fi
+    elif [ "${_v_max}" = "1" ] && [ -z "${_v_named}" ]; then
+      _v_note="not run in CI — ${_v_reason}"
+    elif [ "${_v_tool}" = "phpunit" ] && [ -n "${NO_TESTS}" ]; then
+      _v_note="${NO_TESTS}"
+    elif [ "${_v_max}" = "1" ]; then
+      _v_note=""
     else
       _v_note="${_v_reason}"
     fi
@@ -877,7 +900,7 @@ _fresh_current_needed() {
   [ "$(_is_skip SKIP_PHPCS)" != "1" ] && return 0
   [ -z "${CURRENT_OPT_OUT}" ] || return 1
   [ "$(_is_skip SKIP_PHPSTAN)" != "1" ] && return 0
-  [ "$(_is_skip SKIP_PHPUNIT)" != "1" ]
+  [ "$(_is_skip SKIP_PHPUNIT)" != "1" ] && [ -z "${NO_TESTS}" ]
 }
 
 # Run <label> <allow> <script> [args…] against the build (RUN_ENV), or
@@ -1289,6 +1312,9 @@ if _opted_out_of_current "PHPUnit"; then
 elif [ "$(_is_skip SKIP_PHPUNIT)" = "1" ]; then
   results+=("  -  PHPUnit  (skipped — SKIP_PHPUNIT)")
   skip_count=$((skip_count + 1))
+elif [ -n "${NO_TESTS}" ]; then
+  results+=("  -  PHPUnit  (${NO_TESTS})")
+  skip_count=$((skip_count + 1))
 elif [ -n "${BUILD_FAILED}" ]; then
   _on_build "${PHPUNIT_LABEL}"
 elif [ "${fail}" -gt 0 ]; then
@@ -1331,7 +1357,7 @@ fi
 
 if [ "${ENV_WARNINGS}" = "1" ]; then
   _env_db=1
-  if [ -n "${CURRENT_OPT_OUT}" ] || [ "$(_is_skip SKIP_PHPUNIT)" = "1" ]; then
+  if [ -n "${CURRENT_OPT_OUT}" ] || [ "$(_is_skip SKIP_PHPUNIT)" = "1" ] || [ -n "${NO_TESTS}" ]; then
     _env_db=0
   fi
   # With the build used, PHP and core match CI by construction, and the

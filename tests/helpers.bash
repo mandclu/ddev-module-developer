@@ -19,6 +19,15 @@ remove_fixture() {
   rm -rf "${TESTDIR}/web/modules/custom/${1}"
 }
 
+# Give a module a test class, so that `checks` runs PHPUnit on it: CI's
+# phpunit jobs (and so `checks`) leave out a module where nothing matches
+# **/tests/**/*Test.php, and clean_module has no tests.
+# Usage: add_test_class <module dir>
+add_test_class() {
+  mkdir -p "${1}/tests/src/Unit"
+  printf '<?php\n' > "${1}/tests/src/Unit/PlaceholderTest.php"
+}
+
 # Create an executable test binary that prints a sentinel, cwd, and arguments,
 # then exits with <exit-code> (default 0).
 # Usage: make_shim <path> <label> [<exit-code>]

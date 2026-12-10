@@ -30,7 +30,6 @@ Two differences from CI's `stylelint` job are known, and kept:
   - takes `_RUNTESTS_EXTRA` options that have no PHPUnit equivalent here: `--module`, `--class`, `--file`, `--directory` and test names aren't applied, so tests they leave out in CI run locally (`--types` and `--suppress-deprecations` are; see [Which tests PHPUnit runs](checks.md#which-tests-phpunit-runs));
   - runs each test class in a process of its own, and reports per class;
   - exits 2 for errors.
-- CI skips the phpunit jobs of a module with no tests (no `tests/**/*Test.php`). `ddev checks` runs PHPUnit anyway.
 - CI's `nightwatch` jobs run a module's Nightwatch tests (`tests/src/Nightwatch/**/*.js`), unless `SKIP_NIGHTWATCH` is `"1"`. The add-on doesn't run them, on your site or on a build.
 - The `-  PHPUnit FunctionalJavascript (…)  (not run — …)` line counts the module's FunctionalJavascript classes whatever `_PHPUNIT_TESTGROUPS` says, so with a group it can name classes CI wouldn't run either. It does follow `--types`.
 - With only flags and no path (`ddev phpunit --stop-on-failure`, `ddev phpstan --no-progress`), the site's tools get no path, where CI always passes the module. Runs against a build add the module's path.

@@ -51,4 +51,7 @@ jobs:
           debug_enabled: ${{ github.event.inputs.debug_enabled }}
           # PR/push test the checked-out directory. Nightly runs also test the
           # latest published release install path.
-          test_command: ${{ github.event_name == 'schedule' && 'bats tests/' || 'bats tests/ --filter-tags "!release"' }}
+          # No quotes around !release: the action runs `$TEST_COMMAND` unquoted
+          # (after `set +H`), so quotes would reach bats literally, match no
+          # test, and bats 1.14+ fails when no tests are found.
+          test_command: ${{ github.event_name == 'schedule' && 'bats tests/' || 'bats tests/ --filter-tags !release' }}

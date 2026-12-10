@@ -521,7 +521,7 @@ Paths you pass are translated into the build. A file or directory in your module
 
 How each tool runs:
 
-- **phpstan** runs as CI's phpstan jobs do: from the module's folder in the build, as `php8.x vendor/bin/phpstan analyse <path> --autoload-file=<build>/vendor/autoload.php`. PHPStan finds your module's own `phpstan.neon`, `phpstan.neon.dist` or `phpstan.dist.neon` there. Without one, the add-on's copy of CI's default config is used. The site's root `phpstan.neon` doesn't apply, and nothing is added or switched off (see [PHPStan extensions your site has but CI doesn't](#phpstan-extensions-your-site-has-but-ci-doesnt)), because the build has only the extensions CI has.
+- **phpstan** runs as CI's phpstan jobs do: from the module's folder in the build, as `php8.x vendor/bin/phpstan analyse <path> --autoload-file=<build>/vendor/autoload.php`. PHPStan finds your module's own `phpstan.neon`, `phpstan.neon.dist` or `phpstan.dist.neon` there. Without one, the add-on's copy of CI's default config is used, with your module's [baseline](#phpstan-baselines) when it has one. The site's root `phpstan.neon` doesn't apply, and nothing is added or switched off (see [PHPStan extensions your site has but CI doesn't](#phpstan-extensions-your-site-has-but-ci-doesnt)), because the build has only the extensions CI has.
 
   For **next major**, CI's `phpstan (next major)` and `phpunit (next major)` jobs first claim compatibility: in every `*.info.yml` of the module (submodules included), a `core_version_requirement` that doesn't already contain `^<next major>` becomes `core_version_requirement: ^<next major>` (`^12` today). The same happens here, on copies in the build. The links to those files (and to the directories on their way) are replaced with patched copies for the run and put back afterwards, also when phpstan fails or is interrupted, and a run that was killed is undone by the next one. Your files are never changed. The files it changed are listed before the tool's output.
 - **phpunit** runs from the build root, with the build's `web/core/tests/bootstrap.php`. If your module has its own `phpunit.xml` or `phpunit.xml.dist`, a copy of it at the build root is used, so its relative paths resolve from there, as in CI. The copy is removed afterwards. Otherwise phpunit runs as CI's default job does, through `run-tests.sh`: with the build's core `phpunit.xml.dist` and its core version's deprecation flags (see [PHPUnit prerequisites](#phpunit-prerequisites)), and with your module's `.deprecation-ignore.txt`, if it has one, merged with core's at the build root, as CI merges them. Your site's `phpunit.xml`, `SIMPLETEST_DB` and `SIMPLETEST_BASE_URL` don't apply: tests use the build's own database (see [Build databases](#build-databases)) and its own [web server](#the-builds-web-server), and the first lines of output say which.
@@ -746,6 +746,17 @@ The Drupal GitLab CI Docker image pre-installs `mglaman/phpstan-drupal`, so the 
 includes:
   - /usr/local/composer/vendor/mglaman/phpstan-drupal/extension.neon
   - /usr/local/composer/vendor/mglaman/phpstan-drupal/rules.neon
+```
+
+### PHPStan baselines
+
+When your module has no `phpstan.neon`, `phpstan.neon.dist` or `phpstan.dist.neon`, CI's phpstan job uses the templates' default config, which includes your module's baseline file, `phpstan-baseline.neon` (or the name set by `_PHPSTAN_BASELINE_FILENAME` in your `.gitlab-ci.yml`). `ddev phpstan` and the variant runs do the same: with the add-on's copy of that config, a baseline at the top of your module is included, so the errors it lists are ignored, as in CI.
+
+If your module has its own `phpstan.neon`, it has to include its baseline itself, in CI and here alike:
+
+```neon
+includes:
+  - phpstan-baseline.neon
 ```
 
 ### PHPStan extensions your site has but CI doesn't

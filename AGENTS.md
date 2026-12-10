@@ -584,6 +584,24 @@ TMPCONFIG       → includes: [BOOTSTRAP_NEON, extension.neon, rules.neon] + par
 
 Both temp files are deleted after PHPStan exits.
 
+### The baseline
+
+CI's `assets/phpstan.neon` (used when the module has no `phpstan.neon`,
+`.neon.dist` or `.dist.neon`) has `includes: [BASELINE_PLACEHOLDER]`, which
+`.phpstan-base` replaces with `$_PHPSTAN_BASELINE_FILENAME` (upstream default
+`phpstan-baseline.neon`) after `touch`ing it in the module folder. The bundled
+config leaves the include out, and the command adds it instead: the name
+comes from `ddev_module_developer_ci_tool_var <yml> phpstan <variant>
+_PHPSTAN_BASELINE_FILENAME` (after `ddev_module_developer_ci_versions_ensure`;
+`phpstan-baseline.neon` when upstream is unavailable), and the file is
+included by absolute path only when it exists (nothing is written into the
+module). Site runs add it to the temp config after the bundled config, from
+the module root (`_module_root`), not the current directory; build runs, which
+otherwise pass `--configuration=<bundled>`, pass a temp neon of the bundled
+config and `<module folder in the build>/<baseline>`, removed by an EXIT
+trap (shared with next major's restore), so they don't `exec`. A module's own
+config must include its baseline itself, as in CI.
+
 ### Extensions registered by the site but absent in CI
 
 `phpstan/extension-installer` registers every extension in the site's
@@ -1322,7 +1340,7 @@ something a lint/check command should impose silently.
 | File | Tool | Notes |
 | ---- | ---- | ----- |
 | `module-developer/config/phpcs.xml` | phpcs / phpcbf | Enforces `Drupal` standard; `DrupalPractice` is commented out |
-| `module-developer/config/phpstan.neon` | phpstan | Level 2, Drupal file extensions |
+| `module-developer/config/phpstan.neon` | phpstan | Level 0, Drupal file extensions; CI's `assets/phpstan.neon` without its baseline placeholder (the command includes the module's baseline) |
 | `module-developer/config/phpmd-ruleset.xml` | phpmd | Drupal-appropriate ruleset |
 | `module-developer/config/.stylelintrc.json` | stylelint | Matches GitLab Templates |
 | `module-developer/config/.eslintrc.json` | eslint | Matches GitLab Templates |

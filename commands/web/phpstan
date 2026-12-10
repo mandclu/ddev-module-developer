@@ -37,6 +37,24 @@ fi
 ddev_module_developer_drupal_root || exit 1
 BUNDLED_CONFIG="/mnt/ddev_config/module-developer/config/phpstan.neon"
 
+# CI's phpstan job (.phpstan-base in main.yml) as it sees its variables: the
+# active .gitlab-ci.yml (the variant's `phpstan (…)` job, `phpstan:`, the
+# top level), else upstream's defaults. For a build, the module's file and
+# the build's variant; for the site, the file for the path analysed, and
+# current.
+if [ -n "${DDEV_MODULE_DEVELOPER_BUILD}" ]; then
+  CI_VARIANT="${DDEV_MODULE_DEVELOPER_BUILD_VARIANT}"
+  CI_YML="$(ddev_module_developer_find_ci_yml "${DDEV_MODULE_DEVELOPER_BUILD_SOURCE}")"
+else
+  CI_VARIANT="current"
+  CI_YML="$(ddev_module_developer_find_ci_yml_for_args "${@:2}")"
+fi
+ddev_module_developer_ci_versions_ensure "${CI_YML}"
+# CI's default config includes this file (its BASELINE_PLACEHOLDER), from the
+# module's folder. The templates' default when they can't be read.
+BASELINE="$(ddev_module_developer_ci_tool_var "${CI_YML}" phpstan "${CI_VARIANT}" _PHPSTAN_BASELINE_FILENAME)"
+BASELINE="${BASELINE:-phpstan-baseline.neon}"
+
 # Against a variant build, run as CI's phpstan job does: from the module's
 # folder in the build ($DRUPAL_PROJECT_FOLDER), with the build's phpstan on
 # the build's PHP and --autoload-file=<build>/vendor/autoload.php. The module's
@@ -69,18 +87,32 @@ if [ -n "${DDEV_MODULE_DEVELOPER_BUILD}" ]; then
       shift
       [ -z "${DEFAULT_PATH}" ] || set -- "$@" "${DEFAULT_PATH}"
       OPTIONS=(--autoload-file="${DDEV_MODULE_DEVELOPER_BUILD}/vendor/autoload.php")
+      BUILD_TMP=""
       if [ ! -e phpstan.neon ] && [ ! -e phpstan.neon.dist ] && [ ! -e phpstan.dist.neon ]; then
-        OPTIONS+=(--configuration="${BUNDLED_CONFIG}")
+        if [ -f "${BASELINE}" ]; then
+          # CI's default config with the module's baseline, as CI includes it.
+          BUILD_TMP="$(mktemp /tmp/phpstan-XXXXXX.neon)"
+          printf 'includes:\n  - %s\n  - %s\n' "${BUNDLED_CONFIG}" "$(pwd)/${BASELINE}" > "${BUILD_TMP}"
+          OPTIONS+=(--configuration="${BUILD_TMP}")
+        else
+          OPTIONS+=(--configuration="${BUNDLED_CONFIG}")
+        fi
       fi
       # Next major: CI's `phpstan (next major)` first claims compatibility in
       # the module's *.info.yml files. Done on copies in the build (see
-      # variants.sh) and undone on every exit path; INT and TERM exit through
-      # the EXIT trap.
-      if [ "${DDEV_MODULE_DEVELOPER_BUILD_VARIANT}" = "next-major" ]; then
-        trap 'ddev_module_developer_variant_amend_restore' EXIT
+      # variants.sh) and undone on every exit path, as is the temporary
+      # config; INT and TERM exit through the EXIT trap.
+      if [ "${DDEV_MODULE_DEVELOPER_BUILD_VARIANT}" = "next-major" ] || [ -n "${BUILD_TMP}" ]; then
+        _build_cleanup() {
+          [ -z "${BUILD_TMP}" ] || rm -f "${BUILD_TMP}"
+          [ "${DDEV_MODULE_DEVELOPER_BUILD_VARIANT}" != "next-major" ] || ddev_module_developer_variant_amend_restore
+        }
+        trap '_build_cleanup' EXIT
         trap 'exit 130' INT
         trap 'exit 143' TERM
-        ddev_module_developer_variant_amend_next_major || exit 1
+        if [ "${DDEV_MODULE_DEVELOPER_BUILD_VARIANT}" = "next-major" ]; then
+          ddev_module_developer_variant_amend_next_major || exit 1
+        fi
         "${DDEV_MODULE_DEVELOPER_PHP_CMD}" "${PHPSTAN}" "${SUBCOMMAND}" "${OPTIONS[@]}" "$@"
         exit $?
       fi
@@ -332,6 +364,10 @@ else
       echo "  - ${MGLAMAN_RULES}"
     fi
     echo "  - ${BUNDLED_CONFIG}"
+    # CI's default config includes the module's baseline.
+    if [ -n "${MODULE_ROOT}" ] && [ -f "${MODULE_ROOT}/${BASELINE}" ]; then
+      echo "  - ${MODULE_ROOT}/${BASELINE}"
+    fi
     # Neutralising files come last so their parameters win.
     for file in "${TMPFILES[@]:1}"; do
       echo "  - ${file}"

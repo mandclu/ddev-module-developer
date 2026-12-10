@@ -41,7 +41,7 @@ setup() {
 teardown() {
   ddev exec "find ${FAKE_DATA} -mindepth 1 -maxdepth 1 -exec rm -rf {} +" >/dev/null 2>&1 || true
   rm -f "${FAKE_MODULE}/phpstan.neon" "${FAKE_MODULE}/phpunit.xml.dist" "${FAKE_MODULE}/composer.json" \
-        "${FAKE_MODULE}/.gitlab-ci.yml" "${FAKE_MODULE}/.deprecation-ignore.txt"
+        "${FAKE_MODULE}/.gitlab-ci.yml" "${FAKE_MODULE}/.deprecation-ignore.txt" "${FAKE_MODULE}/phpstan-baseline.neon"
   rm -rf "${FAKE_MODULE}/tests" "${FAKE_MODULE}/modules"
   rm -rf vendor node_modules web/core
   rm -f phpcs.xml phpcs.xml.dist .phpcs.xml phpstan.neon phpstan.neon.dist \
@@ -196,6 +196,22 @@ _site_shims() {
   # injection or neutralising temp neon.
   assert_line "ARGS:analyse --autoload-file=${FAKE_BUILD}/current/vendor/autoload.php --configuration=/mnt/ddev_config/module-developer/config/phpstan.neon ${FAKE_BUILD}/current/${FAKE_MODULE}"
   refute_output --partial "/tmp/phpstan-"
+}
+
+@test "build: phpstan includes the module's baseline with the bundled config, and removes the temporary config" {
+  printf 'parameters:\n  ignoreErrors: []\n' > "${FAKE_MODULE}/phpstan-baseline.neon"
+  ddev mutagen sync >/dev/null 2>&1 || true
+  fake_build current
+  # The build's phpstan prints the config it was given.
+  ddev exec "printf '%s\n' '#!/usr/bin/env bash' 'for a in \"\$@\"; do case \"\$a\" in --configuration=*) echo \"CONFIG:\$a\"; cat \"\${a#--configuration=}\";; esac; done' > ${FAKE_BUILD}/current/vendor/bin/phpstan"
+  run in_container_run "${FAKE_MODULE}" "" variants run current phpstan
+  assert_success
+  assert_line --regexp "^CONFIG:--configuration=/tmp/phpstan-[A-Za-z0-9]+\.neon$"
+  assert_line "  - /mnt/ddev_config/module-developer/config/phpstan.neon"
+  assert_line "  - ${FAKE_BUILD}/current/${FAKE_MODULE}/phpstan-baseline.neon"
+  run ddev exec "ls /tmp | grep -c '^phpstan-' || true"
+  assert_output "0"
+  rm -f "${FAKE_MODULE}/phpstan-baseline.neon"
 }
 
 @test "build: phpstan uses the module's own phpstan.neon, found in the build's module folder" {

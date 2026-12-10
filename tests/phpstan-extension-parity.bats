@@ -145,6 +145,33 @@ NEON
   fi
 }
 
+@test "phpstan: the module's baseline is included after the bundled config, as CI's default config does" {
+  local m=web/modules/custom/clean_module
+  run ddev phpstan "${m}"
+  assert_success
+  refute_output --partial "phpstan-baseline.neon"
+
+  printf 'parameters:\n  ignoreErrors: []\n' > "${m}/phpstan-baseline.neon"
+  ddev mutagen sync >/dev/null 2>&1 || true
+  run ddev phpstan "${m}"
+  assert_success
+  assert_output --partial "  - /mnt/ddev_config/module-developer/config/phpstan.neon
+  - /var/www/html/${m}/phpstan-baseline.neon"
+  # From the module's directory too, and from a subdirectory of it.
+  run ddev exec "cd ${m}/src && bash /var/www/html/.ddev/commands/web/phpstan"
+  assert_output --partial "  - /var/www/html/${m}/phpstan-baseline.neon"
+
+  # _PHPSTAN_BASELINE_FILENAME in .gitlab-ci.yml names another file.
+  printf 'variables:\n  _PHPSTAN_BASELINE_FILENAME: my-baseline.neon\n' > "${m}/.gitlab-ci.yml"
+  ddev mutagen sync >/dev/null 2>&1 || true
+  run ddev phpstan "${m}"
+  refute_output --partial "phpstan-baseline.neon"
+  mv "${m}/phpstan-baseline.neon" "${m}/my-baseline.neon"
+  ddev mutagen sync >/dev/null 2>&1 || true
+  run ddev phpstan "${m}"
+  assert_output --partial "  - /var/www/html/${m}/my-baseline.neon"
+}
+
 @test "phpstan: nothing is neutralised without extension-installer" {
   install_strict_rules
   install_shipmonk modern

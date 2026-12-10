@@ -1671,7 +1671,7 @@ _line_of() {
   assert_output "0"
 }
 
-@test "prompt: never-built variants are asked about separately and default to No; y builds and runs them" {
+@test "prompt: never-built variants are asked about separately and default to No, remembered for a week with a note; y builds and runs them" {
   _tty_setup
   _ci_yml '  OPT_IN_TEST_NEXT_MINOR: "1"' '  OPT_IN_TEST_NEXT_MAJOR: "1"'
   _fake_build next-minor
@@ -1684,13 +1684,28 @@ _line_of() {
   assert_line "  next major · main-dev · PHP 8.5"
   assert_output --partial "Build and run them? [y/N]: "
   assert_output --partial "Variant builds after the lint checks: next minor"
+  assert_output --partial "Not asked again for 7 days. 'ddev variants build <variant>' builds one; the next 'ddev checks' runs it."
   assert_line "  ✓  PHPStan (next minor · 11.9.1 · PHP 8.3)"
-  assert_line "  -  PHPStan (next major · main-dev · PHP 8.5)  (not built)"
+  assert_line --regexp "^  -  PHPStan \(next major · main-dev · PHP 8\.5\)  \(not built, as answered; 'ddev variants build next-major' builds it; asked again from [0-9]{4}-[0-9]{2}-[0-9]{2}\)\$"
   run _installs
   assert_output "1"
 
-  # Only the never-built one is left; y builds it.
-  run _tty_checks 'y\n' ""
+  # The "no" is remembered: no question, and a note says how to build it.
+  run _tty_checks '' ""
+  assert_success
+  refute_output --partial "CI variant builds"
+  assert_line --regexp "^Not built, as answered; not asked about until the date given: next major · main-dev · PHP 8\.5 \([0-9]{4}-[0-9]{2}-[0-9]{2}\)\$"
+  assert_line "  To run them now: 'ddev variants build next-major', then 'ddev checks' again (or 'ddev checks --variants=next-major' to be asked)."
+  assert_line --regexp "^  -  PHPStan \(next major · main-dev · PHP 8\.5\)  \(not built, as answered; "
+
+  # A week later it is asked about again.
+  ddev exec "f=\$(find ${FAKE_DATA} -name '.next-major.declined') && echo \$((\$(cat \$f) - 7 * 86400 - 60)) > \$f"
+  run _tty_checks '\n' ""
+  assert_success
+  assert_output --partial "Build and run them? [y/N]: "
+
+  # Named in --variants, it is asked about anyway; y builds it and drops the record.
+  run _tty_checks 'y\n' "" --variants=next-major
   assert_success
   refute_output --partial "Stale builds:"
   refute_output --partial "[R]ebuild"
@@ -1699,6 +1714,8 @@ _line_of() {
   assert_line "  ✓  PHPStan (next major · 11.9.1 · PHP 8.5)"
   run _installs
   assert_output "2"
+  run ddev exec "find ${FAKE_DATA} -name '.next-major.declined'"
+  assert_output ""
 }
 
 @test "prompt: one answer each: skip the stale ones, build the never-built ones" {
@@ -1752,7 +1769,7 @@ _line_of() {
   assert_output --partial "── CI variant builds ──"
   assert_output --partial "Never built:"
   assert_line --partial "  previous minor · ~11.3.0 · PHP 8.3"
-  assert_line "  -  PHPUnit (previous minor · ~11.3.0 · PHP 8.3)  (not built)"
+  assert_line --partial "  -  PHPUnit (previous minor · ~11.3.0 · PHP 8.3)  (not built, as answered; "
 
   # With SKIP_PHPSTAN, a variant with a phpunit job is still asked about.
   _ci_yml '  OPT_IN_TEST_PREVIOUS_MINOR: "1"' '  SKIP_PHPSTAN: "1"'
@@ -1855,7 +1872,7 @@ _line_of() {
   assert_success
   assert_output --partial "Never built:"
   assert_line "  max PHP · ~11.0 · PHP 8.5"
-  assert_line "  -  PHPStan (max PHP · ~11.0 · PHP 8.5)  (not built)"
+  assert_line --partial "  -  PHPStan (max PHP · ~11.0 · PHP 8.5)  (not built, as answered; "
 }
 
 @test "age limit: a -dev build older than MODULE_DEVELOPER_DEV_BUILD_MAX_AGE days is stale; 0 turns it off; a release build doesn't age" {

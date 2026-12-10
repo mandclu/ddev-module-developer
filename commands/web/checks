@@ -410,6 +410,14 @@ _variant_builds() {
 # prompt acts as skip. Builds run after the site's lint checks
 # (_variant_rebuilds), so their results come first; the variant phpstan runs
 # follow them, with their summary lines after the site PHPStan line.
+#
+# A "no" to the never-built question is remembered for each of its variants
+# for VARIANT_DECLINE_DAYS days (Decisions: so a module opted in by upstream's
+# default isn't asked on every run), in <volume>/<module>/.<variant>.declined
+# (the epoch of the answer). Until then the variant isn't asked about, and a
+# note before the checks and its summary lines say how to build it. A
+# variant named in --variants is asked about anyway. Building it ("y", or
+# 'ddev variants build') makes the record irrelevant; "y" also removes it.
 
 # Whether checks runs <tool> against variant builds (drupal-cms: the Drupal
 # CMS job).
@@ -425,6 +433,28 @@ _variant_runs_tool() {
 # Unset: as its status says (fresh runs; the others are `-` lines).
 declare -A VARIANT_ACTION=()
 VARIANT_SKIP_WHY=""
+# Never-built variants not asked about because of an earlier "no": the date
+# they are asked about again (YYYY-MM-DD).
+declare -A VARIANT_DECLINED=()
+VARIANT_DECLINE_DAYS=7
+
+# The file that records a "no" for <variant>'s build of this module.
+_variant_declined_file() {
+  printf '%s/.%s.declined' "$(dirname "${VARIANT_DIR[${1}]}")" "${1}"
+}
+
+# Whether a "no" for <variant> is under VARIANT_DECLINE_DAYS days old; sets
+# VARIANT_DECLINED[<variant>] to the day it is asked about again.
+_variant_declined() {
+  local file at now
+  file="$(_variant_declined_file "${1}")"
+  [ -f "${file}" ] || return 1
+  at="$(head -n 1 "${file}" 2>/dev/null)"
+  [[ "${at}" =~ ^[0-9]+$ ]] || return 1
+  now="$(date +%s)"
+  [ $((now - at)) -lt $((VARIANT_DECLINE_DAYS * 86400)) ] || return 1
+  VARIANT_DECLINED["${1}"]="$(date -d "@$((at + VARIANT_DECLINE_DAYS * 86400))" +%Y-%m-%d)"
+}
 
 # The variants checks would run, in main.yml's order, as "<variant>\x1f<label>"
 # lines: opted in (or named in --variants), a job checks runs with no reason
@@ -443,16 +473,29 @@ _variants_wanted() {
 }
 
 _variant_prompt() {
-  local v label line answer mode="${STALE_BUILDS}" build_missing=0
-  local -a stale=() missing=() todo=()
+  local v label line answer file mode="${STALE_BUILDS}" build_missing=0 declined_no=0
+  local -a stale=() missing=() todo=() declined=()
   local -A labels=()
   while IFS=$'\x1f' read -r v label; do
     labels["${v}"]="${label}"
     case "${VARIANT_STATUS[${v}]:-not-built}" in
-      stale)     stale+=("${v}") ;;
-      not-built) missing+=("${v}") ;;
+      stale) stale+=("${v}") ;;
+      not-built)
+        if [ -z "${VARIANTS_NAMED[${v}]:-}" ] && _variant_declined "${v}"; then
+          declined+=("${v}")
+        else
+          missing+=("${v}")
+        fi
+        ;;
     esac
   done < <(_variants_wanted)
+  if [ "${#declined[@]}" -gt 0 ]; then
+    printf "Not built, as answered; not asked about until the date given: %s\n" \
+      "$(for v in "${declined[@]}"; do printf '%s (%s), ' "${labels[${v}]}" "${VARIANT_DECLINED[${v}]}"; done | sed 's/, $//')"
+    printf "  To run them now: 'ddev variants build %s', then 'ddev checks' again (or 'ddev checks --variants=%s' to be asked).\n" \
+      "$(printf '%s ' "${declined[@]}" | sed 's/ $//' | sed "s/ /' and 'ddev variants build /g")" \
+      "$(printf '%s,' "${declined[@]}" | sed 's/,$//')"
+  fi
   [ "${#stale[@]}" -gt 0 ] || [ "${#missing[@]}" -gt 0 ] || return 0
 
   if [ "${mode}" != "prompt" ]; then
@@ -495,9 +538,26 @@ _variant_prompt() {
         printf 'Build and run them? [y/N]: '
       } >&2
       if read -r answer; then
-        case "${answer,,}" in y | yes) build_missing=1 ;; esac
+        case "${answer,,}" in
+          y | yes) build_missing=1 ;;
+          *) declined_no=1 ;;
+        esac
       else
         printf '\n' >&2
+      fi
+      # A record that can't be written (the volume isn't writable) just
+      # means being asked again next time.
+      for v in "${missing[@]}"; do
+        file="$(_variant_declined_file "${v}")"
+        if [ "${build_missing}" = "1" ]; then
+          rm -f "${file}"
+        elif [ "${declined_no}" = "1" ] && mkdir -p "$(dirname "${file}")" 2>/dev/null &&
+          date +%s 2>/dev/null >"${file}"; then
+          VARIANT_DECLINED["${v}"]="$(date -d "+${VARIANT_DECLINE_DAYS} days" +%Y-%m-%d)"
+        fi
+      done
+      if [ "${declined_no}" = "1" ] && [ "${#VARIANT_DECLINED[@]}" -gt 0 ]; then
+        printf "Not asked again for %s days. 'ddev variants build <variant>' builds one; the next 'ddev checks' runs it.\n" "${VARIANT_DECLINE_DAYS}" >&2
       fi
     fi
   fi
@@ -929,7 +989,10 @@ _variant_jobs() {
             note="build failed${VARIANT_REASON[${v}]:+ — ${VARIANT_REASON[${v}]}}; see 'ddev variants list'"
             ;;
           building) note="being built right now" ;;
-          *)        note="not built" ;;
+          *)
+            note="not built"
+            [ -z "${VARIANT_DECLINED[${v}]:-}" ] || note="not built, as answered; 'ddev variants build ${v}' builds it; asked again from ${VARIANT_DECLINED[${v}]}"
+            ;;
         esac
       fi
     fi

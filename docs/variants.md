@@ -267,7 +267,15 @@ Variant builds after the lint checks: next minor, next major
 ```
 
 - One answer covers all the stale builds. **Rebuild** (Enter, `r`) rebuilds them, then runs them. **Use stale** (`u`) runs the stale builds as they are; their results are labelled `(stale build)`, as in `⚠  PHPStan (next minor · 11.5.0-dev · PHP 8.3) (stale build)  (warning — …)`, and count like any other result, with CI's `allow_failure` for the job. **Skip** (`s`) lists them as `-` lines: `(stale build — composer.json changed; skipped — as answered)`.
-- Never-built variants get their own question, which defaults to **No**. `y` builds them, then runs them. Otherwise they stay `(not built)`.
+- Never-built variants get their own question, which defaults to **No**. `y` builds them, then runs them.
+- A **No** (Enter, or anything but `y`) is remembered for a week, for each variant in the question, so a module that is opted in by the templates' default, as next minor is ahead of a minor release, isn't asked on every run. Until then those variants aren't asked about. Each run notes them before the first check, with the command that builds them:
+
+  ```
+  Not built, as answered; not asked about until the date given: next minor · 11.5.x-dev · PHP 8.3 (2026-12-17)
+    To run them now: 'ddev variants build next-minor', then 'ddev checks' again (or 'ddev checks --variants=next-minor' to be asked).
+  ```
+
+  and their summary lines say `(not built, as answered; 'ddev variants build next-minor' builds it; asked again from 2026-12-17)`. Naming a variant in `--variants` asks about it anyway. The answer is kept in the module-developer volume, so `ddev variants clean --everywhere --everything` forgets it.
 - Builds happen after the site's lint checks, so you see those results first. A build prints one summary line, and its Composer output goes to its `build.log`, as with [`--fresh-current`](checks.md#a-fresh-current-build---fresh-current). A build that fails is a `-` line with the reason (`(build failed — …)`), which doesn't change the exit code.
 - Only variants with a PHPStan or PHPUnit job `ddev checks` would run are listed. So the list leaves out variants that `SKIP_PHPSTAN` and `SKIP_PHPUNIT` together, or a reason in their line, stop; failed builds; and everything under `--no-variants`. Previous minor, which has only a PHPUnit job, is listed. `--variants=a,b` adds the named variants.
 - **Without a terminal** (in a script, a git hook, or with the output piped, as in `ddev checks | tee checks.log`), nothing is asked and stale builds are skipped: `(stale build — …; skipped — no terminal to ask on; --stale-builds=rebuild or --stale-builds=use runs it)`.

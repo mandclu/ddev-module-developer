@@ -362,7 +362,18 @@ network costs about 2s at most. A cached run adds about 0.15s.
   `no answer`, `no terminal to ask on; …`, or `STALE_BUILDS_FROM`, the
   setting). Not asked about, and unchanged: `failed`, `building`, and
   variants whose entries all have notes (`SKIP_PHPSTAN` and
-  `SKIP_PHPUNIT` together).
+  `SKIP_PHPUNIT` together). A read answer other than `y` to the second
+  question writes the epoch to `<volume>/<module>/.<variant>.declined`
+  (`_variant_declined_file`, beside the build; `mkdir -p`; a failed write
+  just means asking again) for each listed variant; `y` removes it; EOF
+  and no terminal write nothing. For `VARIANT_DECLINE_DAYS` (7) days
+  `_variant_declined` keeps a not-built variant out of the question
+  (unless it is in `VARIANTS_NAMED`) and sets `VARIANT_DECLINED[<v>]` to
+  the day it is asked again: a stdout note before the checks names them
+  with `ddev variants build <v>` and `--variants=<v>`, and `_variant_jobs`'
+  `-` lines say `not built, as answered; 'ddev variants build <v>' builds
+  it; asked again from <date>` (Decisions: the maintainer chose a week,
+  with a note on every run until the next ask).
 - **`--stale-builds=prompt|rebuild|use|skip` / `MODULE_DEVELOPER_STALE_BUILDS`**
   (default `prompt`). `rebuild`/`use`/`skip` answer the first question
   without asking, on a terminal or not; nothing answers the second, so a

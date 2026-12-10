@@ -153,10 +153,13 @@ ddev_module_developer_variant_dir() {
   printf '%s/%s/%s' "${DDEV_MODULE_DEVELOPER_DATA_DIR}" "${MDV_PROJECT_NAME}" "$1"
 }
 
-# Return 0 when <name> is a variant name.
+# Every build name: the composer variants, then the Drupal CMS job's build.
+DDEV_MODULE_DEVELOPER_BUILDS=("${DDEV_MODULE_DEVELOPER_VARIANTS[@]}" drupal-cms)
+
+# Return 0 when <name> is a build name (a variant, or drupal-cms).
 ddev_module_developer_is_variant() {
   local v
-  for v in "${DDEV_MODULE_DEVELOPER_VARIANTS[@]}"; do
+  for v in "${DDEV_MODULE_DEVELOPER_BUILDS[@]}"; do
     [ "${v}" = "$1" ] && return 0
   done
   return 1
@@ -166,6 +169,14 @@ ddev_module_developer_is_variant() {
 # ddev_module_developer_ci_versions_rows.
 _mdv_row() {
   local name job opted core php stability reason
+  if [ "$1" = "drupal-cms" ]; then
+    # Also MDV_ROW_TEMPLATE / _TEMPLATE_VERSION.
+    IFS=$'\t' read -r name job MDV_ROW_OPTED MDV_ROW_TEMPLATE MDV_ROW_TEMPLATE_VERSION MDV_ROW_PHP MDV_ROW_REASON \
+      < <(ddev_module_developer_ci_versions_dcms_row)
+    MDV_ROW_CORE="-"
+    MDV_ROW_STABILITY="-"
+    return 0
+  fi
   while IFS=$'\t' read -r name job opted core php stability reason; do
     if [ "${name}" = "$1" ]; then
       MDV_ROW_OPTED="${opted}"
@@ -226,6 +237,10 @@ _mdv_patches_input() {
 # Usage: _mdv_inputs <root> <variant>
 _mdv_inputs() {
   local root="$1" variant="$2" scripts="${DDEV_MODULE_DEVELOPER_SCRIPTS_DIR:-}" expand="" symlink=""
+  if [ "${variant}" = "drupal-cms" ]; then
+    _mdv_dcms_inputs "${root}"
+    return
+  fi
   if [ -n "${scripts}" ]; then
     expand="$(_mdv_sha "${scripts}/expand_composer_json.php")"
     symlink="$(_mdv_sha "${scripts}/symlink_project.php")"
@@ -278,14 +293,19 @@ _mdv_stale_reasons() {
 # (`11.5.x-dev`, `dev-main`, `^11@dev`). The limit is
 # MODULE_DEVELOPER_DEV_BUILD_MAX_AGE days (default 7; 0 turns it off; any
 # value that isn't a whole number counts as the default).
+#
+# A drupal-cms build always ages the same way: CI's Drupal CMS job installs
+# the latest drupal/recommended-project and site template every time.
 _mdv_dev_age_reason() {
   local stamp="$1" max="${MODULE_DEVELOPER_DEV_BUILD_MAX_AGE:-7}"
   [[ "${max}" =~ ^[0-9]+$ ]] || max=7
   max=$((10#${max}))
   [ "${max}" -gt 0 ] || return 0
   jq -r --argjson now "$(date +%s)" --argjson max "${max}" '
-    if (((.inputs.core // "") + " " + (.installed_core // "")) | test("-dev|dev-|@dev"))
-       and (.built_at | type) == "number" and ($now - .built_at) > ($max * 86400)
+    if (.built_at | type) != "number" or ($now - .built_at) <= ($max * 86400) then empty
+    elif .variant == "drupal-cms"
+    then "build is \((($now - .built_at) / 86400) | floor) days old (limit \($max), MODULE_DEVELOPER_DEV_BUILD_MAX_AGE; CI installs the latest releases)"
+    elif (((.inputs.core // "") + " " + (.installed_core // "")) | test("-dev|dev-|@dev"))
     then "-dev build is \((($now - .built_at) / 86400) | floor) days old (limit \($max), MODULE_DEVELOPER_DEV_BUILD_MAX_AGE)"
     else empty end' "${stamp}" 2>/dev/null
 }
@@ -296,6 +316,8 @@ _mdv_dev_age_reason() {
 #   MDV_REASON       why stale / failed
 #   MDV_INSTALLED    installed drupal/core version, or blank
 #   MDV_TIME         epoch of the build (or of the failed attempt), or blank
+#   MDV_FAILED_STEP  the step a failed build stopped at ("preflight" when it
+#                    couldn't start, "interrupted"), or blank
 #
 # <dir> defaults to the variant's build directory for the current module.
 #
@@ -308,6 +330,7 @@ ddev_module_developer_variant_status() {
   MDV_REASON=""
   MDV_INSTALLED=""
   MDV_TIME=""
+  MDV_FAILED_STEP=""
   [ -f "${stamp}" ] || return 0
 
   status="$(jq -r '.status // ""' "${stamp}" 2>/dev/null)"
@@ -316,7 +339,11 @@ ddev_module_developer_variant_status() {
   case "${status}" in
     built)
       inputs="$(jq -c '.inputs' "${stamp}" 2>/dev/null)"
-      MDV_REASON="$(_mdv_stale_reasons "${inputs}" "$(_mdv_inputs "${root}" "${variant}")" 2>/dev/null)"
+      if [ "${variant}" = "drupal-cms" ]; then
+        MDV_REASON="$(_mdv_dcms_stale_reasons "${inputs}" "$(_mdv_inputs "${root}" "${variant}")" 2>/dev/null)"
+      else
+        MDV_REASON="$(_mdv_stale_reasons "${inputs}" "$(_mdv_inputs "${root}" "${variant}")" 2>/dev/null)"
+      fi
       age="$(_mdv_dev_age_reason "${stamp}")"
       [ -z "${age}" ] || MDV_REASON="${MDV_REASON:+${MDV_REASON}; }${age}"
       if [ -n "${MDV_REASON}" ]; then MDV_STATUS="stale"; else MDV_STATUS="fresh"; fi
@@ -328,11 +355,13 @@ ddev_module_developer_variant_status() {
       else
         MDV_STATUS="failed"
         MDV_REASON="interrupted"
+        MDV_FAILED_STEP="interrupted"
       fi
       ;;
     *)
       MDV_STATUS="failed"
       MDV_REASON="$(jq -r '.error // ""' "${stamp}" 2>/dev/null)"
+      MDV_FAILED_STEP="$(jq -r '.failed_step // ""' "${stamp}" 2>/dev/null)"
       ;;
   esac
 }
@@ -560,6 +589,14 @@ _mdv_build_steps() {
   touch "${MDV_DIR}/${core_rel}/.env"
 }
 
+# Remove a build directory. Drupal's installer leaves a drupal-cms build's
+# web/sites/default read-only, so everything is made writable first.
+_mdv_rm_build() {
+  [ -e "$1" ] || return 0
+  chmod -R u+w "$1" 2>/dev/null
+  rm -rf "$1"
+}
+
 # Remove what a build leaves behind on any exit path.
 _mdv_cleanup() {
   [ -n "${MDV_DIR:-}" ] && rm -rf "${MDV_META}/tmp" "${MDV_DIR}/expand_composer_json.php" "${MDV_DIR}/symlink_project.php" \
@@ -599,11 +636,19 @@ ddev_module_developer_variant_build() {
   _mdv_row "${variant}"
   case "${MDV_ROW_REASON}" in
     "upstream versions unavailable") block="the CI versions are unknown: $(ddev_module_developer_ci_versions_source)" ;;
-    CORE_*" is blank" | "DRUPAL_CORE is blank" | "PHP_VERSION is blank") block="${MDV_ROW_REASON}, so CI has nothing to build" ;;
+    CORE_*" is blank" | "DRUPAL_CORE is blank" | "PHP_VERSION is blank" | "SITE_TEMPLATE is blank") block="${MDV_ROW_REASON}, so CI has nothing to build" ;;
     "PHP "*" not in image") block="${MDV_ROW_REASON}: the web container has no php${MDV_ROW_PHP}" ;;
     "CORE_PHP_MAX equals"*) note="CI doesn't run this variant: ${MDV_ROW_REASON}" ;;
   esac
-  if [ -z "${block}" ] && ! ddev_module_developer_ci_versions_scripts; then
+  if [ "${variant}" = "drupal-cms" ]; then
+    # The job needs a composer.json with name and type; site-templates.ci.yml
+    # is only checked against the copy mirrored here, never required.
+    [ -n "${block}" ] || block="$(_mdv_dcms_package_problem "${root}")"
+    if [ -z "${block}" ]; then
+      ddev_module_developer_ci_versions_dcms >/dev/null 2>&1 || true
+      note="$(ddev_module_developer_ci_versions_dcms_note)"
+    fi
+  elif [ -z "${block}" ] && ! ddev_module_developer_ci_versions_scripts; then
     block="the upstream build scripts are unavailable: ${DDEV_MODULE_DEVELOPER_SCRIPTS_NOTE}"
   fi
   MDV_INPUTS="$(_mdv_inputs "${root}" "${variant}")"
@@ -612,7 +657,7 @@ ddev_module_developer_variant_build() {
     echo "Can't build ${variant} for ${MDV_PROJECT_NAME}: ${block}" >&2
     # Record the failure, unless that would hide an existing build.
     if [ ! -f "${MDV_META}/stamp.json" ] || [ "$(jq -r '.status' "${MDV_META}/stamp.json" 2>/dev/null)" != "built" ]; then
-      rm -rf "${MDV_DIR}"
+      _mdv_rm_build "${MDV_DIR}"
       _mdv_write_stamp "${MDV_DIR}" failed "$(jq -n --arg e "${block}" '{error: $e, failed_step: "preflight"}')"
     else
       echo "The existing build is left as it was." >&2
@@ -643,21 +688,37 @@ ddev_module_developer_variant_build() {
   mapfile -t MDV_ENV < <(_mdv_composer_env "${variant}" "${MDV_META}/composer-home")
 
   echo "Building ${variant} for ${MDV_PROJECT_NAME}"
-  echo "  Drupal core ${MDV_ROW_CORE}, PHP ${MDV_ROW_PHP} ($(command -v "${MDV_PHP_BIN}")), stability ${MDV_ROW_STABILITY}"
-  echo "  Templates ${DDEV_MODULE_DEVELOPER_TEMPLATES_REPO} @ ${DDEV_MODULE_DEVELOPER_TEMPLATES_REF} (scripts ${DDEV_MODULE_DEVELOPER_SCRIPTS_STATUS})"
+  if [ "${variant}" = "drupal-cms" ]; then
+    # CI's job has no terminal, so Composer never asks.
+    MDV_ENV+=(COMPOSER_NO_INTERACTION=1)
+    echo "  CI's 'Drupal CMS' job: site template ${MDV_ROW_TEMPLATE}:${MDV_ROW_TEMPLATE_VERSION}, PHP ${MDV_ROW_PHP} ($(command -v "${MDV_PHP_BIN}"))"
+    echo "  Steps of drupal_cms's site-templates.ci.yml ${_MD_DCMS_MIRRORED_REF}; the templates include drupal_cms ${DDEV_MODULE_DEVELOPER_DCMS_REF:-?} (${DDEV_MODULE_DEVELOPER_DCMS_STATUS:-unknown})"
+  else
+    echo "  Drupal core ${MDV_ROW_CORE}, PHP ${MDV_ROW_PHP} ($(command -v "${MDV_PHP_BIN}")), stability ${MDV_ROW_STABILITY}"
+    echo "  Templates ${DDEV_MODULE_DEVELOPER_TEMPLATES_REPO} @ ${DDEV_MODULE_DEVELOPER_TEMPLATES_REF} (scripts ${DDEV_MODULE_DEVELOPER_SCRIPTS_STATUS})"
+  fi
   echo "  Into ${MDV_DIR}"
   [ -z "${note}" ] || echo "  Note: ${note}"
 
-  rm -rf "${MDV_DIR}"
+  _mdv_rm_build "${MDV_DIR}"
   mkdir -p "${MDV_META}/tmp" "${MDV_META}/composer-home"
   _mdv_write_stamp "${MDV_DIR}" building '{}'
   : > "${MDV_META}/result"
 
   trap '_mdv_write_stamp "${MDV_DIR}" failed "{\"error\": \"interrupted\", \"failed_step\": \"interrupted\"}"; _mdv_cleanup; exit 130' INT TERM
-  ( _mdv_build_steps "${root}" "${variant}" ) 2>&1 | tee "${MDV_META}/build.log"
+  if [ "${variant}" = "drupal-cms" ]; then
+    ( _mdv_dcms_build_steps "${root}" ) 2>&1 | tee "${MDV_META}/build.log"
+  else
+    ( _mdv_build_steps "${root}" "${variant}" ) 2>&1 | tee "${MDV_META}/build.log"
+  fi
   rc="${PIPESTATUS[0]}"
   trap - INT TERM
 
+  if [ "${rc}" -eq 0 ] && [ "${variant}" = "drupal-cms" ]; then
+    _mdv_dcms_built "${note}"
+    exec {fd}>&-
+    return 0
+  fi
   if [ "${rc}" -eq 0 ]; then
     local installed core_ref drush
     installed="$(sed -n 's/^installed_core=//p' "${MDV_META}/result")"
@@ -704,6 +765,7 @@ ddev_module_developer_variant_clean() {
   lock="${dir%/*}/.${variant}.lock"
   if [ ! -e "${dir}" ]; then
     echo "No ${variant} build for ${MDV_PROJECT_NAME}; nothing to remove."
+    [ "${variant}" = "drupal-cms" ] && return 0
     ddev_module_developer_variant_db_drop "$(ddev_module_developer_variant_db_name "${MDV_PROJECT_NAME}" "${variant}")"
     return 0
   fi
@@ -712,9 +774,11 @@ ddev_module_developer_variant_clean() {
     return 1
   fi
   size="$(_mdv_size "${dir}")"
-  rm -rf "${dir}" "${lock}"
+  _mdv_rm_build "${dir}"
+  rm -f "${lock}"
   rmdir "${dir%/*}" 2>/dev/null
   echo "Removed the ${variant} build for ${MDV_PROJECT_NAME} (${size})."
+  [ "${variant}" = "drupal-cms" ] && return 0
   ddev_module_developer_variant_db_drop "$(ddev_module_developer_variant_db_name "${MDV_PROJECT_NAME}" "${variant}")"
 }
 
@@ -727,13 +791,13 @@ ddev_module_developer_variant_clean_module() {
     dbs+=("$(ddev_module_developer_variant_db_name "${MDV_PROJECT_NAME}" "${v}")")
   done
   mdir="${DDEV_MODULE_DEVELOPER_DATA_DIR}/${MDV_PROJECT_NAME}"
-  for v in "${DDEV_MODULE_DEVELOPER_VARIANTS[@]}"; do
+  for v in "${DDEV_MODULE_DEVELOPER_BUILDS[@]}"; do
     if [ -f "${mdir}/.${v}.lock" ] && ! flock -n "${mdir}/.${v}.lock" true 2>/dev/null; then
       echo "A build of ${v} for ${MDV_PROJECT_NAME} is running; stop it first." >&2
       return 1
     fi
   done
-  for v in "${DDEV_MODULE_DEVELOPER_VARIANTS[@]}"; do
+  for v in "${DDEV_MODULE_DEVELOPER_BUILDS[@]}"; do
     [ -e "${mdir}/${v}" ] && n=$(( n + 1 ))
   done
   if [ "${n}" -eq 0 ]; then
@@ -742,8 +806,9 @@ ddev_module_developer_variant_clean_module() {
     return 0
   fi
   size="$(_mdv_size "${mdir}")"
-  for v in "${DDEV_MODULE_DEVELOPER_VARIANTS[@]}"; do
-    rm -rf "${mdir:?}/${v}" "${mdir}/.${v}.lock"
+  for v in "${DDEV_MODULE_DEVELOPER_BUILDS[@]}"; do
+    _mdv_rm_build "${mdir:?}/${v}"
+    rm -f "${mdir}/.${v}.lock"
   done
   # A module named "cache" shares its directory with the upstream cache.
   rmdir "${mdir}" 2>/dev/null
@@ -759,7 +824,7 @@ ddev_module_developer_variants_clean_everywhere() {
   [ -d "${data}" ] || { echo "The module-developer volume isn't mounted at ${data}." >&2; return 1; }
   for m in "${data}"/*/; do
     m="${m%/}"
-    for v in "${DDEV_MODULE_DEVELOPER_VARIANTS[@]}"; do
+    for v in "${DDEV_MODULE_DEVELOPER_BUILDS[@]}"; do
       if [ -f "${m}/.${v}.lock" ] && ! flock -n "${m}/.${v}.lock" true 2>/dev/null; then
         echo "A build of ${v} for ${m##*/} is running; stop it first." >&2
         return 1
@@ -767,6 +832,7 @@ ddev_module_developer_variants_clean_everywhere() {
     done
   done
   size="$(_mdv_size "${data}")"
+  chmod -R u+w "${data}"/*/drupal-cms 2>/dev/null
   if [ "${everything}" = "1" ]; then
     find "${data}" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
     echo "Emptied the module-developer volume: every build of every module and the upstream cache (${size})."
@@ -776,9 +842,9 @@ ddev_module_developer_variants_clean_everywhere() {
   for m in "${data}"/*/; do
     m="${m%/}"
     found=""
-    for v in "${DDEV_MODULE_DEVELOPER_VARIANTS[@]}"; do
+    for v in "${DDEV_MODULE_DEVELOPER_BUILDS[@]}"; do
       if [ -e "${m}/${v}" ]; then
-        rm -rf "${m:?}/${v}"
+        _mdv_rm_build "${m:?}/${v}"
         n=$(( n + 1 ))
         found=1
       fi
@@ -830,7 +896,7 @@ ddev_module_developer_variant_copy() {
   fi
   dest_root="${copies}/${MDV_PROJECT_NAME}/${variant}"
   if [ -n "${rel}" ]; then dest="${dest_root}/${rel}"; else dest="${dest_root}"; fi
-  rm -rf "${dest}"
+  _mdv_rm_build "${dest}"
   mkdir -p "${dest%/*}"
   if [ -n "${rel}" ]; then
     cp -a "${abs}" "${dest}" || return 1
@@ -876,6 +942,12 @@ ddev_module_developer_variant_shell() {
   if [ -n "${php}" ] && command -v "php${php}" >/dev/null 2>&1; then
     ln -sfn "$(command -v "php${php}")" "${bin}/php"
   fi
+  # A drupal-cms build's Drupal project is in drupal/, as in CI's job.
+  local where="The module is in ${MDV_PROJECT_FOLDER}."
+  if [ "${variant}" = "drupal-cms" ] && [ -d "${dir}/drupal" ]; then
+    where="The module is linked at $(jq -r '"web/" + (if .package_type == "drupal-recipe" then "../recipes" elif .package_type == "drupal-theme" then "themes/contrib" else "modules/contrib" end) + "/" + (.extension // "?")' "${meta}/stamp.json" 2>/dev/null)."
+    dir="${dir}/drupal"
+  fi
   cd "${dir}" || return 1
   # DDEV's BASH_ENV (non-interactive shells) and ~/.bashrc rebuild PATH, so
   # the build's PATH is set in an rc file read after them, in both modes.
@@ -892,7 +964,7 @@ export DDEV_MODULE_DEVELOPER_VARIANT="${variant}"
 RC
   if [ -t 0 ]; then
     echo "Shell in the ${variant} build of ${MDV_PROJECT_NAME} (${dir})."
-    echo "php is php${php:-?}; vendor/bin is on PATH. The module is in ${MDV_PROJECT_FOLDER}. 'exit' to leave."
+    echo "php is php${php:-?}; vendor/bin is on PATH. ${where} 'exit' to leave."
     exec bash --rcfile "${meta}/shellrc" -i
   fi
   BASH_ENV="${meta}/shellrc" exec bash -s
@@ -939,6 +1011,10 @@ ddev_module_developer_variant_use() {
   folder="$(jq -r '.inputs.project_folder // ""' "${stamp}" 2>/dev/null)"
   web="$(jq -r '.inputs.web_root // ""' "${stamp}" 2>/dev/null)"
   php="$(jq -r '.inputs.php // ""' "${stamp}" 2>/dev/null)"
+  if [ "${variant}" = "drupal-cms" ]; then
+    echo "MODULE_DEVELOPER_DRUPAL_ROOT is the drupal-cms build, which CI runs no parallel-lint, phpstan or phpunit job against. Use 'ddev variants run drupal-cms'." >&2
+    return 1
+  fi
   if [ -z "${variant}" ] || [ -z "${source}" ] || [ -z "${folder}" ]; then
     echo "${stamp} is incomplete. Rebuild with 'ddev variants build <variant> --force'." >&2
     return 1
@@ -1444,4 +1520,412 @@ ddev_module_developer_variant_amend_restore() {
     _MDV_AMEND_FD=""
   fi
   return "${rc}"
+}
+
+# ---------------------------------------------------------------------------
+# The Drupal CMS job: `ddev variants build drupal-cms` and `run drupal-cms`
+# ---------------------------------------------------------------------------
+#
+# CI's `Drupal CMS` job (main.yml @ 36d594cc) runs `.cms-site-template-base`
+# from drupal_cms's site-templates.ci.yml, which main.yml includes at a
+# pinned drupal_cms tag. Its steps are mirrored here as read at tag 2.2.10
+# (_MD_DCMS_MIRRORED_REF); ddev_module_developer_ci_versions_dcms_note says
+# when the file main.yml includes now differs. The job is one script; here
+# it is split in two:
+#
+#   build (`ddev variants build drupal-cms`): the composer steps.
+#     test -f composer.json
+#     mv ./* $PACKAGE_DIR                    the module's top-level entries,
+#                                            dotfiles left out, linked into
+#                                            <build>/package (as other builds
+#                                            link them; gitignored ones left
+#                                            out too, as a clone has none)
+#     composer create-project drupal/recommended-project drupal --no-install
+#     composer repository add $EXTENSION_NAME path $PACKAGE_DIR
+#     composer require --no-install "$PACKAGE_NAME:@dev" \
+#       "$SITE_TEMPLATE:${SITE_TEMPLATE_VERSION:-@stable}" drush/drush
+#     composer remove --no-update drupal/core-recipe-unpack
+#     composer install
+#   run (`ddev variants run drupal-cms`, and checks' Drupal CMS line): the
+#   rest, on a fresh web/sites/default each time, so changes to the module
+#   are tested without a rebuild.
+#     drush site:install --db-url=sqlite://localhost/db.sqlite --yes \
+#       ../recipes/<template>
+#     drush pm:enable | theme:install | recipe, by the package type
+#     drush serve 8888 &; sleep 2           here: a random port, waited for
+#     curl --fail --location each of ${PAGES:-"/" "/user/login"}
+#
+# Every command runs with php${V} (PHP_VERSION as the job sees it) first on
+# PATH as `php`, so `#!/usr/bin/env php` scripts and drush serve's `php -S`
+# use CI's PHP, not the web container's. Layout of the build:
+#   <build>/package/          CI's $PACKAGE_DIR
+#   <build>/drupal/           the Drupal project
+#   <build>/.module-developer/  stamp.json, build.log, composer-home/, bin/php,
+#                               sites-default/ (web/sites/default as built),
+#                               run.lock, drush-serve.log
+
+# Print why the module at <root> can't be a Drupal CMS job package, or
+# nothing: the job needs a composer.json with `name` and `type`.
+_mdv_dcms_package_problem() {
+  local root="$1" name type
+  if [ ! -f "${root}/composer.json" ]; then
+    printf "the module has no composer.json, which CI's Drupal CMS job needs ('test -f composer.json' fails)"
+    return 0
+  fi
+  name="$(jq -r '.name // empty' "${root}/composer.json" 2>/dev/null)"
+  type="$(jq -r '.type // empty' "${root}/composer.json" 2>/dev/null)"
+  if [ -z "${name}" ] || [ -z "${type}" ]; then
+    printf "the module's composer.json has no %s, which CI's Drupal CMS job needs" \
+      "$( [ -n "${name}" ] || printf 'name'; [ -n "${name}${type}" ] || printf ' or '; [ -n "${type}" ] || printf 'type')"
+  fi
+}
+
+# Print the module's top-level entries `mv ./*` would move: those of a clone
+# (see _mdv_project_files) less dotfiles and _MDV_ROOT_SKIP.
+_mdv_dcms_package_files() {
+  local e
+  while IFS= read -r e; do
+    case "${e}" in "" | .*) continue ;; esac
+    case " ${_MDV_ROOT_SKIP[*]} " in *" ${e} "*) continue ;; esac
+    printf '%s\n' "${e}"
+  done < <(_mdv_project_files "$1")
+}
+
+# The COMPOSER_* CI variables the job sees, as sorted NAME=value lines (not
+# COMPOSER_HOME / COMPOSER_AUTH, which are local).
+_mdv_dcms_composer_vars() {
+  _mdv_composer_env drupal-cms /x | grep -v -e '^COMPOSER_HOME=' -e '^COMPOSER_AUTH=' | sort
+}
+
+# Print the drupal-cms build's inputs for the module at <root> as a JSON
+# object (see _mdv_inputs).
+_mdv_dcms_inputs() {
+  local root="$1" version
+  version="$(ddev_module_developer_ci_versions_var drupal-cms SITE_TEMPLATE_VERSION)"
+  jq -n -c \
+    --arg source "${root#"${DDEV_APPROOT}"/}" \
+    --arg composer_json "$(_mdv_sha "${root}/composer.json")" \
+    --arg files "$(_mdv_dcms_package_files "${root}" | sha256sum | cut -d' ' -f1)" \
+    --arg template "$(ddev_module_developer_ci_versions_var drupal-cms SITE_TEMPLATE)" \
+    --arg template_version "${version:-@stable}" \
+    --arg php "$(ddev_module_developer_ci_versions_var drupal-cms PHP_VERSION)" \
+    --arg composer_vars "$(_mdv_dcms_composer_vars | sha256sum | cut -d' ' -f1)" \
+    '$ARGS.named'
+}
+
+# Print why a drupal-cms build with <old> inputs is stale against <new>.
+_mdv_dcms_stale_reasons() {
+  jq -n -r --argjson old "$1" --argjson new "$2" '
+    def show: if . == "" or . == null then "-" else . end;
+    [
+      (if $old.source != $new.source then "built from " + ($old.source | show) else empty end),
+      (if $old.composer_json != $new.composer_json then "composer.json changed" else empty end),
+      (if $old.files != $new.files then "the module'"'"'s top-level files changed" else empty end),
+      (if $old.template != $new.template then "site template " + ($old.template | show) + " → " + ($new.template | show) else empty end),
+      (if $old.template_version != $new.template_version then "site template version " + ($old.template_version | show) + " → " + ($new.template_version | show) else empty end),
+      (if $old.php != $new.php then "PHP " + ($old.php | show) + " → " + ($new.php | show) else empty end),
+      (if $old.composer_vars != $new.composer_vars then "COMPOSER_* variables changed" else empty end)
+    ] | join("; ")'
+}
+
+# Print why the failed drupal-cms build at <dir> (of the module at <root>)
+# is worth trying again: what changed in its inputs since the attempt, and
+# its age past MODULE_DEVELOPER_DEV_BUILD_MAX_AGE. Nothing when neither, or
+# when the build didn't fail in one of CI's steps.
+#
+# Usage: ddev_module_developer_dcms_failed_changes <root> <dir>
+ddev_module_developer_dcms_failed_changes() {
+  local root="$1" stamp="$2/.module-developer/stamp.json" inputs reasons age
+  [ "$(jq -r '.status // ""' "${stamp}" 2>/dev/null)" = "failed" ] || return 0
+  case "$(jq -r '.failed_step // ""' "${stamp}" 2>/dev/null)" in "" | preflight | interrupted) return 0 ;; esac
+  inputs="$(jq -c '.inputs' "${stamp}" 2>/dev/null)"
+  reasons="$(_mdv_dcms_stale_reasons "${inputs}" "$(_mdv_dcms_inputs "${root}")" 2>/dev/null)"
+  age="$(_mdv_dev_age_reason <(jq '. + {built_at: .started_at}' "${stamp}" 2>/dev/null))"
+  [ -z "${age}" ] || reasons="${reasons:+${reasons}; }${age}"
+  printf '%s' "${reasons}"
+}
+
+# Composer for the drupal-cms build, from <dir>, with php${V} first on PATH.
+_mdv_dcms_composer() {
+  local dir="$1"
+  shift
+  (cd "${dir}" && env -u COMPOSER -u BASH_ENV "${MDV_ENV[@]}" PATH="${MDV_META}/bin:${PATH}" \
+    "${MDV_PHP_BIN}" "${MDV_COMPOSER}" "$@")
+}
+
+# The build steps (see above), run in a subshell with output to the build
+# log, as _mdv_build_steps. Writes installed_core, installed_template,
+# extension and package_type to ${MDV_META}/result.
+_mdv_dcms_build_steps() {
+  local root="$1" pkg="${MDV_DIR}/package" proj="${MDV_DIR}/drupal" e name ext type template version tver installed
+  set -o pipefail
+  template="${MDV_ROW_TEMPLATE}"
+  version="${MDV_ROW_TEMPLATE_VERSION}"
+  mkdir -p "${MDV_META}/bin" && ln -sfn "$(command -v "${MDV_PHP_BIN}")" "${MDV_META}/bin/php" \
+    || _mdv_fail "could not link php${MDV_ROW_PHP} as php"
+
+  _mdv_step "Linking the module into the package directory (CI: mv ./* \$PACKAGE_DIR)"
+  mkdir -p "${pkg}" || _mdv_fail "could not create ${pkg}"
+  while IFS= read -r e; do
+    ln -s "$(_mdv_relpath "${root}/${e}" "${pkg}")" "${pkg}/${e}" || _mdv_fail "could not link ${e}"
+  done < <(_mdv_dcms_package_files "${root}")
+  ls "${pkg}"
+
+  _mdv_step "composer create-project drupal/recommended-project drupal --no-install"
+  _mdv_dcms_composer "${MDV_DIR}" create-project drupal/recommended-project drupal --no-install \
+    || _mdv_fail "composer create-project drupal/recommended-project failed"
+
+  name="$(_mdv_dcms_composer "${proj}" config name --working-dir="${pkg}" 2>/dev/null | tail -n 1)"
+  [ -n "${name}" ] || _mdv_fail "composer config name found no package name in the module's composer.json"
+  ext="${name##*/}"
+  type="$(_mdv_dcms_composer "${proj}" config type --working-dir="${pkg}" 2>/dev/null | tail -n 1)"
+  [ -n "${type}" ] || _mdv_fail "composer config type found no package type in the module's composer.json"
+
+  _mdv_step "composer repository add ${ext} path \$PACKAGE_DIR"
+  _mdv_dcms_composer "${proj}" repository add "${ext}" path "${pkg}" \
+    || _mdv_fail "composer repository add failed"
+
+  _mdv_step "composer require --no-install ${name}:@dev ${template}:${version} drush/drush"
+  _mdv_dcms_composer "${proj}" require --no-install "${name}:@dev" "${template}:${version}" drush/drush \
+    || _mdv_fail "composer require failed: ${name}, ${template}:${version} and drush/drush can't be installed together (see the log)"
+  _mdv_step "composer remove --no-update drupal/core-recipe-unpack"
+  _mdv_dcms_composer "${proj}" remove --no-update drupal/core-recipe-unpack \
+    || _mdv_fail "composer remove drupal/core-recipe-unpack failed"
+  _mdv_step "composer install"
+  _mdv_dcms_composer "${proj}" install || _mdv_fail "composer install failed (see the log)"
+
+  tver="$(_mdv_dcms_composer "${proj}" show "${template}" --format=json 2>/dev/null | jq -r '.versions[0] // empty')"
+  echo "${template} version ${tver}"
+  installed="$("${MDV_PHP_BIN}" -r 'include $argv[1]; echo \Drupal::VERSION;' "${proj}/vendor/autoload.php" 2>/dev/null | tail -n 1)"
+  echo "Drupal core ${installed}"
+
+  # Each run starts from web/sites/default as it is now.
+  rm -rf "${MDV_META}/sites-default"
+  cp -a "${proj}/web/sites/default" "${MDV_META}/sites-default" \
+    || _mdv_fail "could not keep a copy of web/sites/default"
+  printf 'installed_core=%s\ninstalled_template=%s\nextension=%s\npackage_type=%s\n' \
+    "${installed}" "${tver}" "${ext}" "${type}" >> "${MDV_META}/result"
+}
+
+# Record a successful drupal-cms build (from ddev_module_developer_variant_build,
+# which holds the lock), with <note> from the site-templates.ci.yml check.
+_mdv_dcms_built() {
+  local note="$1" installed template ext type
+  installed="$(sed -n 's/^installed_core=//p' "${MDV_META}/result")"
+  template="$(sed -n 's/^installed_template=//p' "${MDV_META}/result")"
+  ext="$(sed -n 's/^extension=//p' "${MDV_META}/result")"
+  type="$(sed -n 's/^package_type=//p' "${MDV_META}/result")"
+  _mdv_write_stamp "${MDV_DIR}" built "$(jq -n --arg i "${installed}" --arg t "${template}" --arg e "${ext}" \
+    --arg y "${type}" --arg r "${DDEV_MODULE_DEVELOPER_DCMS_REF}" --arg s "${DDEV_MODULE_DEVELOPER_DCMS_SHA}" \
+    --arg p "$(command -v "${MDV_PHP_BIN}")" --argjson now "$(date +%s)" \
+    '{installed_core: $i, installed_template: $t, extension: $e, package_type: $y,
+      drupal_cms_ref: $r, site_templates_sha: $s, php_binary: $p, built_at: $now}')"
+  _mdv_cleanup
+  echo ""
+  echo "Built drupal-cms for ${MDV_PROJECT_NAME}: ${MDV_ROW_TEMPLATE} ${template}, Drupal ${installed}, PHP ${MDV_ROW_PHP}."
+  [ -z "${note}" ] || echo "Note: ${note}"
+  echo "Run CI's checks on it with 'ddev variants run drupal-cms'."
+}
+
+# --- run --------------------------------------------------------------------
+
+_MDV_DCMS_SERVER=""     # the server's process group (drush serve)
+_MDV_DCMS_WATCHDOG=""   # kills it when the run is SIGKILLed
+_MDV_DCMS_RUN_FD=""
+
+# Stop the server and the watchdog; release the run lock.
+_mdv_dcms_run_cleanup() {
+  local i
+  if [ -n "${_MDV_DCMS_WATCHDOG}" ]; then
+    kill "${_MDV_DCMS_WATCHDOG}" 2>/dev/null
+    wait "${_MDV_DCMS_WATCHDOG}" 2>/dev/null
+    _MDV_DCMS_WATCHDOG=""
+  fi
+  if [ -n "${_MDV_DCMS_SERVER}" ]; then
+    kill -TERM -- "-${_MDV_DCMS_SERVER}" 2>/dev/null
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+      kill -0 -- "-${_MDV_DCMS_SERVER}" 2>/dev/null || break
+      sleep 0.2
+    done
+    kill -KILL -- "-${_MDV_DCMS_SERVER}" 2>/dev/null
+    wait "${_MDV_DCMS_SERVER}" 2>/dev/null
+    _MDV_DCMS_SERVER=""
+  fi
+  if [ -n "${_MDV_DCMS_RUN_FD}" ]; then
+    exec {_MDV_DCMS_RUN_FD}>&-
+    _MDV_DCMS_RUN_FD=""
+  fi
+}
+
+# Start `drush serve 127.0.0.1:<port>` in its own process group, from the
+# Drupal project, on a random port in 20000-29999 (retried when it's taken),
+# and wait until it answers (30s at most). Sets _MDV_DCMS_PORT. Returns 1
+# when it doesn't come up. Its output goes to <log>.
+_mdv_dcms_serve() {
+  local log="$1" tries port i code
+  for tries in 1 2 3 4 5 6 7 8 9 10; do
+    port=$(( 20000 + RANDOM % 10000 ))
+    # Someone else's server on the port would answer for ours.
+    code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "http://127.0.0.1:${port}/" 2>/dev/null)"
+    [ "${code}" = "000" ] || continue
+    # A background job of a non-interactive shell is in this shell's process
+    # group, so setsid makes it a group leader without forking: $! is the
+    # group to kill.
+    setsid "${MDV_PHP_BIN}" "${MDV_COMPOSER}" exec drush -- serve "127.0.0.1:${port}" >> "${log}" 2>&1 < /dev/null &
+    _MDV_DCMS_SERVER=$!
+    # When this shell is killed outright no trap runs; the watchdog then
+    # stops the server (a pdeathsig wouldn't reach drush's php -S child).
+    ( trap - INT TERM; while kill -0 "$$" 2>/dev/null; do sleep 1; done; kill -TERM -- "-${_MDV_DCMS_SERVER}" 2>/dev/null ) &
+    _MDV_DCMS_WATCHDOG=$!
+    for i in $(seq 1 60); do
+      if ! kill -0 "${_MDV_DCMS_SERVER}" 2>/dev/null; then
+        break
+      fi
+      code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "http://127.0.0.1:${port}/" 2>/dev/null)"
+      if [ "${code}" != "000" ]; then
+        _MDV_DCMS_PORT="${port}"
+        return 0
+      fi
+      sleep 0.5
+    done
+    if kill -0 "${_MDV_DCMS_SERVER}" 2>/dev/null; then
+      _mdv_dcms_run_cleanup_server
+      echo "drush serve didn't answer on port ${port} within 30s; its output is in ${log}." >&2
+      return 1
+    fi
+    _mdv_dcms_run_cleanup_server
+    # Exited at once: most likely the port was taken. Try another, unless
+    # it says something else.
+    grep -qiE 'address already in use|failed to listen' "${log}" 2>/dev/null || break
+  done
+  echo "drush serve didn't start; its output is in ${log}:" >&2
+  tail -n 20 "${log}" | sed 's/^/  | /' >&2
+  return 1
+}
+
+# Stop the server and its watchdog, keeping the run lock.
+_mdv_dcms_run_cleanup_server() {
+  local fd="${_MDV_DCMS_RUN_FD}"
+  _MDV_DCMS_RUN_FD=""
+  _mdv_dcms_run_cleanup
+  _MDV_DCMS_RUN_FD="${fd}"
+}
+
+# Run CI's Drupal CMS job's checks against the drupal-cms build of the module
+# at <root> (after ddev_module_developer_ci_versions_load for its
+# .gitlab-ci.yml and ddev_module_developer_variants_project): install the
+# site template on SQLite on a fresh web/sites/default, install the module,
+# serve the site and visit PAGES. Exits with 0 when every page answered and
+# 1 otherwise; a missing, failed or running build is refused (exit 1), a
+# stale one used after a warning. Never builds. Exits; doesn't return.
+#
+# Usage: ddev_module_developer_dcms_run <root>
+ddev_module_developer_dcms_run() {
+  local root="$1" dir meta proj php template ext type pages_raw page code fd rc reason
+  local -a pages=() composer_env=()
+  dir="$(ddev_module_developer_variant_dir drupal-cms)"
+  meta="${dir}/.module-developer"
+  proj="${dir}/drupal"
+  ddev_module_developer_variant_status "${root}" drupal-cms
+  case "${MDV_STATUS}" in
+    fresh) ;;
+    stale)
+      echo "Warning: the drupal-cms build of ${MDV_PROJECT_NAME} is stale (${MDV_REASON}). Results may differ from CI; rebuild it with 'ddev variants build drupal-cms'." >&2
+      ;;
+    not-built)
+      echo "drupal-cms isn't built for ${MDV_PROJECT_NAME}. Run 'ddev variants build drupal-cms' first." >&2
+      exit 1
+      ;;
+    building)
+      echo "The drupal-cms build of ${MDV_PROJECT_NAME} is being built right now. Run this again when 'ddev variants build drupal-cms' has finished." >&2
+      exit 1
+      ;;
+    *)
+      reason="${MDV_REASON:+ (${MDV_REASON})}"
+      echo "The drupal-cms build of ${MDV_PROJECT_NAME} failed${reason}, so it can't be used. Fix the problem and run 'ddev variants build drupal-cms'; the log is ${meta}/build.log." >&2
+      exit 1
+      ;;
+  esac
+  php="$(jq -r '.inputs.php // ""' "${meta}/stamp.json")"
+  template="$(jq -r '.inputs.template // ""' "${meta}/stamp.json")"
+  ext="$(jq -r '.extension // ""' "${meta}/stamp.json")"
+  type="$(jq -r '.package_type // ""' "${meta}/stamp.json")"
+  MDV_PHP_BIN="$(command -v "php${php}" 2>/dev/null)"
+  if [ -z "${MDV_PHP_BIN}" ]; then
+    echo "The drupal-cms build of ${MDV_PROJECT_NAME} needs PHP ${php:-?}, and php${php} isn't in the web container." >&2
+    exit 1
+  fi
+  MDV_COMPOSER="$(command -v composer)"
+  if [ -z "${MDV_COMPOSER}" ] || [ ! -d "${meta}/sites-default" ]; then
+    echo "The drupal-cms build of ${MDV_PROJECT_NAME} is incomplete. Rebuild it with 'ddev variants build drupal-cms --force'." >&2
+    exit 1
+  fi
+
+  # One run at a time on a build: each reinstalls its site.
+  exec {fd}>"${meta}/run.lock" || exit 1
+  _MDV_DCMS_RUN_FD="${fd}"
+  if ! flock -n "${fd}"; then
+    echo "Waiting for another drupal-cms run on this build to finish…" >&2
+    flock "${fd}" || exit 1
+  fi
+  trap '_mdv_dcms_run_cleanup' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+
+  # What the job's commands see: php${V} as php, the Drupal project's
+  # vendor/bin, the build's COMPOSER_HOME and the job's COMPOSER_* variables.
+  mapfile -t composer_env < <(_mdv_composer_env drupal-cms "${meta}/composer-home")
+  for code in "${composer_env[@]}" COMPOSER_NO_INTERACTION=1; do
+    export "${code?}"
+  done
+  ln -sfn "${MDV_PHP_BIN}" "${meta}/bin/php"
+  export PATH="${meta}/bin:${proj}/vendor/bin:${PATH}"
+  unset BASH_ENV COMPOSER
+  cd "${proj}" || exit 1
+
+  printf '==> Resetting web/sites/default to the build'"'"'s copy\n'
+  chmod -R u+w web/sites/default 2>/dev/null
+  rm -rf web/sites/default web/db.sqlite* db.sqlite*
+  cp -a "${meta}/sites-default" web/sites/default || exit 1
+
+  printf '\n==> drush site:install --db-url=sqlite://localhost/db.sqlite --yes ../recipes/%s\n' "${template##*/}"
+  "${MDV_PHP_BIN}" "${MDV_COMPOSER}" exec drush -- site:install --db-url=sqlite://localhost/db.sqlite --yes "../recipes/${template##*/}" \
+    || { echo "Installing Drupal with ${template} failed." >&2; exit 1; }
+
+  case "${type}" in
+    drupal-module)
+      printf '\n==> drush pm:enable %s --yes\n' "${ext}"
+      "${MDV_PHP_BIN}" "${MDV_COMPOSER}" exec drush -- pm:enable "${ext}" --yes ;;
+    drupal-theme)
+      printf '\n==> drush theme:install %s --yes\n' "${ext}"
+      "${MDV_PHP_BIN}" "${MDV_COMPOSER}" exec drush -- theme:install "${ext}" --yes ;;
+    drupal-recipe)
+      printf '\n==> drush recipe ../recipes/%s\n' "${ext}"
+      "${MDV_PHP_BIN}" "${MDV_COMPOSER}" exec drush -- recipe "../recipes/${ext}" ;;
+    *)
+      echo "Unsupported package type: ${type}"
+      exit 1 ;;
+  esac
+  rc=$?
+  [ "${rc}" -eq 0 ] || { echo "Installing ${ext} (${type}) failed." >&2; exit 1; }
+
+  printf '\n==> drush serve (CI: port 8888)\n'
+  : > "${meta}/drush-serve.log"
+  _mdv_dcms_serve "${meta}/drush-serve.log" || exit 1
+  echo "Serving on http://127.0.0.1:${_MDV_DCMS_PORT} (log: ${meta}/drush-serve.log)"
+
+  # PAGES as the job sees it, split on whitespace as the job's unquoted
+  # ${PAGES:-"/" "/user/login"} is.
+  pages_raw="$(ddev_module_developer_ci_versions_var drupal-cms PAGES)"
+  if [ -n "${pages_raw}" ]; then
+    read -r -a pages <<< "${pages_raw}"
+  else
+    pages=("/" "/user/login")
+  fi
+  for page in "${pages[@]}"; do
+    code="$(curl --silent --output /dev/null --location --fail -w '%{http_code}' "http://127.0.0.1:${_MDV_DCMS_PORT}${page}")" \
+      || { echo "Failed to visit ${page} (HTTP ${code:-000})"; exit 1; }
+    echo "Visited ${page} (HTTP ${code})"
+  done
+  exit 0
 }

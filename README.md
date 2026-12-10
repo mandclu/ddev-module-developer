@@ -63,6 +63,7 @@ This add-on provides the following DDEV commands, all running inside the web con
 - `ddev variants list` — Show the Drupal GitLab CI variants (current, max PHP, previous and next minor, previous and next major), whether your `.gitlab-ci.yml` opts into each, the Drupal core and PHP versions CI would use, and the state of each local build. See [CI variants](#ci-variants) below.
 - `ddev variants build | clean | shell | copy` — Build a variant's codebase the way CI's composer job does, then remove it, open a shell in it, or copy parts of it into the project. See [Building variants](#building-variants) below.
 - `ddev variants run <variant> parallel-lint | phpstan | phpunit [args]` — Run one of those tools against a variant's build, the way CI's job for it does. See [Running tools against a build](#running-tools-against-a-build) below.
+- `ddev variants build drupal-cms` / `ddev variants run drupal-cms` — Build and run CI's Drupal CMS job: install your module into Drupal CMS's starter site template and check that the site still serves its pages. See [The Drupal CMS job](#the-drupal-cms-job) below.
 
 Pass a path as the first argument to any command to target a specific file or directory:
 
@@ -418,6 +419,8 @@ Besides the "current" run, the Drupal GitLab Templates can test a module against
 | `next-minor` | `OPT_IN_TEST_NEXT_MINOR` | `CORE_NEXT_MINOR` (dev stability) | `_TARGET_PHP` |
 | `next-major` | `OPT_IN_TEST_NEXT_MAJOR` | `CORE_MAJOR_DEVELOPMENT` (dev stability) | `CORE_NEXT_PHP_MIN` |
 
+The templates also have a **Drupal CMS** job (`OPT_IN_TEST_DRUPAL_CMS`), which installs your module into a Drupal CMS site. It is listed and built like a variant, as `drupal-cms`, but runs no PHPStan or PHPUnit; see [The Drupal CMS job](#the-drupal-cms-job).
+
 `ddev variants list` shows what CI would do with them for your module:
 
 ```sh
@@ -565,6 +568,34 @@ In CI, each phpunit job gets a fresh database container. Here, each build gets a
 - **Removal.** A database stays between runs. `ddev variants clean <variant>` drops the module's database for that variant (also when there's no build left), `--all` the module's, and `--everywhere` (with or without `--everything`) every `variant_…__<variant>` database on the server, revoking their grants too. `ddev delete` removes them with the project's database.
 - If the database can't be created (no `DDEV_DATABASE`, or the server can't be reached), the run uses SQLite in the build and warns. See [TROUBLESHOOTING.md](TROUBLESHOOTING.md#a-builds-tests-use-sqlite-instead-of-the-database-server).
 
+### The Drupal CMS job
+
+The templates include a `Drupal CMS` job from the Drupal CMS project's own `site-templates.ci.yml`. With `OPT_IN_TEST_DRUPAL_CMS: "1"`, it creates a `drupal/recommended-project`, requires your module (from its own directory, as a Composer path repository) together with a site template (`_DCMS_SITE_TEMPLATE_NAME`, default `drupal/drupal_cms_starter`, at `_DCMS_SITE_TEMPLATE_VERSION`, default `@stable`) and drush, installs the site template on SQLite, enables your module, serves the site and visits a few pages (`PAGES`, default `/` and `/user/login`). It fails when any step does, or when a page doesn't answer with a success status.
+
+The add-on reproduces it as `drupal-cms`:
+
+```sh
+cd web/modules/custom/mymodule
+ddev variants build drupal-cms   # the job's Composer steps, into the volume
+ddev variants run drupal-cms     # install, enable, serve and visit the pages
+ddev variants list               # its row: template, PHP, status
+```
+
+- **Your module needs a `composer.json` with a `name` and a `type`** (`drupal-module`, `drupal-theme` or `drupal-recipe`), because CI requires the package by its name and enables it by its type. Without them the build is refused before anything runs.
+- **The build** runs the job's Composer steps with CI's PHP (`PHP_VERSION`, as for the current variant) and your `COMPOSER_*` settings: `create-project`, `repository add` for your module, `require`, then `install`. Your module's files are linked in, so edits show up without rebuilding. A build takes about 15 seconds on a warm Composer cache, and needs the network.
+- **The run** starts from a clean `web/sites/default` each time, then runs `drush site:install` with the site template's recipe on SQLite, enables your module (`pm:enable`; `theme:install` for a theme; `drush recipe` for a recipe), starts `drush serve` on the build's PHP on a random port between 20000 and 29999, and visits each page:
+
+  ```
+  Visited / (HTTP 200)
+  Visited /user/login (HTTP 200)
+  ```
+
+  It exits 0 when every step and page succeeds, and 1 otherwise. The server stops when the run ends, also when it fails or is interrupted. Its log is in the build, at `.module-developer/drush-serve.log`.
+- **Settings.** `_DCMS_SITE_TEMPLATE_NAME`, `_DCMS_SITE_TEMPLATE_VERSION`, `PAGES` and `PHP_VERSION` are read from your `.gitlab-ci.yml` (top-level, or under `variables:` on the `Drupal CMS:` job), as CI reads them.
+- **Stale.** The build goes stale when your `composer.json`, the files at the top of your module, the template, its version, PHP, or a `COMPOSER_*` setting changes. Because CI always installs the latest releases, a drupal-cms build also goes stale after `MODULE_DEVELOPER_DEV_BUILD_MAX_AGE` days (default 7), whatever it installed.
+- **Which steps.** The add-on follows the job as written in Drupal CMS's `site-templates.ci.yml` 2.2.10, the version the templates include today. When the templates include a different version, `ddev variants list` and `ddev variants build` say so, because the job may then do something the add-on doesn't.
+- `ddev variants shell drupal-cms` opens a shell in the Drupal project (`drupal/`), and `copy` and `clean` work as for any variant. The drupal-cms build has no database on the server (it uses SQLite), so `clean` drops none.
+
 ### Variants in `ddev checks`
 
 `ddev checks` reads the same opt-ins and has a line for each CI job of each opted-in variant, after the site's own job of that tool. Previous minor has no phpstan job in CI, so it gets a PHPUnit line only. It builds a variant only when you ask it to at its prompt (see [Stale and never-built builds](#stale-and-never-built-builds)), or `current` with [`--fresh-current`](#a-fresh-current-build---fresh-current). You can also build them yourself with `ddev variants build`.
@@ -597,11 +628,22 @@ In CI, each phpunit job gets a fresh database container. Here, each build gets a
 - With nothing opted in, `ddev checks` prints nothing extra.
 - Offline, the cached versions are used, and one `CI variant versions: OFFLINE, using the cache from …` line under the header says so. With nothing cached either, the opted-in variants are listed without versions (`versions unknown`), followed by one `-  CI variants  (unknown — …)` line. Downloads from `ddev checks` give up after 2 seconds without a connection, so an offline run isn't held up.
 
+**The Drupal CMS job** gets the last line of the summary when your `.gitlab-ci.yml` opts into it (or with `--variants=drupal-cms`), and runs as `ddev variants run drupal-cms` does:
+
+```
+  ✓  Drupal CMS (drupal_cms_starter 2.2.10 · Drupal 11.4.14 · PHP 8.3)
+```
+
+- **allow_failure.** On drupal.org, the job runs on its own in a merge request only when `_AUTORUN_DRUPAL_CMS` is `all` or ends in `mr`; otherwise it is a manual job, which GitLab allows to fail. `ddev checks` does the same: with the default (`none`), a failure is a warning, `(warning — allowed to fail: CI's job is manual, _AUTORUN_DRUPAL_CMS is "none")`. With `all` or `mr`, it fails hard unless `allow_failure: true` is set on the `Drupal CMS:` job. `--strict` doesn't change it.
+- **A failed build counts.** When the build failed in one of the job's Composer steps (a module that can't be required alongside the site template, say), that is the job failing, so the line is a `⚠` or `✗` by the rule above, with the reason: `(build failed — composer require failed: …; 'ddev variants build drupal-cms' retries it)`. Once you change your `composer.json` (or the build ages), the failed build reads as stale, and the prompt offers to rebuild it. A build that was refused before Composer ran (no `name` or `type`, PHP not in the image) is a `-` line.
+- Like the variant PHPUnit runs, it is skipped after a hard failure in an earlier check, and the stale and never-built prompt covers it.
+
 **Choosing variants.**
 
 ```sh
 ddev checks --no-variants                   # list the variant jobs, but run none
 ddev checks --variants=next-minor,max-php   # also run these, if built, even if not opted in
+ddev checks --variants=drupal-cms           # also run the Drupal CMS job
 ```
 
 - `--no-variants` lists every variant job as `(not run — --no-variants)`.

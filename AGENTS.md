@@ -52,7 +52,7 @@ command running inside the web container.
 | `eslint`       | ESLint + Prettier + yml plugin           | JS/YAML   |
 | `cspell`       | CSpell                                   | all       |
 | `core-js-install` | Runs `yarn install` in `web/core` for eslint/stylelint CI parity | JS |
-| `variants`     | `list` the CI opt-in variants, the versions CI would use and the local builds; `build`, `clean`, `shell`, `copy` a variant build; `run` parallel-lint, phpstan or phpunit against one | all |
+| `variants`     | `list` the CI opt-in variants, the versions CI would use and the local builds; `build`, `clean`, `shell`, `copy` a variant build; `run` parallel-lint, phpstan or phpunit against one; `drupal-cms`: CI's Drupal CMS job (`build`, then `run drupal-cms`) | all |
 
 All PHP tools are installed globally via Composer into `/usr/local/composer/` and
 symlinked into `/usr/local/bin/`. Node.js tools are installed globally via npm.
@@ -409,6 +409,30 @@ network costs about 2s at most. A cached run adds about 0.15s.
   only when the status is `offline-cache` *and* there are variant entries. With
   status `unavailable`, one `  -  CI variants  (unknown — …)` line follows the
   phpunit lines.
+- **Drupal CMS.** When `ddev_module_developer_ci_versions_dcms_row`'s
+  opted field is `1`, or `--variants=drupal-cms`, one more entry (tool
+  `drupal-cms`, label `Drupal CMS · <template basename> <version> · PHP
+  <V>`, note from the row's reason) is appended; `_variant_runs_tool`
+  accepts it, so it is in the prompt. `_variant_jobs drupal-cms` runs right
+  after `_variant_jobs phpunit` (the last line), gated by
+  `VARIANT_PHPUNIT_GATE`, and `_dcms_job` runs `run_check "Drupal CMS
+  (<template> <installed template> · Drupal <core> · PHP <V>)<suffix>"
+  "$(_dcms_allow)" variants run drupal-cms "${TARGET}"`. `_dcms_allow`
+  (Decisions: an MR pipeline): `_AUTORUN_DRUPAL_CMS` `all` or `*mr` →
+  `_allow_failure "Drupal CMS" "" 0 0 "" 0` (the job-level key, else 0);
+  otherwise `1:manual <value>` (`.make-job-manual`'s `allow_failure:
+  true`, which no key beats), shown as `(warning — allowed to fail: CI's
+  job is manual, _AUTORUN_DRUPAL_CMS is "none")`. No variable or
+  `--strict` applies. A `failed` build whose `failed_step` is a Composer
+  step (not empty, `preflight` or `interrupted`; `_dcms_failed_counts`) is
+  the job failing: `_dcms_failed_line` records it through `_record_result`
+  with `_dcms_allow` (gated too); a preflight failure is a `-` line.
+  `_variant_builds` makes such a failed build `stale` when
+  `ddev_module_developer_dcms_failed_changes` reports input changes or age
+  (`the last build failed; …`, Decisions: stale once inputs change), keeping
+  the error in `VARIANT_FAILED_ERROR`, so `u` reports the recorded failure,
+  `s` gives `-` and a rebuild clears it. `run_check`'s recording half is
+  `_record_result <label> <allow> <rc> [<why>]`, shared with these lines.
 - **`OPT_IN_TEST_CURRENT`.** When the `current` row's `opted_in` is `0` (CI's
   `.opt-in-current-rule` is `!= "1"`), `_opted_out_of_current` records the
   site PHPStan and PHPUnit as `-` (`skipped — opted out of current,
@@ -1186,6 +1210,69 @@ exit code passes straight through. Nothing here builds.
   ends with the input still open, `script -e` returns 0, so the exit code
   goes through a file. Answers typed early are echoed before the prompt
   prints, so the line after a prompt can share its line.
+
+## The Drupal CMS job (`drupal-cms`)
+
+`include.drupalci.main.yml` includes Drupal CMS's `site-templates.ci.yml`
+(a `remote:` include of `project/drupal_cms` at a pinned ref; 2.2.10 at
+`36d594cc`), whose `Drupal CMS:` job (`stage: build`) is opted into with
+`OPT_IN_TEST_DRUPAL_CMS`. `drupal-cms` is in `DDEV_MODULE_DEVELOPER_BUILDS`
+(the composer variants plus `drupal-cms`), so `ddev_module_developer_is_variant`,
+`build`, `list`, `clean`, `shell` and `copy` take it; `run` takes only
+`run drupal-cms [path]`, and `variant_use` (the tools' build branch)
+refuses its build.
+
+- **Versions** (`ci-versions.sh`). `_md_template_job_vars drupal-cms` gives
+  the job's `SITE_TEMPLATE: $_DCMS_SITE_TEMPLATE_NAME` and
+  `SITE_TEMPLATE_VERSION: $_DCMS_SITE_TEMPLATE_VERSION`; the project's
+  `Drupal CMS:` job variables are loaded into `_MD_PROJECT_VARS`. `PHP_VERSION`
+  is main.yml's global. `ddev_module_developer_ci_versions_dcms_row` prints
+  `drupal-cms  Drupal CMS  opted  template  version  php  reason`.
+- **The steps are mirrored, not run.** The add-on writes down
+  `site-templates.ci.yml` 2.2.10 (`_MD_DCMS_MIRRORED_REF`, `_SHA`).
+  `ddev_module_developer_ci_versions_dcms` downloads main.yml, finds the
+  include with `yq`, and downloads that file (cache
+  `<upstream cache>/drupal-cms/`, same TTL and offline fallback, base URL
+  rewritten by `MODULE_DEVELOPER_TEMPLATES_BASE_URL`). A different ref or
+  sha gives a note (`…_dcms_note`) in `list`, `build` and `checks`, never
+  staleness (Decisions). Re-read the job when upstream moves the ref.
+- **Build** (`_mdv_dcms_build_steps`; the composer part only, Decisions):
+  `bin/php` → `php${V}` first on `PATH`; the module's entries
+  (`_mdv_dcms_package_files`) linked into the package directory;
+  `create-project drupal/recommended-project drupal --no-install`;
+  `repository add <name> path <package dir>`; `require --no-install
+  <name>:@dev <template>:<version> drush/drush`; `remove --no-update
+  drupal/core-recipe-unpack`; `install`. Then the installed template and
+  core, and a copy of `web/sites/default` in `.module-developer/sites-default`.
+  The preflight (`_mdv_dcms_package_problem`: no `composer.json`, no
+  `name`, no `type`; plus PHP) records `failed_step: preflight`. The stamp
+  adds `installed_template`, `extension`, `package_type`, `drupal_cms_ref`,
+  `site_templates_sha`. Inputs (`_mdv_dcms_inputs`): `composer.json`'s sha,
+  the package files' sha, template, version, PHP, the `COMPOSER_*`
+  variables' sha. It always ages by `MODULE_DEVELOPER_DEV_BUILD_MAX_AGE`
+  (CI installs the latest releases). `site:install` leaves
+  `web/sites/default` at 0555, so builds are removed with `_mdv_rm_build`
+  (`chmod -R u+w`, then `rm -rf`).
+- **Run** (`ddev_module_developer_dcms_run`, exits): refuses not-built,
+  building and failed builds and warns on stale; takes
+  `.module-developer/run.lock`; resets `web/sites/default` from the copy;
+  `composer exec drush --` `site:install --db-url=sqlite://localhost/db.sqlite
+  --yes ../recipes/<template basename>`, then `pm:enable` /
+  `theme:install` / `recipe ../recipes/<name>` by `package_type` (others:
+  `Unsupported package type`). `_mdv_dcms_serve` starts `drush serve
+  127.0.0.1:<port>` (random 20000–29999, a taken port retried) with
+  `setsid` in its own process group, waits for it to answer (CI sleeps 2s),
+  and starts a watchdog that kills the group when the run's shell is gone
+  (a SIGKILLed run). `PAGES` (`ddev_module_developer_ci_versions_var
+  drupal-cms PAGES`, split on whitespace) are curled: `Visited <p> (HTTP
+  <code>)`, or `Failed to visit …` and exit 1. `_mdv_dcms_run_cleanup`
+  (EXIT; INT → 130, TERM → 143) kills the watchdog and the group (TERM,
+  then KILL) and releases the lock.
+- **Tests.** `tests/drupal-cms.bats` (its own project) shims `php8.3`,
+  `php8.5`, `composer` (including `exec drush`, whose `serve` runs `php -S`
+  with a router that logs pages) and publishes `tests/testdata/upstream/main.yml`
+  and `drupal_cms/site-templates.ci.yml` (verbatim; its sha is checked).
+  The `release` test builds and runs it for real.
 
 ## stylelint specifics
 

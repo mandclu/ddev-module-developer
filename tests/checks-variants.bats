@@ -830,7 +830,7 @@ NM_SOURCE="/var/www/html/${FAKE_MODULE}"
   _ci_yml
   run _checks "" --variants=next-mayor
   [ "${status}" -eq 2 ]
-  assert_output --partial "--variants: unknown variant 'next-mayor'. Variants: max-php, previous-minor, previous-major, next-minor, next-major."
+  assert_output --partial "--variants: unknown variant 'next-mayor'. Variants: max-php, previous-minor, previous-major, next-minor, next-major, drupal-cms."
   refute_output --partial "SHIM_"
   run _checks "MODULE_DEVELOPER_VARIANTS=bogus"
   [ "${status}" -eq 2 ]

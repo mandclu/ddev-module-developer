@@ -41,6 +41,15 @@ variables:
   OPT_IN_TEST_MAX_PHP:
     value: '0'
     description: "(shortened)"
+  _DCMS_SITE_TEMPLATE_NAME:
+    value: 'drupal/drupal_cms_starter'
+    description: "(shortened)"
+  _DCMS_SITE_TEMPLATE_VERSION:
+    value: '@stable'
+    description: "(shortened)"
+  _AUTORUN_DRUPAL_CMS:
+    value: 'none'
+    description: "(shortened)"
   OPT_IN_TEST_DRUPAL_CMS:
     value: '0'
     description: "(shortened)"

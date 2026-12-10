@@ -9,6 +9,7 @@ project's configuration; each one says what it changes. General problems
 - [A variant needs a PHP version the web container doesn't have](#a-variant-needs-a-php-version-the-web-container-doesnt-have)
 - [FunctionalJavascript tests don't run against a build](#functionaljavascript-tests-dont-run-against-a-build)
 - [A build's tests use SQLite instead of the database server](#a-builds-tests-use-sqlite-instead-of-the-database-server)
+- [The drupal-cms build is refused: no name or type](#the-drupal-cms-build-is-refused-no-name-or-type)
 - [The module-developer volume isn't writable](#the-module-developer-volume-isnt-writable)
 - [The add-on's old web-build/Dockerfile](#the-add-ons-old-web-builddockerfile)
 - [`ddev core-js-install` fails](#ddev-core-js-install-fails)
@@ -158,6 +159,28 @@ ddev exec 'mysql --no-defaults -h db -u root --password=root -e "DROP DATABASE v
 
 A database dropped by hand keeps its grant for `db`, which is harmless;
 `ddev variants clean` revokes it too.
+
+## The drupal-cms build is refused: no name or type
+
+```
+Can't build drupal-cms for mymodule: the module's composer.json has no type, which CI's Drupal CMS job needs
+```
+
+CI's Drupal CMS job requires your module by the `name` in its
+`composer.json`, and enables it by its `type`. A module without a
+`composer.json`, or with one that lacks either key, fails there too. Add
+them to the module's `composer.json` (this changes your module, not the
+DDEV project):
+
+```json
+{
+  "name": "drupal/mymodule",
+  "type": "drupal-module"
+}
+```
+
+Use `drupal-theme` for a theme and `drupal-recipe` for a recipe. Then run
+`ddev variants build drupal-cms` again.
 
 ## The module-developer volume isn't writable
 

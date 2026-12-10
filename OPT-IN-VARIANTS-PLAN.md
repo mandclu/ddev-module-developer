@@ -48,7 +48,8 @@ there.
   — commit 82b66d4 "Run phpunit against built CI variants in checks, each on its own database"; upstream re-read at `default-ref` (36d594cc, unchanged); choices agreed with the maintainer: each build (current too) gets `variant_<module>__<variant>` on the project's own db server whatever its engine (a `⚠` in the env lines when it differs from CI), created as root and granted to `db` (DDEV's `db` can only use `db.*`; a grant outlives DROP DATABASE, so clean revokes it too; on Postgres `db` is a superuser and creates it); `_TARGET_DB_TYPE: sqlite` (globals, `phpunit:` or `phpunit (<v>)`) uses CI's SQLite path in the build, and a failure to create the database falls back to it with a warning; variant PHPUnit takes the site's "preceding checks failed" gate (snapshot after the site PHPUnit; variants don't gate each other); allow_failure from main.yml's job definitions, no variable (max PHP, next minor, next major `true`; previous minor/major inherit `phpunit:`); next major's dependency rewrite shares the info.yml journal; previous minor is now asked about in the prompt; variant ⚠ lines say "allowed to fail by default, as in CI" instead of mentioning `--strict`.
 - [x] Step 12: variant Functional tests
   — commit a1625db "Serve variant builds for Functional tests; run FunctionalJavascript through a WebDriver"; upstream re-read at `default-ref` (36d594cc, unchanged); choices agreed with the maintainer: the build is served under `/<web root>/`, as CI's Apache serves `http://localhost/$_WEB_ROOT` (a router of the add-on's, `lib/php-server-router.php`, which also redirects `/web` to `/web/` and gives 404s a page: without that, core's `initFrontPage()` landed on Chrome's own error page and every FunctionalJavascript test failed with `invalid cookie domain`); FunctionalJavascript runs when the WebDriver in `MINK_DRIVER_ARGS_WEBDRIVER` answers `<url>/status` (any WebDriver, not only the add-on's service), with CI's browser options (the module's `MINK_DRIVER_ARGS_WEBDRIVER`, else main.yml's default or, for core up to 11.0, legacy one) sent to the local WebDriver's URL; PHP's built-in server on the build's PHP, a random port in 20000–29999 retried when the bind fails, `PHP_CLI_SERVER_WORKERS` (default 4; 1–8 gave the same results), stopped by phpunit's EXIT trap and, when the run is SIGKILLed, by `setpriv --pdeathsig`; verified that `web` resolves from the Selenium container and nothing firewalls it, and that Functional tests leave the build's database as they found it; the not-run line names only FunctionalJavascript, with the Selenium hint or the WebDriver that isn't answering; `browser_output` is emptied at the start of a run and the server's log kept; Smart Date's MR 254 (pipeline 1089968): every Functional and FunctionalJavascript class matches CI on current, max PHP, previous minor, next minor and next major, and each run's exit status matches its job's. Full suite: every test passes except the known `install from release` (tests/test.bats); it ran in two parts, because another project's Selenium briefly held port 7900, and ci-yml-lookup, host-path-args and variants-build were also run on their own.
-- [ ] Step 13: the Drupal CMS job
+- [x] Step 13: the Drupal CMS job
+  — commit PENDING "Build and run CI's Drupal CMS job as the drupal-cms variant"; upstream re-read at `default-ref` (36d594cc, unchanged; drupal_cms `site-templates.ci.yml` 2.2.10); choices agreed with the maintainer: the build is the job's composer steps, each run resets `sites/default`, installs the site template on SQLite, enables the module, serves it with `drush serve` on php${V} (random port, own process group, watchdog) and visits `PAGES`; the steps are mirrored from 2.2.10 and a different included file is a note, not staleness; a failed composer step counts by allow_failure as an MR pipeline sees it (manual unless `_AUTORUN_DRUPAL_CMS` is `all` or `*mr`), a preflight refusal is `-`, and a failed build reads as stale once its inputs change or it ages; the build always ages by `MODULE_DEVELOPER_DEV_BUILD_MAX_AGE`; the checks line is last, gated like variant PHPUnit, in the prompt and `--variants`; every `ddev variants` subcommand takes `drupal-cms`. Smart Date 4.3.x: `ddev checks --variants=drupal-cms` ✓ (drupal_cms_starter 2.2.10, Drupal 11.4.14, PHP 8.3, both pages 200), identical to the job script run by hand. Full suite: every test passes except the known `install from release` (tests/test.bats).
 
 ---
 
@@ -785,6 +786,67 @@ README.
 
 **Tests.** A shim test for the command sequence. Nightly: one real run.
 
+**Verified (2026-12-09).** `default-ref` is the tag at 36d594cc. main.yml
+includes `drupal_cms/-/raw/2.2.10/site-templates.ci.yml`. Its `Drupal CMS:`
+job: `stage: build`, no `needs`, no `image` (the default
+`php-$PHP_VERSION`, so `_TARGET_PHP`), no `allow_failure:` key, rules
+`OPT_IN_TEST_DRUPAL_CMS != "1"` → never, `.autorun-drupal-cms-rule`
+(`_AUTORUN_DRUPAL_CMS`, default `none`; `REGEX_ALL /^all$/`, `REGEX_PUSH
+/^push/`, `REGEX_MR /mr$/`, `REGEX_SCHEDULE /schedule$/`) → `when: always`,
+else `.make-job-manual` (`when: manual, allow_failure: true`); variables
+`SITE_TEMPLATE: $_DCMS_SITE_TEMPLATE_NAME` (default
+`drupal/drupal_cms_starter`) and `SITE_TEMPLATE_VERSION:
+$_DCMS_SITE_TEMPLATE_VERSION` (default `@stable`); no `SKIP_*`, no `CORE_*`
+check. site-templates.ci.yml @ 2.2.10 (sha256 `7938a168…`): `test -f
+composer.json`; `mv ./* $PACKAGE_DIR` (dotfiles stay); `composer
+create-project drupal/recommended-project drupal --no-install`;
+`PACKAGE_NAME` from `composer config name`, `EXTENSION_NAME` its basename;
+`composer repository add $EXTENSION_NAME path $PACKAGE_DIR`; `composer require
+--no-install "$PACKAGE_NAME:@dev" "$SITE_TEMPLATE:${SITE_TEMPLATE_VERSION:-@stable}"
+drush/drush`; `composer remove --no-update drupal/core-recipe-unpack`;
+`composer install`; `drush site:install --db-url=sqlite://localhost/db.sqlite
+--yes ../recipes/<template basename>`; `pm:enable` / `theme:install` /
+`recipe ../recipes/<name>` by `composer config type`; `drush serve 8888 &`,
+`sleep 2`, `curl --silent --output /dev/null --location --fail` for each of
+`${PAGES:-"/" "/user/login"}`. The image's Composer (2.11.4) has `repository
+add`. `drush serve` runs `<config php, default "php"> -S` as a child, and
+plain `php` in the web container is the project's, not CI's. MR 254's
+pipelines have no `Drupal CMS` job (Smart Date doesn't opt in).
+
+**Decisions (maintainer, 2026-12-09).**
+- The build is the composer steps; each run (checks line, `ddev variants
+  run drupal-cms`) resets `sites/default`, installs on SQLite, enables the
+  live module (linked, as in other builds), serves and curls. A lock
+  serialises runs on one build.
+- The steps are mirrored as read at 2.2.10. main.yml is downloaded for the
+  drupal_cms ref, and that site-templates.ci.yml is fetched (cached, offline
+  fallback); a sha256 other than 2.2.10's adds a note to the build and the
+  checks line, and doesn't make the build stale.
+- A failure in a composer step counts as the job's result (⚠/✗ by its
+  allow_failure); preflight refusals stay `-`. (A change to "A variant
+  can't be built or run", for drupal-cms only.)
+- allow_failure as a merge-request pipeline sees it: `_AUTORUN_DRUPAL_CMS`
+  `none`, `push`, `push-and-schedule` → manual → ⚠; `push-and-mr`, `all` →
+  the `Drupal CMS:` job's `allow_failure:`, else ✗. `--strict` doesn't
+  apply.
+- A drupal-cms build always ages by `MODULE_DEVELOPER_DEV_BUILD_MAX_AGE`
+  (CI resolves the latest recommended-project and template every time).
+- `drush serve 127.0.0.1:<random port>` with `php${V}` first on PATH, curled
+  once it answers (up to 30s), in its own process group killed on every
+  exit path, with a watchdog for SIGKILL.
+- In `checks`: last, after the variant PHPUnit lines, gated like variant
+  PHPUnit, in the Step 10 prompt, and a variant for `--variants=`,
+  `--no-variants` and `MODULE_DEVELOPER_VARIANTS`.
+- Every `ddev variants` subcommand takes `drupal-cms` (`run drupal-cms`
+  without a tool).
+- Manual check: compared with the job script, not a pipeline; opted in with
+  `--variants=drupal-cms`.
+- A failed drupal-cms build (in a composer step) keeps counting while its
+  inputs are unchanged; once they change, or it ages, it reads as stale
+  (`the last build failed; …`) and the prompt offers it: rebuild rebuilds,
+  use reports the recorded failure, skip gives `-`, and
+  `--stale-builds=rebuild` rebuilds it.
+
 ---
 
 ## Testing tiers
@@ -904,7 +966,18 @@ git submodule update --init
 - The "preceding checks failed" gate before PHPUnit has no CI
   counterpart: CI's `phpunit` job has `needs: [composer]`, so it runs
   whatever the validate jobs do. Kept for site and `--fresh-current` runs
-  alike, at the maintainer's choice (Step 8).
+  alike, at the maintainer's choice (Step 8). The Drupal CMS line takes it
+  too (Step 13); CI's `Drupal CMS` job (`stage: build`) needs nothing.
+- Drupal CMS: `PAGES` is split on whitespace, as CI's unquoted
+  `for page in ${PAGES:-…}` splits it; CI's shell would also glob-expand
+  each word (a page such as `/*` would match files in its working
+  directory), which isn't done here. Found in Step 13.
+- Drupal CMS: Composer's `repository add … path` links the package with an
+  absolute path to the package directory in the build, as CI's does; the
+  build can't be copied elsewhere. Found in Step 13.
+- Drupal CMS: the run waits until `drush serve` answers (up to 30s) where CI
+  sleeps 2 seconds; a slow server fails in CI and passes here. Found in
+  Step 13.
 - CI's `composer-lint` job also runs `composer validate` on the generated
   and the module's `composer.json`; `ddev checks` (and `--fresh-current`)
   only runs parallel-lint. Found in Step 8.

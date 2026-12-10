@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #ddev-generated
 
-## Description: Build and inspect Drupal GitLab CI variants (current, max PHP, previous/next minor and major) for a module
+## Description: Build and inspect Drupal GitLab CI variants (current, max PHP, previous/next minor and major, Drupal CMS) for a module
 ## Usage: variants list|build|run|clean|shell|copy [args]
 ## Example: "ddev variants list" or "ddev variants build next-minor" or "ddev variants run next-minor phpstan"
 ## ExecRaw: true
@@ -23,6 +23,7 @@ usage() {
 Usage: ddev variants list [path]
        ddev variants build <variant> [--force] [path]
        ddev variants run <variant> parallel-lint|phpstan|phpunit [args]
+       ddev variants run drupal-cms [path]
        ddev variants clean <variant> [path]
        ddev variants clean --all [path]
        ddev variants clean --everywhere [--everything]
@@ -30,7 +31,8 @@ Usage: ddev variants list [path]
        ddev variants copy <variant> <path-in-build> [module path]
 
 Variants: current, max-php, previous-minor, previous-major, next-minor,
-next-major. [path] is the module (default: the current directory).
+next-major, and drupal-cms (CI's Drupal CMS job). [path] is the module
+(default: the current directory).
 
   list     Show each Drupal GitLab CI variant for the module: whether the
            active .gitlab-ci.yml opts into it, the Drupal core constraint,
@@ -39,13 +41,18 @@ next-major. [path] is the module (default: the current directory).
            with the installed core version, size and age.
   build    Build the variant's codebase the way CI's composer job does, in
            the module-developer volume. Needs the network. Does nothing when
-           the build is fresh, unless --force is given.
+           the build is fresh, unless --force is given. drupal-cms runs the
+           composer steps of CI's Drupal CMS job: a drupal/recommended-project
+           with the module and the site template (_DCMS_SITE_TEMPLATE_NAME).
   run      Run parallel-lint, phpstan or phpunit against the variant's
            build, the way CI's job for that tool does, with the build's
            own tool and PHP. [args] go to the tool, as with 'ddev <tool>';
            the module is the first path in them, else the current
            directory. Never builds: a missing, failed or running build is
            refused, and a stale one is used with a warning.
+           'run drupal-cms' runs the Drupal CMS job's checks instead: it
+           installs the site template on SQLite, then the module, serves
+           the site and visits / and /user/login (PAGES), as CI does.
   clean    Remove the variant's build for the module, and drop the database
            its phpunit runs use (variant_<module>__<variant>). --all removes
            every variant's build for the module; --everywhere removes every
@@ -103,7 +110,7 @@ _require_variant() {
     exit 2
   fi
   if ! ddev_module_developer_is_variant "$1"; then
-    echo "Unknown variant: $1 (one of: ${DDEV_MODULE_DEVELOPER_VARIANTS[*]})" >&2
+    echo "Unknown variant: $1 (one of: ${DDEV_MODULE_DEVELOPER_BUILDS[*]})" >&2
     exit 2
   fi
 }
@@ -132,6 +139,16 @@ case "${SUBCOMMAND}" in
     # tool unchanged, flags included.
     _require_variant "${1:-}"
     RUN_VARIANT="$1"
+    if [ "${RUN_VARIANT}" = "drupal-cms" ]; then
+      # The Drupal CMS job runs no tool: [path] is the module.
+      if [ -n "${2:-}" ] && [ ! -e "${2}" ]; then
+        echo "'ddev variants run drupal-cms' runs CI's Drupal CMS job checks, not ${2}; it takes only the module's path." >&2
+        exit 2
+      fi
+      DDEV_MODULE_DEVELOPER_CONNECT_TIMEOUT=2 DDEV_MODULE_DEVELOPER_MAX_TIME=10
+      _load_module "${2:-.}"
+      ddev_module_developer_dcms_run "${MODULE_ROOT}"
+    fi
     RUN_TOOL="${2:-}"
     case "${RUN_TOOL}" in
       parallel-lint | phpstan | phpunit) ;;
@@ -285,6 +302,25 @@ else
 fi
 echo ""
 
+# The Drupal CMS job's row, in the shape of ddev_module_developer_ci_versions_rows:
+# no core constraint (CI installs the latest drupal/recommended-project) and
+# the site template in the note, with the site-templates.ci.yml check.
+_dcms_list_row() {
+  local name job opted template version php reason dcms_note
+  IFS=$'\t' read -r name job opted template version php reason < <(ddev_module_developer_ci_versions_dcms_row)
+  case "${DDEV_MODULE_DEVELOPER_UPSTREAM_STATUS}" in
+    offline-cache | unavailable) ddev_module_developer_ci_versions_dcms 1 >/dev/null 2>&1 || true ;;
+    *) ddev_module_developer_ci_versions_dcms >/dev/null 2>&1 || true ;;
+  esac
+  dcms_note="site template ${template}:${version}"
+  [ -z "${reason}" ] || dcms_note="${reason}; ${dcms_note}"
+  case "${DDEV_MODULE_DEVELOPER_DCMS_STATUS}" in
+    unavailable) ;;
+    *) reason="$(ddev_module_developer_ci_versions_dcms_note)"; [ -z "${reason}" ] || dcms_note+="; ${reason}" ;;
+  esac
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "${name}" "${job}" "${opted}" "-" "${php}" "-" "${dcms_note}"
+}
+
 FORMAT='%-16s %-9s %-14s %-5s %-10s %-10s %-14s %-6s %-5s %s\n'
 # shellcheck disable=SC2059
 printf "${FORMAT}" VARIANT "OPTED IN" CORE PHP STABILITY STATUS INSTALLED SIZE AGE NOTE
@@ -325,6 +361,6 @@ while IFS=$'\t' read -r variant _job opted core php stability reason; do
   fi
   # shellcheck disable=SC2059
   printf "${FORMAT}" "${variant}" "${opted}" "${core}" "${php}" "${stability}" "${status}" "${installed}" "${size}" "${age}" "${note}"
-done < <(ddev_module_developer_ci_versions_rows)
+done < <(ddev_module_developer_ci_versions_rows; _dcms_list_row)
 
 exit 0

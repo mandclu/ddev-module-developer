@@ -1,0 +1,28 @@
+# Fixture for the Drupal CMS tests: a trimmed copy of
+# includes/include.drupalci.main.yml from
+# https://git.drupalcode.org/project/gitlab_templates at the default-ref tag,
+# commit 36d594cc8b6f87c47685cbcdd5e5629b07c795ab (December 2026). Only the
+# include list and the 'Drupal CMS' job are kept (its anchors written out).
+
+################
+# Secret detection
+################
+include:
+  - template: Jobs/Secret-Detection.gitlab-ci.yml
+  # The 'Drupal CMS' job definition is maintained in the drupal_cms project.
+  - remote: 'https://git.drupalcode.org/project/drupal_cms/-/raw/2.2.10/site-templates.ci.yml'
+
+Drupal CMS:
+  stage: build
+  rules:
+    - if: '$OPT_IN_TEST_DRUPAL_CMS != "1"'
+      when: never
+    - if: $_AUTORUN_DRUPAL_CMS =~ $REGEX_ALL
+      when: always
+    - when: manual
+      allow_failure: true
+  variables:
+    SITE_TEMPLATE: $_DCMS_SITE_TEMPLATE_NAME
+    SITE_TEMPLATE_VERSION: $_DCMS_SITE_TEMPLATE_VERSION
+  script:
+    - !reference [.cms-site-template-base, script]

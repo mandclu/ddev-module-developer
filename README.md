@@ -61,6 +61,7 @@ This add-on provides the following DDEV commands, all running inside the web con
 
 - `ddev checks` — Run all Drupal GitLab CI checks in sequence and print a summary. See [Running all checks](#running-all-checks) below.
 - `ddev checks-fixes` — Auto-fix code style violations by running `phpcbf`, `eslint --fix`, and `stylelint --fix` in sequence. See [Automatically fix coding standard violations](#automatically-fix-coding-standard-violations) below.
+- `ddev composer-lint` — Run CI's `composer-lint` job: `composer validate` on your module's `composer.json`, then `parallel-lint`. See [Composer lint](docs/checks.md#composer-lint).
 - `ddev parallel-lint` — Run [php-parallel-lint](https://github.com/php-parallel-lint/php-parallel-lint) to check PHP files for syntax errors.
 - `ddev phpcs` — Run [PHP_CodeSniffer](https://github.com/PHPCSStandards/PHP_CodeSniffer) against Drupal coding standards.
 - `ddev phpcbf` — Auto-fix phpcs violations using PHP Code Beautifier and Fixer.
@@ -74,7 +75,7 @@ This add-on provides the following DDEV commands, all running inside the web con
 - `ddev core-js-install` — Run `yarn install` in `web/core` so `eslint` and `stylelint` use Drupal core's own configuration files instead of the bundled fallback. See step 4 of [Install](#install) above.
 - `ddev variants list` — Show the Drupal GitLab CI variants (current, max PHP, previous and next minor, previous and next major), whether your `.gitlab-ci.yml` opts into each, the Drupal core and PHP versions CI would use, and the state of each local build. See [CI variants](docs/variants.md#ci-variants-and-builds) below.
 - `ddev variants build | clean | shell | copy` — Build a variant's codebase the way CI's composer job does, then remove it, open a shell in it, or copy parts of it into the project. See [Building variants](docs/variants.md#building-variants) below.
-- `ddev variants run <variant> parallel-lint | phpstan | phpunit [args]` (and `ddev variants run current phpcs`) — Run one of those tools against a variant's build, the way CI's job for it does. See [Running tools against a build](docs/variants.md#running-tools-against-a-build) below.
+- `ddev variants run <variant> parallel-lint | phpstan | phpunit [args]` (and `ddev variants run current phpcs | composer-lint`) — Run one of those tools against a variant's build, the way CI's job for it does. See [Running tools against a build](docs/variants.md#running-tools-against-a-build) below.
 - `ddev variants build drupal-cms` / `ddev variants run drupal-cms` — Build and run CI's Drupal CMS job: install your module into Drupal CMS's starter site template and check that the site still serves its pages. See [The Drupal CMS job](docs/variants.md#the-drupal-cms-job) below.
 
 Pass a path as the first argument to any command to target a specific file or directory:
@@ -136,7 +137,7 @@ under the project root.
 
 `ddev checks` runs the same sequence of code quality jobs that the [Drupal GitLab Templates](https://www.drupal.org/project/gitlab_templates) pipeline runs, in the same order:
 
-1. **PHP Lint** (`parallel-lint`) — fast syntax check; catches parse errors before heavier tools run.
+1. **Composer lint** (`composer-lint`) — `composer validate` on your module's `composer.json`, then a fast PHP syntax check (`parallel-lint`) that catches parse errors before heavier tools run.
 2. **PHP CodeSniffer** — Drupal coding standards.
 3. **PHPStan** — static analysis.
 4. **ESLint** — JavaScript and YAML formatting.
@@ -148,7 +149,7 @@ Each tool prints its normal output inline. At the end, a summary shows the resul
 
 ```
 ══════════════════════════════════════════════════════
-  ✓  PHP Lint
+  ✓  Composer lint
   ✓  PHP CodeSniffer
   ✓  PHPStan
   ✓  ESLint

@@ -693,7 +693,7 @@ core-pattern"
 @test "build: variants run argument errors exit 2" {
   run in_container_run "${FAKE_MODULE}" "" variants run current phpmd
   assert_failure 2
-  assert_output --partial "'ddev variants run' runs parallel-lint, phpstan, phpunit or phpcs (current only), not phpmd."
+  assert_output --partial "'ddev variants run' runs parallel-lint, phpstan, phpunit, phpcs or composer-lint (both current only), not phpmd."
   run in_container_run "${FAKE_MODULE}" "" variants run next-minor phpcs
   assert_failure 2
   assert_output --partial "CI runs phpcs against the current codebase only, not next-minor's: use 'ddev variants run current phpcs'."

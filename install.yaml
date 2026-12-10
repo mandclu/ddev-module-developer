@@ -5,6 +5,7 @@ project_files:
   - web-build/Dockerfile.module-developer
   - commands/web/checks
   - commands/web/checks-fixes
+  - commands/web/composer-lint
   - commands/web/parallel-lint
   - commands/web/phpcs
   - commands/web/phpcbf
@@ -65,10 +66,11 @@ post_install_actions:
     echo "Run 'ddev restart' to build the updated web container."
     echo "The following commands will be available after restart:"
     echo ""
-    echo "  ddev checks        Run all Drupal GitLab CI checks (parallel-lint, phpcs, phpstan,"
+    echo "  ddev checks        Run all Drupal GitLab CI checks (composer-lint, phpcs, phpstan,"
     echo "                     eslint, stylelint, cspell) then phpunit if all pass."
     echo "                     Use --bonus to also run phpmd and phpcompat."
     echo "  ddev checks-fixes  Auto-fix code style violations (phpcbf, eslint --fix, stylelint --fix)"
+    echo "  ddev composer-lint composer validate plus PHP syntax, as CI's composer-lint job"
     echo "  ddev parallel-lint PHP syntax checking (php-parallel-lint)"
     echo "  ddev phpcs         PHP_CodeSniffer (Drupal/DrupalPractice standards)"
     echo "  ddev phpcbf        PHP Code Beautifier and Fixer (auto-fix phpcs violations)"

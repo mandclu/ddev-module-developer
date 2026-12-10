@@ -118,13 +118,13 @@ _checks_with_env() {
   assert_output --partial "⚠  PHP CodeSniffer  (warning — allowed to fail by default"
 }
 
-@test "default: a PHP Lint (composer-lint) failure is a hard failure" {
+@test "default: a Composer lint failure is a hard failure" {
   _failing_parallel_lint
   _vars_except SKIP_COMPOSER_LINT > .gitlab-ci.yml
 
   run ddev checks "${MODULE}"
   assert_failure
-  assert_output --partial "  ✗  PHP Lint"
+  assert_output --partial "  ✗  Composer lint"
   assert_output --partial "Result: FAILED"
 }
 
@@ -173,13 +173,13 @@ _checks_with_env() {
   assert_output --partial "  ✗  PHP CodeSniffer"
 }
 
-@test "per-tool: _COMPOSER_LINT_ALLOW_FAILURE \"1\" makes PHP Lint a warning" {
+@test "per-tool: _COMPOSER_LINT_ALLOW_FAILURE \"1\" makes Composer lint a warning" {
   _failing_parallel_lint
   _vars_except SKIP_COMPOSER_LINT '  _COMPOSER_LINT_ALLOW_FAILURE: "1"' > .gitlab-ci.yml
 
   run ddev checks "${MODULE}"
   assert_success
-  assert_output --partial "⚠  PHP Lint  (warning — allow_failure is set: _COMPOSER_LINT_ALLOW_FAILURE)"
+  assert_output --partial "⚠  Composer lint  (warning — allow_failure is set: _COMPOSER_LINT_ALLOW_FAILURE)"
 }
 
 @test "per-tool: a value other than \"1\" or \"0\" is ignored, as upstream" {
@@ -195,13 +195,13 @@ _checks_with_env() {
 # Global variable
 # ---------------------------------------------------------------------------
 
-@test "global: _ALL_VALIDATE_ALLOW_FAILURE \"1\" makes PHP Lint a warning" {
+@test "global: _ALL_VALIDATE_ALLOW_FAILURE \"1\" makes Composer lint a warning" {
   _failing_parallel_lint
   _vars_except SKIP_COMPOSER_LINT '  _ALL_VALIDATE_ALLOW_FAILURE: "1"' > .gitlab-ci.yml
 
   run ddev checks "${MODULE}"
   assert_success
-  assert_output --partial "⚠  PHP Lint  (warning — allow_failure is set: _ALL_VALIDATE_ALLOW_FAILURE)"
+  assert_output --partial "⚠  Composer lint  (warning — allow_failure is set: _ALL_VALIDATE_ALLOW_FAILURE)"
 }
 
 @test "global: _ALL_VALIDATE_ALLOW_FAILURE \"0\" makes phpcs a hard failure" {
@@ -259,7 +259,7 @@ _checks_with_env() {
   assert_output --partial "  ✗  PHP CodeSniffer"
 }
 
-@test "job-level: allow_failure: true on composer-lint makes PHP Lint a warning" {
+@test "job-level: allow_failure: true on composer-lint makes Composer lint a warning" {
   _failing_parallel_lint
   {
     _vars_except SKIP_COMPOSER_LINT
@@ -268,7 +268,7 @@ _checks_with_env() {
 
   run ddev checks "${MODULE}"
   assert_success
-  assert_output --partial "⚠  PHP Lint  (warning — allow_failure: true on the 'composer-lint' job)"
+  assert_output --partial "⚠  Composer lint  (warning — allow_failure: true on the 'composer-lint' job)"
 }
 
 @test "job-level: the per-tool variable beats it" {
@@ -280,7 +280,7 @@ _checks_with_env() {
 
   run ddev checks "${MODULE}"
   assert_failure
-  assert_output --partial "  ✗  PHP Lint"
+  assert_output --partial "  ✗  Composer lint"
 }
 
 @test "job-level: the exit_codes map form falls through to the template default" {

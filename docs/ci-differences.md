@@ -15,7 +15,7 @@ Two differences from CI's `stylelint` job are known, and kept:
 
 ## Other differences kept on purpose
 
-- **PHP Lint's file types.** `ddev parallel-lint` checks `.php`, `.module`, `.install`, `.theme`, `.inc` and `.profile` files. CI's `composer-lint` job uses `DRUPAL_PHP_FILE_TYPES`, which also includes `.engine`, `.info` and `.test`, and it passes `--exclude` for the web root and `--no-progress`.
+- **PHP lint's file types.** `ddev parallel-lint` (and so `ddev composer-lint`) checks `.php`, `.module`, `.install`, `.theme`, `.inc` and `.profile` files. CI's `composer-lint` job uses `DRUPAL_PHP_FILE_TYPES`, which also includes `.engine`, `.info` and `.test`, and it passes `--exclude` for the web root and `--no-progress`.
 - **PHPUnit after a failure.** `ddev checks` skips PHPUnit (the site's, the current build's and the variants') when an earlier check failed hard. In CI, the `phpunit` jobs need only the `composer` job, so they run whatever the lint jobs do. The local rule saves a slow test run when there is already something to fix. The Drupal CMS line follows the same rule; CI's `Drupal CMS` job needs nothing either.
 - **Your project root's phpcs config.** CI never sees your site, so it uses the module's own phpcs config or the templates' default. `ddev phpcs` uses a config in your project root when the module has none, so a site-wide standard keeps working. See [PHP_CodeSniffer's standard](configuration.md#php_codesniffers-standard).
 - **PHPStan extensions your site has.** With your site's own PHPStan, extensions that CI's project doesn't have are switched off, but only those listed in [PHPStan extensions your site has but CI doesn't](configuration.md#phpstan-extensions-your-site-has-but-ci-doesnt). Against a build there is nothing to switch off.
@@ -42,7 +42,7 @@ Two differences from CI's `stylelint` job are known, and kept:
 
 **Builds and jobs**
 
-- CI's `composer-lint` job also runs `composer validate` on the module's and the generated `composer.json`. `ddev checks` runs only parallel-lint.
+- CI's `composer-lint` job validates the `composer.json` it generates for its build as well as your module's. `ddev composer-lint` (and the Composer lint line of `ddev checks`) can validate the generated one only against a build: with `--fresh-current`, or `ddev variants run current composer-lint`. CI also stops at the first step that fails; locally every step runs, so one run shows every problem. See [Composer lint](checks.md#composer-lint).
 - A variant CI runs but the web container can't (`PHP 8.1 not in image`) is a `-` line in `ddev checks`, which doesn't change the exit code, while CI may fail on it. An [environment warning](checks.md#environment-warnings) names the jobs and which of them fail the pipeline. See [TROUBLESHOOTING.md](../TROUBLESHOOTING.md#a-variant-needs-a-php-version-the-web-container-doesnt-have).
 - Core's test files are added to a build from core's source; a patch to a core test file isn't applied, and a test file a patch deletes comes back. See [Building variants](variants.md#building-variants).
 - The Drupal CMS job: the local run waits up to 30 seconds for `drush serve` to answer, where CI waits 2 seconds, so a slow server can fail in CI only. `PAGES` is split on whitespace as in CI, but its words aren't expanded as file patterns, as CI's shell would.

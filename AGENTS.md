@@ -43,6 +43,7 @@ command running inside the web container.
 | -------------- | ---------------------------------------- | --------- |
 | `checks`       | Orchestrator — runs all CI checks, plus phpstan and phpunit against built opted-in variants (`--variants`), asking first to rebuild stale and build missing ones (`--stale-builds`); `--fresh-current`: four of them against a CI-style `current` build | all       |
 | `checks-fixes` | Orchestrator — runs all auto-fixers      | all       |
+| `composer-lint`| CI's `composer-lint` job: `composer validate`, then `parallel-lint` | PHP |
 | `parallel-lint`| php-parallel-lint (PHP syntax)           | PHP       |
 | `phpcs`        | PHP_CodeSniffer                          | PHP       |
 | `phpcbf`       | PHP Code Beautifier and Fixer            | PHP       |
@@ -231,7 +232,7 @@ codes correctly through the subshell.
 ### Three phases
 
 **Phase 1 — CI checks** (always, in Drupal GitLab Templates job order):
-`parallel-lint` → `phpcs` → `phpstan` → `eslint` → `stylelint` → `cspell`
+`composer-lint` ("Composer lint": `composer validate`, then `parallel-lint`) → `phpcs` → `phpstan` → `eslint` → `stylelint` → `cspell`
 
 **Phase 2 — Bonus checks** (`--bonus` flag only; not part of Drupal CI):
 `phpmd` → `phpcompat`
@@ -259,7 +260,7 @@ and shown as `-` in the summary. Does not affect the exit status.
 
 | Variable              | Skips            |
 | --------------------- | ---------------- |
-| `SKIP_COMPOSER_LINT`  | `parallel-lint`  |
+| `SKIP_COMPOSER_LINT`  | `composer-lint`  |
 | `SKIP_PHPCS`          | `phpcs`          |
 | `SKIP_PHPSTAN`        | `phpstan`        |
 | `SKIP_ESLINT`         | `eslint`         |
@@ -539,7 +540,7 @@ goes to a `mktemp` file (removed on every path, with an EXIT trap) and to the
 build's own `build.log`. Only a summary is printed, plus the last 20 lines on
 failure.
 
-- **Routing.** `_build_check` runs PHP Lint, PHP CodeSniffer, PHPStan and
+- **Routing.** `_build_check` runs Composer lint, PHP CodeSniffer, PHPStan and
   PHPUnit through
   `run_check` with `RUN_ENV=(MODULE_DEVELOPER_DRUPAL_ROOT=<build>
   MODULE_DEVELOPER_PHP=)` (`run_check` runs `env "${RUN_ENV[@]}" bash …`),
@@ -556,7 +557,7 @@ failure.
   line, else the stamp's error, else the last line of output.
 - **Skips.** `_fresh_current_needed` builds only when at least one of the
   four would run. `SKIP_*` and the opt-out apply as without the flag; with
-  `OPT_IN_TEST_CURRENT=0`, PHP Lint and PHP CodeSniffer still run on the
+  `OPT_IN_TEST_CURRENT=0`, Composer lint and PHP CodeSniffer still run on the
   build (CI's `composer-lint` and `phpcs` still `needs: [composer]`). The "preceding checks failed"
   gate stays. With a build, Phase 3's site bootstrap and mink checks are
   skipped, because phpunit's build branch checks the build's own. Every
@@ -598,8 +599,41 @@ scanning third-party code. `_PARALLEL_LINT_EXTRA`, as CI's `composer-lint` job s
 commands read it"), is injected as extra flags.
 
 The binary is symlinked as `/usr/local/bin/parallel-lint` (not `php-parallel-lint`,
-which is the legacy alias). The skip variable used by `checks` is `SKIP_COMPOSER_LINT`
-(not `SKIP_PARALLEL_LINT`) because in CI the tool lives inside the `composer-lint` job.
+which is the legacy alias). `checks` runs it through `composer-lint` (below), so
+the skip variable is `SKIP_COMPOSER_LINT` (not `SKIP_PARALLEL_LINT`): in CI the
+tool lives inside the `composer-lint` job.
+
+
+## `composer-lint` specifics
+
+`composer-lint` is CI's `composer-lint` job (main.yml @ 36d594cc), the
+"Composer lint" line of `checks` (`SKIP_COMPOSER_LINT`,
+`_COMPOSER_LINT_ALLOW_FAILURE`; no `allow_failure:` upstream, so `✗` by
+default). In CI's order:
+
+1. `composer validate` in the build root: the `composer.json` CI generates
+   (`$CI_PROJECT_DIR`), against a build only (`--fresh-current`, `variants
+   run current composer-lint`). On the site a note says it was left out.
+2. `composer validate --no-check-lock` in the module root, when it has a
+   `composer.json`: CI's composer job restores the module's original into
+   `$DRUPAL_PROJECT_FOLDER` and the job moves its `composer.lock` aside, so
+   it is the live module's own file without a lock check; nothing in the
+   module is moved. The module root is `ddev_module_developer_module_root`
+   of the first existing non-flag argument, or the build's
+   `DDEV_MODULE_DEVELOPER_BUILD_SOURCE`.
+3. `bash <commands>/parallel-lint "$@"`, which routes to the build itself.
+
+Against a build (`ddev_module_developer_drupal_root`), Composer runs as
+`<build PHP> $(command -v composer)` with `_mdv_composer_env` (CI's
+`COMPOSER_*` variables, the build's `COMPOSER_HOME`). CI stops at the first
+failing step; here every step runs (Decisions: the maintainer chose one line
+per CI job, every step run and reported) and the command exits 1 when any
+failed, ending with `composer-lint failed: <step> (exit N); …`. Arguments go
+to parallel-lint. In `checks`, a missing parallel-lint (an old image) is a
+note on the line (`RUN_NOTE`), no longer a skip, since the validation still
+runs. Tests: `tests/fixtures.bats` (real Composer) and the `--fresh-current`
+test in `tests/checks-variants.bats` (its composer shim's `validate`, with
+`SHIM_VALIDATE_FAIL`).
 
 
 ## PHPStan specifics
@@ -1152,7 +1186,8 @@ for real.
 
 ## Running against a variant build (`variants run`)
 
-`parallel-lint`, `phpcs`, `phpstan` and `phpunit` read `MODULE_DEVELOPER_DRUPAL_ROOT`
+`parallel-lint`, `phpcs`, `phpstan` and `phpunit` (and `composer-lint`, which
+runs parallel-lint) read `MODULE_DEVELOPER_DRUPAL_ROOT`
 (unset, empty or `${DDEV_APPROOT}` = the site, unchanged) and
 `MODULE_DEVELOPER_PHP` (`8.3` → `php8.3`, or a command/path; for the site it
 prefixes the tool, otherwise the shebang runs it). `ddev variants run <variant>
@@ -1327,6 +1362,8 @@ exit code passes straight through. Nothing here builds.
   `…_db_drop_all` drops every `^variant_.+__(<variant names>)$`.
   `variants clean <v>` (also with no build left), `clean --all` and
   `clean --everywhere` (both forms) call them after removing the builds.
+- **composer-lint** (`composer-lint:`, `needs: [composer]`): `variants run`
+  takes it for `current` only, as phpcs; see "`composer-lint` specifics".
 - **phpcs** (`phpcs:`, which `needs: [composer]`; `variants run` takes it
   for `current` only, exit 2 otherwise, as CI has no variant phpcs jobs):
   `cd <build>` (`$CI_PROJECT_DIR`), `php${V} <build>/vendor/bin/phpcs -s

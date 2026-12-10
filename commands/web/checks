@@ -80,7 +80,7 @@ else
 fi
 
 # --fresh-current: build CI's `current` variant when it is missing or stale,
-# and run parallel-lint, phpcs, phpstan and phpunit against it. Off by default.
+# and run composer-lint, phpcs, phpstan and phpunit against it. Off by default.
 if [ -n "${FRESH_CURRENT_FLAG}" ]; then
   FRESH_CURRENT="${FRESH_CURRENT_FLAG}"
 elif [ "${MODULE_DEVELOPER_FRESH_CURRENT:-0}" = "1" ]; then
@@ -647,7 +647,8 @@ ci_check() {
 # --fresh-current: the current build
 # ---------------------------------------------------------------------------
 #
-# parallel-lint, phpstan and phpunit are the checks whose results depend on
+# composer-lint (parallel-lint, and composer validate on the generated
+# composer.json), phpstan and phpunit are the checks whose results depend on
 # the PHP and Drupal core versions, and phpcs's on the coder and phpcs
 # versions the composer job installs. With --fresh-current they run against a
 # build of CI's `current` variant (`ddev variants build current`), built here
@@ -784,7 +785,7 @@ _fresh_current_build() {
   [ "${build_yml}" = "${CI_YML}" ] || ddev_module_developer_ci_versions_load "${CI_YML}"
 }
 
-# Whether any of the four would run: PHP Lint unless SKIP_COMPOSER_LINT;
+# Whether any of the four would run: Composer lint unless SKIP_COMPOSER_LINT;
 # PHP CodeSniffer unless SKIP_PHPCS;
 # phpstan and phpunit unless skipped or opted out of current.
 _fresh_current_needed() {
@@ -1103,25 +1104,28 @@ if [ "${FRESH_CURRENT}" = "1" ]; then
   if _fresh_current_needed; then
     _fresh_current_build
   else
-    printf "Fresh current: not built, since PHP Lint, PHP CodeSniffer, PHPStan and PHPUnit are all skipped.\n"
+    printf "Fresh current: not built, since Composer lint, PHP CodeSniffer, PHPStan and PHPUnit are all skipped.\n"
   fi
 fi
-LINT_LABEL="$(_build_label "PHP Lint")"
+LINT_LABEL="$(_build_label "Composer lint")"
 PHPCS_LABEL="$(_build_label "PHP CodeSniffer")"
 PHPSTAN_LABEL="$(_build_label "PHPStan")"
 PHPUNIT_LABEL="$(_build_label "PHPUnit")"
 
-# PHP Lint — skip gracefully when parallel-lint is not installed. The binary
-# is installed at container build time; an older image may not have it yet.
+# Composer lint — CI's composer-lint job: composer validate (the generated
+# composer.json against a build, and the module's own), then parallel-lint.
+# parallel-lint is installed at container build time; an older image may not
+# have it yet, and then only the validation runs, which the line says.
 if [ "$(_is_skip "SKIP_COMPOSER_LINT")" = "1" ]; then
-  results+=("  -  PHP Lint  (skipped — SKIP_COMPOSER_LINT)")
-  skip_count=$((skip_count + 1))
-elif [ "${LINT_LABEL}" = "PHP Lint" ] && ! command -v parallel-lint >/dev/null 2>&1 && \
-     [ ! -x "${DDEV_APPROOT}/vendor/bin/parallel-lint" ]; then
-  results+=("  -  PHP Lint  (skipped — parallel-lint not installed; run 'ddev restart')")
+  results+=("  -  Composer lint  (skipped — SKIP_COMPOSER_LINT)")
   skip_count=$((skip_count + 1))
 else
-  _build_check "${LINT_LABEL}" "$(_allow_failure composer-lint _COMPOSER_LINT_ALLOW_FAILURE 0)" parallel-lint "${TARGET}"
+  if [ "${LINT_LABEL}" = "Composer lint" ] && ! command -v parallel-lint >/dev/null 2>&1 && \
+     [ ! -x "${DDEV_APPROOT}/vendor/bin/parallel-lint" ]; then
+    RUN_NOTE="parallel-lint not installed, so PHP syntax wasn't checked; run 'ddev restart'"
+  fi
+  _build_check "${LINT_LABEL}" "$(_allow_failure composer-lint _COMPOSER_LINT_ALLOW_FAILURE 0)" composer-lint "${TARGET}"
+  RUN_NOTE=""
 fi
 # Job names and defaults follow includes/include.drupalci.main.yml in Drupal
 # GitLab Templates: phpcs, phpstan (via .phpstan-base), eslint, stylelint and

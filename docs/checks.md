@@ -20,7 +20,22 @@ If your `.gitlab-ci.yml` opts into CI variants (`OPT_IN_TEST_NEXT_MINOR` and so 
 
 Just before the summary, `ddev checks` warns when your site's PHP, Drupal core or database differ from what CI uses, since local results may then differ from CI's. See [Environment warnings](#environment-warnings).
 
-> **Behaviour change: default exit codes.** Earlier versions of `ddev checks` treated every failure as `✗` unless an `_*_ALLOW_FAILURE` variable said otherwise, so a phpcs, phpstan, eslint, stylelint or cspell failure made `ddev checks` exit 1. These jobs are allowed to fail by default in Drupal GitLab CI, so they are now `⚠` and `ddev checks` exits 0 when they are the only failures. PHP Lint and PHPUnit still fail hard. To keep the old behaviour, pass `--strict` or set `MODULE_DEVELOPER_STRICT=1` (see [Strict mode](#strict-mode)). Also changed: `_ALL_VALIDATE_ALLOW_FAILURE` no longer applies to PHPUnit (it doesn't in CI), and `_PHPUNIT_ALLOW_FAILURE` is deprecated in favour of a job-level `allow_failure:` on `phpunit:`.
+> **Behaviour change: default exit codes.** Earlier versions of `ddev checks` treated every failure as `✗` unless an `_*_ALLOW_FAILURE` variable said otherwise, so a phpcs, phpstan, eslint, stylelint or cspell failure made `ddev checks` exit 1. These jobs are allowed to fail by default in Drupal GitLab CI, so they are now `⚠` and `ddev checks` exits 0 when they are the only failures. Composer lint (then called PHP Lint) and PHPUnit still fail hard. To keep the old behaviour, pass `--strict` or set `MODULE_DEVELOPER_STRICT=1` (see [Strict mode](#strict-mode)). Also changed: `_ALL_VALIDATE_ALLOW_FAILURE` no longer applies to PHPUnit (it doesn't in CI), and `_PHPUNIT_ALLOW_FAILURE` is deprecated in favour of a job-level `allow_failure:` on `phpunit:`.
+
+
+## Composer lint
+
+The first line of the summary is CI's `composer-lint` job, which `ddev composer-lint` also runs on its own. It has three steps, in CI's order:
+
+1. `composer validate` on the `composer.json` CI generates for its build (your module's, merged with Drupal core and its dev tools). Only a build has that file, so this step runs only against one: with [`--fresh-current`](#a-fresh-current-build---fresh-current), or `ddev variants run current composer-lint`. Otherwise a note says it was left out.
+2. `composer validate` on your module's own `composer.json`, when it has one. CI moves the module's `composer.lock` aside first, so an outdated lock doesn't count; here `--no-check-lock` does the same without touching your files.
+3. `parallel-lint`, the PHP syntax check (`ddev parallel-lint`).
+
+`composer validate` fails on errors, not warnings: a `composer.json` without a `description`, or with a `name` that has capital letters, fails; one without a `license` only warns. The job has no `allow_failure:` in CI, so a failure is `✗` and fails the pipeline. `SKIP_COMPOSER_LINT` and `_COMPOSER_LINT_ALLOW_FAILURE` apply to all three steps, as they do to CI's job.
+
+CI stops at the first step that fails. Here every step runs, so one run shows every problem, and the output ends with the steps that failed (`composer-lint failed: composer validate (the module's composer.json (web/modules/custom/mymodule), exit 2); parallel-lint (exit 1)`). Arguments to `ddev composer-lint` go to `parallel-lint`.
+
+> **Renamed.** This line was called PHP Lint, and ran only `parallel-lint`.
 
 
 ## Bonus checks
@@ -63,14 +78,14 @@ Bonus checks run after the CI checks and do not affect the phpunit gate. They ar
 
 `ddev checks` decides whether a failing check is a warning (`⚠`) or a hard failure (`✗`) the same way the Drupal GitLab CI pipeline does. A warning doesn't change the exit code: if every failure was a warning, `ddev checks` exits 0 with `Result: passed with warnings`.
 
-**Defaults.** In the Drupal GitLab Templates, the `phpcs`, `phpstan`, `eslint`, `stylelint` and `cspell` jobs have `allow_failure: true`, so their failures are warnings unless your project says otherwise. `composer-lint` (PHP Lint) and `phpunit` don't, so their failures are hard failures.
+**Defaults.** In the Drupal GitLab Templates, the `phpcs`, `phpstan`, `eslint`, `stylelint` and `cspell` jobs have `allow_failure: true`, so their failures are warnings unless your project says otherwise. `composer-lint` (Composer lint) and `phpunit` don't, so their failures are hard failures.
 
 **Variables.** Set these in the `variables:` block of your `.gitlab-ci.yml`. Only `"1"` and `"0"` have an effect, as in CI:
 
 | Variable | Job |
 |---|---|
-| `_ALL_VALIDATE_ALLOW_FAILURE` | All validate jobs: PHP Lint, phpcs, phpstan, eslint, stylelint, cspell (not phpunit) |
-| `_COMPOSER_LINT_ALLOW_FAILURE` | PHP Lint (`composer-lint`) |
+| `_ALL_VALIDATE_ALLOW_FAILURE` | All validate jobs: Composer lint, phpcs, phpstan, eslint, stylelint, cspell (not phpunit) |
+| `_COMPOSER_LINT_ALLOW_FAILURE` | Composer lint (`composer-lint`) |
 | `_PHPCS_ALLOW_FAILURE` | `phpcs` |
 | `_PHPSTAN_ALLOW_FAILURE` | `phpstan` |
 | `_ESLINT_ALLOW_FAILURE` | `eslint` |
@@ -178,7 +193,7 @@ With [`--fresh-current`](#a-fresh-current-build---fresh-current), the PHP, Drupa
 
 ## A fresh current build (`--fresh-current`)
 
-PHP Lint, PHPStan and PHPUnit are the checks whose results depend on the PHP and Drupal core versions, and PHP CodeSniffer's depend on the Coder and PHP_CodeSniffer versions Composer installs. `--fresh-current` runs those four against a build of CI's `current` variant instead of your site (see [CI variants](variants.md#ci-variants-and-builds)). It's the codebase CI's `composer` job makes, with CI's PHP. The other checks stay on the site.
+Composer lint, PHPStan and PHPUnit are the checks whose results depend on the PHP and Drupal core versions (and only a build has the `composer.json` CI generates, which Composer lint validates), and PHP CodeSniffer's depend on the Coder and PHP_CodeSniffer versions Composer installs. `--fresh-current` runs those four against a build of CI's `current` variant instead of your site (see [CI variants](variants.md#ci-variants-and-builds)). It's the codebase CI's `composer` job makes, with CI's PHP. The other checks stay on the site.
 
 ```sh
 ddev checks --fresh-current
@@ -197,7 +212,7 @@ Built current for mymodule: Drupal 11.4.14, PHP 8.3 (20s).
 The four results say they came from the build, with its Drupal core and PHP:
 
 ```
-  ✓  PHP Lint (current build · 11.4.14 · PHP 8.3)
+  ✓  Composer lint (current build · 11.4.14 · PHP 8.3)
   ⚠  PHP CodeSniffer (current build · 11.4.14 · PHP 8.3)  (warning — allowed to fail by default, as in CI; --strict makes this ✗)
   ⚠  PHPStan (current build · 11.4.14 · PHP 8.3)  (warning — allowed to fail by default, as in CI; --strict makes this ✗)
   ✓  ESLint
@@ -210,7 +225,7 @@ The four results say they came from the build, with its Drupal core and PHP:
 They run as [`ddev variants run current <tool>`](variants.md#running-tools-against-a-build) does, with the usual allow_failure rules. PHPUnit uses the current build's own database (see [Build databases](variants.md#build-databases)), so the [environment warnings](#environment-warnings) compare that database with CI's.
 
 - **A build that fails, or can't be made, makes all four `✗`**, whatever allow_failure says, and `ddev checks` exits 1. That includes a failed Composer step, the Drupal GitLab Templates being unavailable, a PHP version the web container doesn't have, and no module at the path. The reason is in the summary (`✗  PHPStan (current build)  (build failed — composer install failed)`), and the last lines of the build's output are printed. An earlier good build isn't removed when a new one can't start, but it isn't used either.
-- `SKIP_COMPOSER_LINT`, `SKIP_PHPCS`, `SKIP_PHPSTAN`, `SKIP_PHPUNIT` and `OPT_IN_TEST_CURRENT: "0"` skip the same checks as without the flag. When all four are skipped, nothing is built. With `OPT_IN_TEST_CURRENT: "0"`, PHP Lint and PHP CodeSniffer still run on the build, as CI's `composer-lint` and `phpcs` jobs still run on its current build.
+- `SKIP_COMPOSER_LINT`, `SKIP_PHPCS`, `SKIP_PHPSTAN`, `SKIP_PHPUNIT` and `OPT_IN_TEST_CURRENT: "0"` skip the same checks as without the flag. When all four are skipped, nothing is built. With `OPT_IN_TEST_CURRENT: "0"`, Composer lint and PHP CodeSniffer still run on the build, as CI's `composer-lint` and `phpcs` jobs still run on its current build.
 - PHPUnit is still skipped after a hard failure in an earlier check.
 - Every test type runs against the build, Functional tests on [a server of its own](variants.md#the-builds-web-server). FunctionalJavascript tests need a browser too, so without the [Selenium add-on](../TROUBLESHOOTING.md#functionaljavascript-tests-dont-run-against-a-build) they are left out, and one `-` line says how many; it counts as skipped.
 - `--bonus` checks and the variant lines are unchanged.

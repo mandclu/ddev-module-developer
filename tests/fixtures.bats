@@ -48,6 +48,24 @@ teardown() {
   rm -f phpcs.xml phpcs.xml.dist .phpcs.xml phpstan.neon phpstan.neon.dist \
         .stylelintrc.json .eslintrc.json rector.php .cspell.json .cspell.json.bak \
         .cspell-project-words.txt .gitlab-ci.yml
+  rm -f web/modules/custom/clean_module/composer.json web/modules/custom/clean_module/composer.lock \
+        web/modules/custom/clean_module/bad_syntax.php
+}
+
+# Write clean_module's composer.json: "valid" has everything `composer
+# validate` wants; "nodesc" lacks the description it requires to publish
+# (exit 2, as in CI's composer-lint job).
+_module_composer_json() {
+  local desc='"description": "A clean module.",'
+  [ "${1}" = "valid" ] || desc=""
+  cat > web/modules/custom/clean_module/composer.json <<JSON
+{
+  "name": "drupal/clean_module",
+  "type": "drupal-module",
+  ${desc}
+  "license": "GPL-2.0-or-later"
+}
+JSON
 }
 
 # ---------------------------------------------------------------------------
@@ -267,6 +285,46 @@ teardown() {
 }
 
 # ---------------------------------------------------------------------------
+# composer-lint
+# ---------------------------------------------------------------------------
+
+@test "composer-lint: a module without composer.json passes, and says what wasn't validated" {
+  run ddev composer-lint web/modules/custom/clean_module
+  assert_success
+  assert_output --partial "The module (web/modules/custom/clean_module) has no composer.json; CI validates only the one it generates."
+  assert_output --partial "Note: CI also validates the composer.json it generates for its build. That runs only against a build"
+  assert_output --partial "── PHP lint ──"
+}
+
+@test "composer-lint: a module composer.json composer validate rejects fails; a valid one passes, whatever its lock" {
+  _module_composer_json nodesc
+  run ddev composer-lint web/modules/custom/clean_module
+  assert_failure 1
+  assert_output --partial "description : The property description is required"
+  assert_output --partial "composer-lint failed: composer validate (the module's composer.json (web/modules/custom/clean_module), exit 2)"
+
+  # CI moves the module's composer.lock aside before validating, so an
+  # outdated one doesn't count.
+  _module_composer_json valid
+  echo '{"content-hash": "outdated", "packages": [], "packages-dev": []}' > web/modules/custom/clean_module/composer.lock
+  run ddev composer-lint web/modules/custom/clean_module
+  assert_success
+  assert_output --partial "── composer validate: the module's composer.json (web/modules/custom/clean_module) ──"
+  refute_output --partial "composer-lint failed"
+}
+
+@test "composer-lint: every step runs; a syntax error and a rejected composer.json are both reported" {
+  if ! ddev exec "command -v parallel-lint" >/dev/null 2>&1; then
+    skip "parallel-lint not yet installed; run 'ddev restart' to rebuild the web container"
+  fi
+  _module_composer_json nodesc
+  cp "${BATS_TEST_DIRNAME}/testdata/bad_syntax.php" web/modules/custom/clean_module/bad_syntax.php
+  run ddev composer-lint web/modules/custom/clean_module
+  assert_failure 1
+  assert_output --partial "composer-lint failed: composer validate (the module's composer.json (web/modules/custom/clean_module), exit 2); parallel-lint (exit 1)"
+}
+
+# ---------------------------------------------------------------------------
 # checks
 # ---------------------------------------------------------------------------
 
@@ -282,8 +340,20 @@ YAML
   assert_output --partial "Result: passed"
 }
 
+@test "checks: a module composer.json composer validate rejects fails Composer lint hard, as in CI" {
+  cat > .gitlab-ci.yml <<'YAML'
+variables:
+  SKIP_PHPSTAN: "1"
+YAML
+  _module_composer_json nodesc
+  run ddev checks web/modules/custom/clean_module
+  assert_failure 1
+  assert_output --partial "  ✗  Composer lint"
+  assert_output --partial "Result: FAILED"
+}
+
 @test "checks: lint failures on dirty_module are warnings by default, as in CI" {
-  # dirty_module has no PHP syntax errors, so PHP Lint passes; every other
+  # dirty_module has no PHP syntax errors, so Composer lint passes; every other
   # failure is from a job CI allows to fail by default.
   run ddev checks web/modules/custom/dirty_module
   assert_success

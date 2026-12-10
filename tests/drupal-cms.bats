@@ -62,7 +62,8 @@ _cleanup() {
 setup() {
   _cleanup
   copy_fixture clean_module
-  printf '{\n  "name": "drupal/clean_module",\n  "type": "drupal-module"\n}\n' > "${MODULE}/composer.json"
+  # A description, so that checks' Composer lint (composer validate) passes.
+  printf '{\n  "name": "drupal/clean_module",\n  "type": "drupal-module",\n  "description": "A clean module.",\n  "license": "GPL-2.0-or-later"\n}\n' > "${MODULE}/composer.json"
   fake_build_setup
   _dcms_upstream
   _dcms_shims
@@ -411,8 +412,8 @@ YML
   run _list_row
   assert_output --partial "composer.json changed; site template drupal/drupal_cms_starter → drupal/haven; site template version @stable → 1.x-dev; PHP 8.3 → 8.5"
 
-  # Back to the built inputs, then older than the age limit.
-  printf '{\n  "name": "drupal/clean_module",\n  "type": "drupal-module"\n}\n' > "${MODULE}/composer.json"
+  # Back to the built inputs (setup's composer.json), then older than the age limit.
+  printf '{\n  "name": "drupal/clean_module",\n  "type": "drupal-module",\n  "description": "A clean module.",\n  "license": "GPL-2.0-or-later"\n}\n' > "${MODULE}/composer.json"
   _ci_yml
   ddev exec "f=${BUILD}/.module-developer/stamp.json && jq '.built_at -= 8 * 86400' \$f > \$f.tmp && mv \$f.tmp \$f"
   run _list_row

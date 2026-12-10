@@ -97,7 +97,7 @@ next-major       no        main-dev       8.5   dev        not built  -         
 
 ## Running tools against a build
 
-`ddev variants run <variant> <tool> [args]` runs `parallel-lint`, `phpstan` or `phpunit` against a variant's build, or `phpcs` against the current build: the build's own copy of the tool (the version CI's `composer.lock` would resolve), on the variant's PHP. `[args]` are what you would pass to `ddev <tool>`. The module is the first path in them, else the current directory.
+`ddev variants run <variant> <tool> [args]` runs `parallel-lint`, `phpstan` or `phpunit` against a variant's build, or `phpcs` or `composer-lint` against the current build: the build's own copy of the tool (the version CI's `composer.lock` would resolve), on the variant's PHP. `[args]` are what you would pass to `ddev <tool>`. The module is the first path in them, else the current directory.
 
 ```sh
 cd web/modules/custom/mymodule
@@ -106,6 +106,7 @@ ddev variants run next-minor phpstan analyse src       # a path in your module
 ddev variants run max-php phpunit tests/src/Unit       # tests on CI's max PHP
 ddev variants run current parallel-lint                # PHP syntax on CI's PHP
 ddev variants run current phpcs                        # coding standards with CI's Coder and PHP_CodeSniffer
+ddev variants run current composer-lint                # composer validate (the generated composer.json too) and PHP syntax, as CI's job
 ```
 
 The exit code is the tool's. `run` never builds anything:
@@ -285,7 +286,7 @@ ddev checks --stale-builds=use       # run stale builds as they are
   -  PHPUnit  (skipped — opted out of current, OPT_IN_TEST_CURRENT is "0")
 ```
 
-The lint jobs (PHP Lint, PHP CodeSniffer, ESLint, Stylelint, CSpell) keep running, as they do in CI. These two are ordinary skipped checks: they count as skipped and don't change the exit code.
+The lint jobs (Composer lint, PHP CodeSniffer, ESLint, Stylelint, CSpell) keep running, as they do in CI. These two are ordinary skipped checks: they count as skipped and don't change the exit code.
 
 
 ## Upstream cache and offline use

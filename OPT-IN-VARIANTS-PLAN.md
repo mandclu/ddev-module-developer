@@ -66,6 +66,8 @@ there.
   — c944c2e `ddev composer-lint` runs CI's `composer-lint` job: `composer validate` on the generated `composer.json` (build only: `--fresh-current`, `variants run current composer-lint`), `composer validate --no-check-lock` on the module's (CI restores the original into `$DRUPAL_PROJECT_FOLDER` and moves its lock aside), then parallel-lint; every step runs, exit 1 when any failed. `checks`' first line is now "Composer lint" (was "PHP Lint"); a missing parallel-lint is a note on it, not a skip. Verified with Composer 2.11.4: no `description` exits 2, a capitalised `name` 1, no `license` only warns.
 - [x] PHPUnit's test selection (2026-12-10, item #2 of the pending-issues review)
   — f99c08d `ddev_module_developer_ci_phpunit_selection` (ci-versions.sh) resolves `_PHPUNIT_CONCURRENT`, `_PHPUNIT_TESTGROUPS`, `_PHPUNIT_EXTRA` and `_RUNTESTS_EXTRA` as main.yml's `.phpunit-check-extra-variable` and `.phpunit-base-script` do (BC copy, `-`, both exit-1 checks); `phpunit` adds `--group`, `_PHPUNIT_EXTRA` (binary mode, which also drops run-tests.sh's deprecation flags and core's `<source>`) or the translated `_RUNTESTS_EXTRA` (`--types` as excluded `tests/src/<type>` directories, on the site through a temp copy of core's config too). Against a build the module's `phpunit.xml(.dist)` is used only with `_PHPUNIT_CONCURRENT: 0`. `checks`' not-run line follows `--types`.
+- [x] Remember a "no" to the never-built question for a week (2026-12-10, agreed with the maintainer)
+  — e3e4ca8 `_variant_declined` / `_variant_declined_file` in `checks`: `<volume>/<module>/.<variant>.declined` holds the answer's epoch; for `VARIANT_DECLINE_DAYS` (7) days the variant isn't asked about (unless named in `--variants`), a note before the checks gives `ddev variants build <v>`, and its `-` lines say `not built, as answered; … asked again from <date>`. `y` removes the record.
 ---
 
 ## Background: what upstream does
@@ -366,6 +368,13 @@ checks are mirrored: the command exits 1 where CI's job does. A module's own
 when the arguments choose the tests (`--group`, `--filter`, `--testsuite`,
 a test file). `checks`' FunctionalJavascript "not run" line follows
 `--types` but not the group: it is a `-` line, so overcounting is harmless.
+
+**A "no" to building never-built variants (2026-12-10).** Remembered for a
+week per module and variant, in the volume, so a module opted in only by
+upstream's default (`OPT_IN_TEST_NEXT_MINOR: '1'` on `main` since 043117e3,
+"in the lead-up to a new Minor release"; not yet in `default-ref`) isn't
+asked on every run. Each run until the next ask has a note with the command
+that builds it, and its `-` lines say the same. `--variants=<v>` asks anyway.
 
 **PHP 8.1** is not added to the Dockerfile. Previous major reports "PHP 8.1 not
 in image" until upstream moves `CORE_PREVIOUS_PHP_MIN` to 8.3.

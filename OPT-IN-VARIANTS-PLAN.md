@@ -64,6 +64,8 @@ there.
 
 - [x] Composer lint (2026-12-10, agreed with the maintainer: option A and a command)
   — c944c2e `ddev composer-lint` runs CI's `composer-lint` job: `composer validate` on the generated `composer.json` (build only: `--fresh-current`, `variants run current composer-lint`), `composer validate --no-check-lock` on the module's (CI restores the original into `$DRUPAL_PROJECT_FOLDER` and moves its lock aside), then parallel-lint; every step runs, exit 1 when any failed. `checks`' first line is now "Composer lint" (was "PHP Lint"); a missing parallel-lint is a note on it, not a skip. Verified with Composer 2.11.4: no `description` exits 2, a capitalised `name` 1, no `license` only warns.
+- [x] PHPUnit's test selection (2026-12-10, item #2 of the pending-issues review)
+  — f99c08d `ddev_module_developer_ci_phpunit_selection` (ci-versions.sh) resolves `_PHPUNIT_CONCURRENT`, `_PHPUNIT_TESTGROUPS`, `_PHPUNIT_EXTRA` and `_RUNTESTS_EXTRA` as main.yml's `.phpunit-check-extra-variable` and `.phpunit-base-script` do (BC copy, `-`, both exit-1 checks); `phpunit` adds `--group`, `_PHPUNIT_EXTRA` (binary mode, which also drops run-tests.sh's deprecation flags and core's `<source>`) or the translated `_RUNTESTS_EXTRA` (`--types` as excluded `tests/src/<type>` directories, on the site through a temp copy of core's config too). Against a build the module's `phpunit.xml(.dist)` is used only with `_PHPUNIT_CONCURRENT: 0`. `checks`' not-run line follows `--types`.
 ---
 
 ## Background: what upstream does
@@ -351,6 +353,19 @@ deletes comes back.
 `composer validate` on the generated `composer.json` (against a build only),
 then on the module's own, then parallel-lint. Unlike CI, every step runs
 even after one fails, so one run shows every problem.
+
+**PHPUnit's test selection (2026-12-10).** `ddev phpunit` follows
+`_PHPUNIT_TESTGROUPS`, `_PHPUNIT_CONCURRENT`, `_PHPUNIT_EXTRA` and
+`_RUNTESTS_EXTRA` on the site and against builds. CI's two wrong-runner
+checks are mirrored: the command exits 1 where CI's job does. A module's own
+`phpunit.xml(.dist)` is used against a build only with
+`_PHPUNIT_CONCURRENT: 0`, since run-tests.sh always passes core's config.
+`_RUNTESTS_EXTRA`'s `--types`, `--suppress-deprecations` and
+`--phpunit-configuration` are translated; `--module`, `--class`, `--file`,
+`--directory` and test names aren't, with a note. CI's `--group` is left out
+when the arguments choose the tests (`--group`, `--filter`, `--testsuite`,
+a test file). `checks`' FunctionalJavascript "not run" line follows
+`--types` but not the group: it is a `-` line, so overcounting is harmless.
 
 **PHP 8.1** is not added to the Dockerfile. Previous major reports "PHP 8.1 not
 in image" until upstream moves `CORE_PREVIOUS_PHP_MIN` to 8.3.

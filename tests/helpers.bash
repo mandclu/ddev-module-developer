@@ -37,6 +37,13 @@ SHIM
 
 # Verify every tool binary is on PATH, all bundled configs are present,
 # and all commands are registered with ddev.
+#
+# The commands checked are a core set every release has, every
+# commands/web/<name> the installed version's manifest lists (so a release
+# test checks that release's own commands), and any <command> given (the
+# directory test passes the repo's commands/web/, so a command missing from
+# install.yaml fails there).
+# Usage: health_checks [<command>...]
 health_checks() {
   # Every command binary must be on PATH inside the web container.
   # phpcompat is excluded: it is a DDEV command script that calls an isolated
@@ -66,11 +73,20 @@ health_checks() {
     assert_success
   done
 
-  # All commands must appear in ddev help.
+  # Every command must appear in ddev help.
+  local manifest="${TESTDIR}/.ddev/addon-metadata/module-developer/manifest.yaml"
+  local -a installed
+  run test -f "${manifest}"
+  assert_success
+  # project_files entries look like "    - commands/web/checks".
+  installed=($(sed -n 's|^[[:space:]]*-[[:space:]]*commands/web/\([^[:space:]]*\)[[:space:]]*$|\1|p' "${manifest}"))
+  # A manifest whose commands can't be read must not pass as "none to check".
+  [ "${#installed[@]}" -gt 0 ]
   run ddev help
   assert_success
-  for cmd in checks checks-fixes parallel-lint phpcs phpcbf phpstan phpmd rector stylelint eslint cspell phpunit phpcompat core-js-install variants; do
-    assert_output --partial "${cmd}"
+  for cmd in checks checks-fixes parallel-lint phpcs phpcbf phpstan phpmd rector stylelint eslint cspell phpunit phpcompat core-js-install "${installed[@]}" "$@"; do
+    # As a command ("  <name>  <description>"), not a word in a description.
+    assert_line --regexp "^[[:space:]]+${cmd}([[:space:]]|\$)"
   done
 
   # phpcs smoke-test: exit 0 (clean) or 1 (violations) are fine; 2+ is a fatal error.

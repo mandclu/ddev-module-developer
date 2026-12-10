@@ -1377,7 +1377,9 @@ corresponding file here.
 7. If the new tool has a corresponding Drupal GitLab CI job, add it to the Phase 1
    sequence in `commands/web/checks` with the appropriate `SKIP_*` and
    `_*_ALLOW_FAILURE` variable names. Also add `parallel-lint` to the binary loop in
-   `tests/helpers.bash` and list the new command in the `ddev help` assertion.
+   `tests/helpers.bash`. The `ddev help` assertion needs no edit: it checks every
+   file in `commands/web/` after a directory install, and the commands the
+   installed manifest lists after a release install.
 8. Document the new command in `README.md` and update the command table in `AGENTS.md`.
 
 

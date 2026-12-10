@@ -59,7 +59,7 @@ XML
   run ddev phpcs web/modules/custom/clean_module
   assert_success
   assert_output --partial "LOCAL_PHPCS"
-  assert_output --partial "ARGS:-s web/modules/custom/clean_module"
+  assert_output --partial "ARGS:-s --standard=/var/www/html/phpcs.xml --report-width=120 web/modules/custom/clean_module"
 }
 
 @test "phpcbf: project vendor/bin binary takes precedence" {
@@ -72,7 +72,93 @@ XML
   run ddev phpcbf web/modules/custom/clean_module
   assert_success
   assert_output --partial "LOCAL_PHPCBF"
-  assert_output --partial "ARGS:web/modules/custom/clean_module"
+  assert_output --partial "ARGS:--standard=/var/www/html/phpcs.xml web/modules/custom/clean_module"
+}
+
+@test "phpcs: the module's config, then the site's, then CI's default from the cache; nothing is written into the project" {
+  make_shim vendor/bin/phpcs LOCAL_PHPCS
+  make_shim vendor/bin/phpcbf LOCAL_PHPCBF
+  local cached="/var/lib/module-developer/cache/upstream/project--gitlab_templates@default-ref/assets/phpcs.xml.dist"
+  ddev exec "rm -f ${cached} ${cached}.fetched-at"
+
+  # Neither: CI's default for the templates ref, cached in the volume.
+  run in_container_run "" "" phpcs "${FAKE_MODULE}"
+  assert_success
+  assert_line "ARGS:-s --standard=${cached} --report-width=120 ${FAKE_MODULE}"
+  [ ! -e phpcs.xml.dist ]
+  run ddev exec "grep -c drupal-contrib-project ${cached}"
+  assert_output "1"
+  run in_container_run "${FAKE_MODULE}" "" phpcbf
+  assert_line "ARGS:--standard=${cached} ."
+
+  # The site's config comes next.
+  printf '<?xml version="1.0"?>\n<ruleset name="Site"/>\n' > phpcs.xml
+  ddev mutagen sync >/dev/null 2>&1 || true
+  run in_container_run "" "" phpcs "${FAKE_MODULE}"
+  assert_line "ARGS:-s --standard=/var/www/html/phpcs.xml --report-width=120 ${FAKE_MODULE}"
+
+  # The module's own config wins, from the project root, the module, or a
+  # subdirectory of it; phpcs's own order of names.
+  printf '<?xml version="1.0"?>\n<ruleset name="Module"/>\n' > "${FAKE_MODULE}/phpcs.xml.dist"
+  printf '<?xml version="1.0"?>\n<ruleset name="Module"/>\n' > "${FAKE_MODULE}/.phpcs.xml"
+  ddev mutagen sync >/dev/null 2>&1 || true
+  run in_container_run "" "" phpcs "${FAKE_MODULE}/src"
+  assert_line "ARGS:-s --standard=/var/www/html/${FAKE_MODULE}/.phpcs.xml --report-width=120 ${FAKE_MODULE}/src"
+  run in_container_run "${FAKE_MODULE}/src" "" phpcbf
+  assert_line "ARGS:--standard=/var/www/html/${FAKE_MODULE}/.phpcs.xml ."
+
+  # A --standard of your own is left alone.
+  run in_container_run "" "" phpcs --standard=PSR12 "${FAKE_MODULE}"
+  assert_line "ARGS:-s --report-width=120 --standard=PSR12 ${FAKE_MODULE}"
+  rm -f phpcs.xml "${FAKE_MODULE}/phpcs.xml.dist" "${FAKE_MODULE}/.phpcs.xml"
+}
+
+@test "phpcs: without the templates' default, the add-on's copy is used, with a note" {
+  make_shim vendor/bin/phpcs LOCAL_PHPCS
+  run in_container_run "" "MODULE_DEVELOPER_TEMPLATES_BASE_URL=file:///nonexistent DDEV_MODULE_DEVELOPER_DATA_DIR=/nonexistent-md" phpcs "${FAKE_MODULE}"
+  assert_success
+  assert_line "ARGS:-s --standard=/mnt/ddev_config/module-developer/config/phpcs.xml --report-width=120 ${FAKE_MODULE}"
+  assert_output --partial "Note: the Drupal GitLab Templates' assets/phpcs.xml.dist couldn't be downloaded and isn't cached"
+}
+
+@test "phpcs: _PHPCS_EXTRA is appended as CI does, without --report-width=120 when it sets a width" {
+  make_shim vendor/bin/phpcs LOCAL_PHPCS
+  printf '<?xml version="1.0"?>\n<ruleset name="Site"/>\n' > phpcs.xml
+  printf 'variables:\n  _PHPCS_EXTRA: "--severity=6 -p"\n' > "${FAKE_MODULE}/.gitlab-ci.yml"
+  ddev mutagen sync >/dev/null 2>&1 || true
+  run in_container_run "" "" phpcs "${FAKE_MODULE}"
+  assert_line "ARGS:-s --standard=/var/www/html/phpcs.xml --report-width=120 --severity=6 -p ${FAKE_MODULE}"
+
+  # The phpcs job's own variables count too.
+  printf 'phpcs:\n  variables:\n    _PHPCS_EXTRA: "--report-width=80"\n' > "${FAKE_MODULE}/.gitlab-ci.yml"
+  ddev mutagen sync >/dev/null 2>&1 || true
+  run in_container_run "${FAKE_MODULE}" "" phpcs
+  assert_line "ARGS:-s --standard=/var/www/html/phpcs.xml --report-width=80 ."
+  rm -f phpcs.xml
+}
+
+@test "phpstan: _PHPSTAN_LEVEL and _PHPSTAN_EXTRA go to analyse, before your own arguments, on the site and a build" {
+  _site_shims
+  printf 'variables:\n  _PHPSTAN_LEVEL: "3"\n  _PHPSTAN_EXTRA: "--memory-limit=1G --debug"\n' > "${FAKE_MODULE}/.gitlab-ci.yml"
+  ddev mutagen sync >/dev/null 2>&1 || true
+  run in_container_run "" "" phpstan analyse "${FAKE_MODULE}" --level=5
+  assert_success
+  assert_output --partial "SITE_PHPSTAN"
+  assert_line --regexp "^ARGS:.*analyse --level=3 --memory-limit=1G --debug ${FAKE_MODULE} --level=5\$"
+  # Not for other subcommands.
+  run in_container_run "${FAKE_MODULE}" "" phpstan clear-result-cache
+  refute_output --partial "--level=3"
+
+  # A build: the variant's own phpstan job beats the top level.
+  printf 'variables:\n  _PHPSTAN_LEVEL: "3"\nphpstan (next minor):\n  variables:\n    _PHPSTAN_LEVEL: "4"\n' > "${FAKE_MODULE}/.gitlab-ci.yml"
+  ddev mutagen sync >/dev/null 2>&1 || true
+  fake_build next-minor
+  run in_container_run "${FAKE_MODULE}" "" variants run next-minor phpstan
+  assert_success
+  assert_line --regexp "^ARGS:analyse --autoload-file=${FAKE_BUILD}/next-minor/vendor/autoload.php --configuration=[^ ]+ --level=4 ${FAKE_BUILD}/next-minor/"
+  fake_build current
+  run in_container_run "${FAKE_MODULE}" "" variants run current phpstan
+  assert_line --regexp "^ARGS:analyse --autoload-file=[^ ]+ --configuration=[^ ]+ --level=3 "
 }
 
 @test "phpmd: project vendor/bin binary takes precedence" {

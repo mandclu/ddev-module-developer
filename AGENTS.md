@@ -151,9 +151,9 @@ arguments (`phpmd`) handle their own argument defaulting separately.
    `web/core/node_modules` is installed, use `core/.eslintrc.passing.json` /
    `core/.stylelintrc.json` — the exact files Drupal CI uses.
 3. **Bundled defaults** — fall back to the add-on's own config files in
-   `.ddev/module-developer/config/` (or, for `phpcs`, download the canonical
-   `phpcs.xml.dist` from the GitLab Templates repository at runtime so it stays
-   current).
+   `.ddev/module-developer/config/`.
+
+`phpcs` and `phpcbf` differ: see "phpcs specifics" below.
 
 Inside the container, bundled config files are available at both
 `/mnt/ddev_config/module-developer/config/<file>` (DDEV's mount point) and
@@ -584,6 +584,16 @@ TMPCONFIG       → includes: [BOOTSTRAP_NEON, extension.neon, rules.neon] + par
 
 Both temp files are deleted after PHPStan exits.
 
+### CI's level and options
+
+`.phpstan-base` runs `phpstan analyze . --autoload-file=… $LEVEL
+$_PHPSTAN_EXTRA`, `LEVEL` being `--level=$_PHPSTAN_LEVEL` when that is set.
+The command reads both with `ci_tool_var <yml> phpstan <variant>` (`CI_ARGS`)
+and inserts them right after `analyse`/`analyze`, so the caller's arguments
+come later and win: on the site (also with a project-root config, as CI
+applies them whatever the config) and against a build (after the no-argument
+default). Other subcommands don't get them.
+
 ### The baseline
 
 CI's `assets/phpstan.neon` (used when the module has no `phpstan.neon`,
@@ -642,6 +652,36 @@ unconditionally. `phpstan-prophecy` (type extension only) and `phpat` (inactive
 until tests are registered) are harmless and left alone. A project-root config
 is never altered: it is the site's own, and decides what runs.
 
+
+## phpcs specifics
+
+`ddev_module_developer_phpcs_standard "$@"` (init.sh, after
+`ddev_module_developer_ci_versions_ensure`) prints the standard both commands
+pass as `--standard=` (nothing when the arguments have `--standard`). CI's
+phpcs job runs from `$CI_PROJECT_DIR`, where phpcs finds the module's own
+config, else it fetches `assets/phpcs.xml.dist`; the site root's config,
+which CI never sees, is kept between the two (Decisions: maintainer's choice):
+
+1. `ddev_module_developer_module_root` (init.sh; moved from variants.sh,
+   which keeps `…_variants_module_root` as a wrapper) of the first existing
+   non-flag argument, else `.`: its `.phpcs.xml`, `phpcs.xml`,
+   `.phpcs.xml.dist`, `phpcs.xml.dist` (phpcs's own order);
+2. `${DDEV_APPROOT}`'s, in the same order;
+3. `ddev_module_developer_ci_asset phpcs.xml.dist` (ci-versions.sh):
+   `<upstream cache>/assets/<name>` for the resolved ref, with the same TTL
+   and offline fallback as the other upstream files; 1 when there is none or
+   the cache isn't writable;
+4. the bundled `config/phpcs.xml`, with a note on stderr.
+
+Passing it explicitly makes the choice independent of the working directory.
+Nothing is written into the project (earlier versions downloaded
+`phpcs.xml.dist` into `${DDEV_APPROOT}` from a hard-coded `default-ref`).
+`phpcs` also appends `_PHPCS_EXTRA` (`ci_tool_var <yml> phpcs current`,
+word-split) after `-s --standard=…`, with `--report-width=120` unless the
+variable sets a width (CI's `--colors` is left out); the arguments come last.
+`phpcbf` gets the standard only. tests: `tests/binary-precedence.bats` (with
+the fixture `tests/testdata/upstream/assets/phpcs.xml.dist`, verbatim) and
+`tests/config-cascade.bats` (real phpcs; `phpcs -e` names the standard).
 
 ## phpcompat specifics
 

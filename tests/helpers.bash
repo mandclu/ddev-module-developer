@@ -132,6 +132,8 @@ fake_build_setup() {
     cp "${DIR}/tests/testdata/upstream/${name}.yml" "${base}/includes/include.drupalci.${name}.yml"
   done
   cp "${DIR}/tests/testdata/upstream/scripts/"*.php "${base}/scripts/"
+  mkdir -p "${base}/assets"
+  cp "${DIR}/tests/testdata/upstream/assets/"* "${base}/assets/"
   for v in 8.3 8.5; do
     cat > "${TESTDIR}/.md-shims/php${v}" <<'SHIM'
 #!/usr/bin/env bash

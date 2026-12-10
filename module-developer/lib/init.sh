@@ -313,6 +313,78 @@ ddev_module_developer_drupal_root() {
   ddev_module_developer_variant_use "${root}"
 }
 
+# Print the module root for a path: its git repository's top level when that
+# is below ${DDEV_APPROOT} (CI builds the repository), else the outermost
+# directory between the path and ${DDEV_APPROOT} with a top-level *.info.yml or
+# recipe.yml. Returns 1 when there is none.
+#
+# Usage: ddev_module_developer_module_root [<path>]
+ddev_module_developer_module_root() {
+  local start="${1:-.}" dir root top d found=""
+  [ -d "${start}" ] || start="$(dirname "${start}")"
+  dir="$(cd "${start}" 2>/dev/null && pwd -P)" || return 1
+  root="$(cd "${DDEV_APPROOT}" 2>/dev/null && pwd -P)" || return 1
+  case "${dir}/" in
+    "${root}/"?*) ;;
+    *) return 1 ;;
+  esac
+
+  top="$(git -C "${dir}" rev-parse --show-toplevel 2>/dev/null)"
+  case "${top}/" in
+    "${root}/"?*) printf '%s\n' "${top}"; return 0 ;;
+  esac
+
+  d="${dir}"
+  while [ "${d}" != "${root}" ]; do
+    if [ -f "${d}/recipe.yml" ] || compgen -G "${d}/*.info.yml" >/dev/null; then
+      found="${d}"
+    fi
+    d="${d%/*}"
+  done
+  [ -n "${found}" ] || return 1
+  printf '%s\n' "${found}"
+}
+
+# Print the PHP_CodeSniffer standard `phpcs` and `phpcbf` use for <args>, as
+# a file path, or nothing when the arguments choose one (--standard). CI's
+# phpcs job uses the module's own config, else the templates'
+# assets/phpcs.xml.dist; the site root's config, which CI never sees, is kept
+# between the two (maintainer's choice):
+# 1. the module root's .phpcs.xml, phpcs.xml, .phpcs.xml.dist or
+#    phpcs.xml.dist (phpcs's own order), for the first existing path argument,
+#    else the current directory;
+# 2. the site root's, in the same order;
+# 3. assets/phpcs.xml.dist for the resolved templates ref, cached in the
+#    volume (ddev_module_developer_ci_asset);
+# 4. the add-on's copy of it, with a note on stderr, when 3 can't be had.
+# Needs ddev_module_developer_ci_versions_ensure first.
+#
+# Usage: ddev_module_developer_phpcs_standard [<args>...]
+ddev_module_developer_phpcs_standard() {
+  local arg start="" root name file
+  for arg in "$@"; do
+    case "${arg}" in
+      --standard | --standard=*) return 0 ;;
+      -*) continue ;;
+    esac
+    if [ -z "${start}" ] && [ -e "${arg}" ]; then start="${arg}"; fi
+  done
+  if root="$(ddev_module_developer_module_root "${start:-.}")"; then
+    for name in .phpcs.xml phpcs.xml .phpcs.xml.dist phpcs.xml.dist; do
+      if [ -f "${root}/${name}" ]; then printf '%s\n' "${root}/${name}"; return 0; fi
+    done
+  fi
+  for name in .phpcs.xml phpcs.xml .phpcs.xml.dist phpcs.xml.dist; do
+    if [ -f "${DDEV_APPROOT}/${name}" ]; then printf '%s\n' "${DDEV_APPROOT}/${name}"; return 0; fi
+  done
+  if file="$(ddev_module_developer_ci_asset phpcs.xml.dist)"; then
+    printf '%s\n' "${file}"
+    return 0
+  fi
+  echo "Note: the Drupal GitLab Templates' assets/phpcs.xml.dist couldn't be downloaded and isn't cached; using the add-on's copy of it." >&2
+  printf '%s\n' "${DDEV_MODULE_DEVELOPER_CONFIG_DIR}/phpcs.xml"
+}
+
 # Make CI's variables for <ci yml> available (ci-versions.sh, with the
 # templates' upstream files from the cache or a download), unless they are
 # already loaded (a build's setup loads them). Downloads give up quickly (2s

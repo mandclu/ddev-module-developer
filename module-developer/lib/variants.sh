@@ -63,36 +63,12 @@ _MDV_ROOT_SKIP=(.git .idea build.env get-file-via-curl.sh vendor)
 # The module
 # ---------------------------------------------------------------------------
 
-# Print the module root for a path: its git repository's top level when that
-# is below ${DDEV_APPROOT} (CI builds the repository), else the outermost
-# directory between the path and ${DDEV_APPROOT} with a top-level *.info.yml or
-# recipe.yml. Returns 1 when there is none.
+# The module root for a path (see ddev_module_developer_module_root in
+# init.sh). Returns 1 when there is none.
 #
 # Usage: ddev_module_developer_variants_module_root [<path>]
 ddev_module_developer_variants_module_root() {
-  local start="${1:-.}" dir root top d found=""
-  [ -d "${start}" ] || start="$(dirname "${start}")"
-  dir="$(cd "${start}" 2>/dev/null && pwd -P)" || return 1
-  root="$(cd "${DDEV_APPROOT}" 2>/dev/null && pwd -P)" || return 1
-  case "${dir}/" in
-    "${root}/"?*) ;;
-    *) return 1 ;;
-  esac
-
-  top="$(git -C "${dir}" rev-parse --show-toplevel 2>/dev/null)"
-  case "${top}/" in
-    "${root}/"?*) printf '%s\n' "${top}"; return 0 ;;
-  esac
-
-  d="${dir}"
-  while [ "${d}" != "${root}" ]; do
-    if [ -f "${d}/recipe.yml" ] || compgen -G "${d}/*.info.yml" >/dev/null; then
-      found="${d}"
-    fi
-    d="${d%/*}"
-  done
-  [ -n "${found}" ] || return 1
-  printf '%s\n' "${found}"
+  ddev_module_developer_module_root "$@"
 }
 
 # Set MDV_PROJECT_NAME, MDV_PROJECT_TYPE, MDV_WEB_ROOT and MDV_PROJECT_FOLDER

@@ -20,6 +20,18 @@ variables:
   _LENIENT_ALLOW_LIST:
     value: ''
     description: "(shortened)"
+  _PHPCS_EXTRA:
+    value: ''
+    description: "(shortened)"
+  _PHPSTAN_LEVEL:
+    value: ''
+    description: "(shortened)"
+  _PHPSTAN_BASELINE_FILENAME:
+    value: 'phpstan-baseline.neon'
+    description: "(shortened)"
+  _PHPSTAN_EXTRA:
+    value: ''
+    description: "(shortened)"
   PHPUNIT_FAIL_ON_PHPUNIT_DEPRECATION:
     value: '0'
     description: "(shortened)"

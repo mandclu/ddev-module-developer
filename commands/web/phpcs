@@ -24,16 +24,19 @@ if [ "$#" -eq 0 ]; then
   set -- .
 fi
 
-# Use project-level config if present at the project root.
-for config in phpcs.xml phpcs.xml.dist .phpcs.xml; do
-  if [ -f "${DDEV_APPROOT}/${config}" ]; then
-    exec "${PHPCS}" -s "$@"
-  fi
-done
+# As CI's phpcs job: the module's config, else the templates' default (with
+# the site root's config between the two), passed explicitly; see
+# ddev_module_developer_phpcs_standard in init.sh. Nothing is written into
+# the project.
+CI_YML="$(ddev_module_developer_find_ci_yml_for_args "$@")"
+ddev_module_developer_ci_versions_ensure "${CI_YML}"
+STANDARD="$(ddev_module_developer_phpcs_standard "$@")"
+OPTIONS=(-s)
+[ -z "${STANDARD}" ] || OPTIONS+=(--standard="${STANDARD}")
 
-# No project-level config found; download the Drupal GitLab Templates default
-# so local checks match what the Drupal CI pipeline enforces.
-curl -fsSL -o "${DDEV_APPROOT}/phpcs.xml.dist" \
-  https://git.drupalcode.org/project/gitlab_templates/-/raw/default-ref/assets/phpcs.xml.dist
+# CI appends $_PHPCS_EXTRA (word-split, as its shell does), adding
+# --report-width=120 unless that sets a width. Your own arguments come last.
+read -ra EXTRA <<< "$(ddev_module_developer_ci_tool_var "${CI_YML}" phpcs current _PHPCS_EXTRA)"
+[[ "${EXTRA[*],,}" =~ --report-width ]] || OPTIONS+=(--report-width=120)
 
-exec "${PHPCS}" -s "$@"
+exec "${PHPCS}" "${OPTIONS[@]}" "${EXTRA[@]}" "$@"

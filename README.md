@@ -722,16 +722,29 @@ Place a config file in your project root to override the bundled default for any
 
 | Tool           | Config file(s)                                                                              |
 | -------------- | ------------------------------------------------------------------------------------------- |
-| phpcs / phpcbf | `phpcs.xml` or `phpcs.xml.dist`                                                             |
+| phpcs / phpcbf | `phpcs.xml` or `phpcs.xml.dist` (your module's own comes first; see [PHP_CodeSniffer's standard](#php_codesniffers-standard)) |
 | phpstan        | `phpstan.neon` or `phpstan.neon.dist`                                                       |
 | rector         | `rector.php` or `rector.php.dist`                                                           |
 | stylelint      | `.stylelintrc.json` (or any [supported format](https://stylelint.io/user-guide/configure/)) |
 | eslint         | `.eslintrc.json` (or any [supported format](https://eslint.org/docs/latest/use/configure/)) |
 | cspell         | `.cspell.json`                                                                              |
 
-The bundled `phpcs.xml` matches the [GitLab Templates default](https://git.drupalcode.org/project/gitlab_templates/-/blob/main/assets/phpcs.xml.dist): only the `Drupal` standard is enforced; `DrupalPractice` is commented out and can be enabled if required.
+### PHP_CodeSniffer's standard
 
-The bundled `phpstan.neon` runs at level 0, matching the GitLab Templates default. To raise the level, add a `phpstan.neon` to your project root:
+CI's phpcs job uses your module's own `.phpcs.xml`, `phpcs.xml`, `.phpcs.xml.dist` or `phpcs.xml.dist`, else the [GitLab Templates default](https://git.drupalcode.org/project/gitlab_templates/-/blob/main/assets/phpcs.xml.dist), which enforces the `Drupal` standard only. `ddev phpcs` and `ddev phpcbf` pick the standard in this order and pass it with `--standard`:
+
+1. your module's own config, at the module's root (its git repository's top level, or its outermost directory with a `*.info.yml`), as in CI;
+2. a config in your project root, which CI doesn't see, so a site-wide standard keeps working;
+3. the templates' `assets/phpcs.xml.dist` for your templates ref, downloaded and cached like the CI variant versions;
+4. offline with nothing cached, the add-on's copy of it, with a note.
+
+Nothing is written into your project. Earlier versions downloaded the default into your project root as `phpcs.xml.dist`; if that file is still there and you didn't add it yourself, delete it, or it is used as your project's config (step 2). A `--standard` you pass yourself is used as it is.
+
+`_PHPCS_EXTRA` in your `.gitlab-ci.yml` (top-level or on the `phpcs:` job) is appended to phpcs's options, as in CI, followed by your own arguments. Like CI, phpcs gets `--report-width=120` unless `_PHPCS_EXTRA` sets a width.
+
+### PHPStan's level and options
+
+The bundled `phpstan.neon` runs at level 0, matching the GitLab Templates default. As in CI, `_PHPSTAN_LEVEL` in your `.gitlab-ci.yml` (top-level, on `phpstan:`, or on a variant's `phpstan (…)` job for its build) sets the level with `--level`, and `_PHPSTAN_EXTRA` adds options to `phpstan analyse`. Your own arguments come after them, so `ddev phpstan analyse --level=5` still wins. You can also raise the level in a `phpstan.neon`:
 
 ```neon
 parameters:

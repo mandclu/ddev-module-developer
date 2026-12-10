@@ -429,6 +429,39 @@ ddev_module_developer_ci_versions_scripts() {
   return 1
 }
 
+# Print the path of the templates' assets/<name> for the resolved ref: the
+# cached copy while it is fresh (MODULE_DEVELOPER_UPSTREAM_CACHE_TTL), else a
+# download into the cache, else (offline) the cached copy whatever its age.
+# Returns 1 when there is none, including when the cache isn't writable.
+#
+# Usage: ddev_module_developer_ci_asset <name>
+ddev_module_developer_ci_asset() {
+  local name="$1" cache file now ttl fetched tmp
+  cache="$(_md_cache_dir)/assets"
+  file="${cache}/${name}"
+  now="$(date +%s)"
+  ttl="$(_md_cache_ttl_seconds)"
+  if [ -s "${file}" ]; then
+    fetched="$(cat "${file}.fetched-at" 2>/dev/null)"
+    [[ "${fetched}" =~ ^[0-9]+$ ]] || fetched=0
+    if [ "${ttl}" -gt 0 ] && [ $(( now - fetched )) -lt "${ttl}" ]; then
+      printf '%s\n' "${file}"
+      return 0
+    fi
+  fi
+  tmp="$(mktemp)"
+  if _md_download_file "assets/${name}" "${tmp}" >/dev/null && [ -s "${tmp}" ] \
+      && mkdir -p "${cache}" 2>/dev/null && cp "${tmp}" "${file}" 2>/dev/null \
+      && echo "${now}" > "${file}.fetched-at" 2>/dev/null; then
+    rm -f "${tmp}"
+    printf '%s\n' "${file}"
+    return 0
+  fi
+  rm -f "${tmp}"
+  [ -s "${file}" ] || return 1
+  printf '%s\n' "${file}"
+}
+
 # Print the name of every variable a variant's composer job can see (upstream
 # files, main.yml's globals, the project's top-level variables, the template
 # job's and the project's job variables), one per line, unsorted, possibly

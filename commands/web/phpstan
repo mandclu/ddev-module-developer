@@ -54,6 +54,14 @@ ddev_module_developer_ci_versions_ensure "${CI_YML}"
 # module's folder. The templates' default when they can't be read.
 BASELINE="$(ddev_module_developer_ci_tool_var "${CI_YML}" phpstan "${CI_VARIANT}" _PHPSTAN_BASELINE_FILENAME)"
 BASELINE="${BASELINE:-phpstan-baseline.neon}"
+# CI passes --level=$_PHPSTAN_LEVEL when it is set, then $_PHPSTAN_EXTRA
+# (word-split, as its shell does), to `phpstan analyze`. They go right after
+# the subcommand, so your own arguments come later and win.
+CI_ARGS=()
+LEVEL="$(ddev_module_developer_ci_tool_var "${CI_YML}" phpstan "${CI_VARIANT}" _PHPSTAN_LEVEL)"
+[ -z "${LEVEL}" ] || CI_ARGS+=(--level="${LEVEL}")
+read -ra CI_EXTRA <<< "$(ddev_module_developer_ci_tool_var "${CI_YML}" phpstan "${CI_VARIANT}" _PHPSTAN_EXTRA)"
+CI_ARGS+=("${CI_EXTRA[@]}")
 
 # Against a variant build, run as CI's phpstan job does: from the module's
 # folder in the build ($DRUPAL_PROJECT_FOLDER), with the build's phpstan on
@@ -73,6 +81,9 @@ if [ -n "${DDEV_MODULE_DEVELOPER_BUILD}" ]; then
   # the build (or the current directory's place in it).
   DEFAULT_PATH=""
   [ "${NO_ARGS}" = "0" ] || set -- analyse
+  case "$1" in
+    analyse | analyze) set -- "$1" "${CI_ARGS[@]}" "${@:2}" ;;
+  esac
   case "$1" in
     analyse | analyze)
       ddev_module_developer_has_path_arg "${@:2}" || DEFAULT_PATH="$(ddev_module_developer_build_default_path)"
@@ -125,6 +136,10 @@ fi
 # With MODULE_DEVELOPER_PHP set, the site's phpstan runs on that PHP.
 RUN=("${PHPSTAN}")
 [ -z "${DDEV_MODULE_DEVELOPER_PHP_CMD}" ] || RUN=("${DDEV_MODULE_DEVELOPER_PHP_CMD}" "$(command -v "${PHPSTAN}")")
+
+case "$1" in
+  analyse | analyze) set -- "$1" "${CI_ARGS[@]}" "${@:2}" ;;
+esac
 
 # If the project root provides its own phpstan config, use it as-is.
 for config in phpstan.neon phpstan.neon.dist phpstan.dist.neon; do

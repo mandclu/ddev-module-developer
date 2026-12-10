@@ -39,7 +39,7 @@ command running inside the web container.
 
 | Command        | Tool                                     | Language  |
 | -------------- | ---------------------------------------- | --------- |
-| `checks`       | Orchestrator — runs all CI checks, plus phpstan and phpunit against built opted-in variants (`--variants`), asking first to rebuild stale and build missing ones (`--stale-builds`); `--fresh-current`: three of them against a CI-style `current` build | all       |
+| `checks`       | Orchestrator — runs all CI checks, plus phpstan and phpunit against built opted-in variants (`--variants`), asking first to rebuild stale and build missing ones (`--stale-builds`); `--fresh-current`: four of them against a CI-style `current` build | all       |
 | `checks-fixes` | Orchestrator — runs all auto-fixers      | all       |
 | `parallel-lint`| php-parallel-lint (PHP syntax)           | PHP       |
 | `phpcs`        | PHP_CodeSniffer                          | PHP       |
@@ -52,7 +52,7 @@ command running inside the web container.
 | `eslint`       | ESLint + Prettier + yml plugin           | JS/YAML   |
 | `cspell`       | CSpell                                   | all       |
 | `core-js-install` | Runs `yarn install` in `web/core` for eslint/stylelint CI parity | JS |
-| `variants`     | `list` the CI opt-in variants, the versions CI would use and the local builds; `build`, `clean`, `shell`, `copy` a variant build; `run` parallel-lint, phpstan or phpunit against one; `drupal-cms`: CI's Drupal CMS job (`build`, then `run drupal-cms`) | all |
+| `variants`     | `list` the CI opt-in variants, the versions CI would use and the local builds; `build`, `clean`, `shell`, `copy` a variant build; `run` parallel-lint, phpstan or phpunit against one (phpcs: `current` only); `drupal-cms`: CI's Drupal CMS job (`build`, then `run drupal-cms`) | all |
 
 All PHP tools are installed globally via Composer into `/usr/local/composer/` and
 symlinked into `/usr/local/bin/`. Node.js tools are installed globally via npm.
@@ -480,6 +480,20 @@ Nothing is printed when everything matches; with any `⚠`, one
   identical differences are grouped into one line, `Database <here> for the
   <a>, <b> and <c> builds; CI uses <there> (…)`. variants.sh must be
   sourced when any are passed (it is, whenever a build ran).
+- **PHP_CodeSniffer**: `checks` itself (not `env_warnings`) appends
+  `ddev_module_developer_phpcs_versions_line` (variants.sh, after
+  `ddev_module_developer_variants_project` for `TARGET`'s module root,
+  with that root's `.gitlab-ci.yml` loaded and `CI_YML` reloaded
+  afterwards) when `SKIP_PHPCS` isn't set and phpcs didn't run on the
+  build (`BUILD_DIR` empty). It compares `squizlabs/php_codesniffer` and
+  `drupal/coder` in the installed.json of the phpcs `ddev phpcs` runs (the
+  site's `vendor/` when `vendor/bin/phpcs` exists, else
+  `/usr/local/composer`) with the current build's (CI's phpcs job
+  `needs: [composer]`), as strings without a leading `v`: `⚠ … here (the
+  site's|the image's); CI's current build has …` when they differ. With no
+  `built` stamp or no installed.json, a `-` line names the local versions
+  and why (Decisions: the maintainer chose a line even then). Coder isn't
+  pinned in the image.
 - **Unavailable**: values the project sets literally are still compared;
   one `-  <names> not compared with CI  (CI versions unknown — upstream files
   unavailable)` line names the rest.
@@ -500,7 +514,8 @@ goes to a `mktemp` file (removed on every path, with an EXIT trap) and to the
 build's own `build.log`. Only a summary is printed, plus the last 20 lines on
 failure.
 
-- **Routing.** `_build_check` runs PHP Lint, PHPStan and PHPUnit through
+- **Routing.** `_build_check` runs PHP Lint, PHP CodeSniffer, PHPStan and
+  PHPUnit through
   `run_check` with `RUN_ENV=(MODULE_DEVELOPER_DRUPAL_ROOT=<build>
   MODULE_DEVELOPER_PHP=)` (`run_check` runs `env "${RUN_ENV[@]}" bash …`),
   so the tools' build branches (see "Running against a variant build")
@@ -509,15 +524,15 @@ failure.
 - **Failure.** Anything that leaves no usable build sets `BUILD_FAILED`: a
   failed step, the preflight (upstream unavailable, blank versions, no
   `php${V}`), no module, a held lock, or a build that still reads as stale.
-  `_on_build` then records each of the three as
+  `_on_build` then records each of the four as
   `✗ <name> (current build)  (build failed — <reason>)`, counted in `fail`,
   without running, whatever allow_failure says. PHPUnit is ✗, not "skipped —
   preceding checks failed". The reason is the `Can't build current for …:`
   line, else the stamp's error, else the last line of output.
 - **Skips.** `_fresh_current_needed` builds only when at least one of the
-  three would run. `SKIP_*` and the opt-out apply as without the flag; with
-  `OPT_IN_TEST_CURRENT=0`, PHP Lint still runs on the build (CI's
-  `composer-lint` still `needs: [composer]`). The "preceding checks failed"
+  four would run. `SKIP_*` and the opt-out apply as without the flag; with
+  `OPT_IN_TEST_CURRENT=0`, PHP Lint and PHP CodeSniffer still run on the
+  build (CI's `composer-lint` and `phpcs` still `needs: [composer]`). The "preceding checks failed"
   gate stays. With a build, Phase 3's site bootstrap and mink checks are
   skipped, because phpunit's build branch checks the build's own. Every
   test type runs against the build (see "The build's web server" under
@@ -528,7 +543,7 @@ failure.
   Selenium: …)` line follows, counted in `skip_count`.
 - **Environment warnings.** With a usable build,
   `ddev_module_developer_env_warnings <with_db> 1 …` leaves out PHP, core
-  and the site's database; when its phpunit ran, `current` is in
+  and the site's database, and `checks` leaves out the PHP_CodeSniffer line; when its phpunit ran, `current` is in
   `PHPUNIT_BUILDS_RAN`, so the build's database is compared:
   `Database MariaDB 11.8 for the current build; CI uses …`. With a failed
   build the lines are the site's.
@@ -679,7 +694,7 @@ Nothing is written into the project (earlier versions downloaded
 `phpcs` also appends `_PHPCS_EXTRA` (`ci_tool_var <yml> phpcs current`,
 word-split) after `-s --standard=…`, with `--report-width=120` unless the
 variable sets a width (CI's `--colors` is left out); the arguments come last.
-`phpcbf` gets the standard only. tests: `tests/binary-precedence.bats` (with
+`phpcbf` gets the standard only. With `MODULE_DEVELOPER_DRUPAL_ROOT` set to a build, `phpcs` runs the build's phpcs instead (see "Running against a variant build"); with `MODULE_DEVELOPER_PHP`, the site's phpcs runs on that PHP. tests: `tests/binary-precedence.bats` (with
 the fixture `tests/testdata/upstream/assets/phpcs.xml.dist`, verbatim) and
 `tests/config-cascade.bats` (real phpcs; `phpcs -e` names the standard).
 
@@ -1086,7 +1101,7 @@ for real.
 
 ## Running against a variant build (`variants run`)
 
-`parallel-lint`, `phpstan` and `phpunit` read `MODULE_DEVELOPER_DRUPAL_ROOT`
+`parallel-lint`, `phpcs`, `phpstan` and `phpunit` read `MODULE_DEVELOPER_DRUPAL_ROOT`
 (unset, empty or `${DDEV_APPROOT}` = the site, unchanged) and
 `MODULE_DEVELOPER_PHP` (`8.3` → `php8.3`, or a command/path; for the site it
 prefixes the tool, otherwise the shebang runs it). `ddev variants run <variant>
@@ -1095,7 +1110,7 @@ prefixes the tool, otherwise the shebang runs it). `ddev variants run <variant>
 with the root set to the build and `MODULE_DEVELOPER_PHP` cleared. The tool's
 exit code passes straight through. Nothing here builds.
 
-- **init.sh.** Each of the three calls `ddev_module_developer_drupal_root ||
+- **init.sh.** Each of the four calls `ddev_module_developer_drupal_root ||
   exit 1` after its own argument defaulting. For a root other than the site,
   that sources `ci-versions.sh` and `variants.sh` and calls
   `ddev_module_developer_variant_use <dir>`. Everything about the build comes
@@ -1257,6 +1272,17 @@ exit code passes straight through. Nothing here builds.
   `…_db_drop_all` drops every `^variant_.+__(<variant names>)$`.
   `variants clean <v>` (also with no build left), `clean --all` and
   `clean --everywhere` (both forms) call them after removing the builds.
+- **phpcs** (`phpcs:`, which `needs: [composer]`; `variants run` takes it
+  for `current` only, exit 2 otherwise, as CI has no variant phpcs jobs):
+  `cd <build>` (`$CI_PROJECT_DIR`), `php${V} <build>/vendor/bin/phpcs -s
+  [--standard=<asset>] --basepath=<_BUILD_PROJECT> [--report-width=120]
+  $_PHPCS_EXTRA <args>`, the args translated, `_BUILD_PROJECT` by default.
+  phpcs finds a module config linked at the build root itself, as CI's
+  does; only without one is `ddev_module_developer_ci_asset
+  phpcs.xml.dist` (else the bundled copy, with a note) passed. The site
+  root's config never applies. `--basepath` (CI's) and `--report-width`
+  are left out when the arguments or `_PHPCS_EXTRA` set them. phpcbf has
+  no build branch: it rewrites the live files with the site's tools.
 - **parallel-lint** (`composer-lint`) runs `php${V}
   <build>/vendor/bin/parallel-lint` (it lints with `PHP_BINARY`) with the
   site's arguments, on the **live** files, untranslated. parallel-lint doesn't

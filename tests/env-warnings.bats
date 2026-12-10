@@ -23,6 +23,7 @@ MODULE="web/modules/custom/clean_module"
 UPSTREAM_DIR=".md-upstream"
 BASE_URL="file:///var/www/html/${UPSTREAM_DIR}"
 CACHE_DIR="/var/lib/module-developer/cache"
+BUILD_DIR="/var/lib/module-developer/clean_module"
 SHIM_BIN=".md-bin"
 COMPOSER_CACHE=".md-composer-cache"
 
@@ -54,7 +55,7 @@ _cleanup() {
   cd "${TESTDIR}"
   rm -rf "${UPSTREAM_DIR}" "${SHIM_BIN}" "${COMPOSER_CACHE}" vendor web/core
   rm -f .gitlab-ci.yml "${MODULE}/.gitlab-ci.yml" phpcs.xml phpstan.neon phpunit.xml
-  ddev exec "rm -rf ${CACHE_DIR}"
+  ddev exec "rm -rf ${CACHE_DIR} ${BUILD_DIR}"
 }
 
 setup() {
@@ -62,6 +63,9 @@ setup() {
   _upstream
   _shims
   _composer_cache
+  # The site's phpcs and coder match the current build's, so that the
+  # other tests see no PHP_CodeSniffer line.
+  _phpcs_versions 3.13.6 8.3.31 3.13.6 8.3.31
 }
 
 teardown() {
@@ -109,6 +113,26 @@ SHIM
 
 # Composer's cached Packagist metadata for drupal/core (minified p2 format):
 # pre-releases and versions outside ~11.0 must be ignored.
+# _phpcs_versions <site phpcs> <site coder> [<build phpcs> <build coder>]
+# Write the site's vendor/composer/installed.json with those versions, and,
+# given build versions, a built current build of clean_module whose
+# installed.json has them ("-" leaves a package out). Without them, no build.
+_phpcs_versions() {
+  _installed_json() {
+    local list=()
+    [ "$1" = "-" ] || list+=("{\"name\":\"squizlabs/php_codesniffer\",\"version\":\"$1\"}")
+    [ "$2" = "-" ] || list+=("{\"name\":\"drupal/coder\",\"version\":\"$2\"}")
+    printf '{"packages":[%s]}\n' "$(IFS=,; echo "${list[*]}")"
+  }
+  mkdir -p vendor/composer
+  _installed_json "$1" "$2" > vendor/composer/installed.json
+  ddev exec "rm -rf ${BUILD_DIR}"
+  if [ "$#" -ge 4 ]; then
+    ddev exec "mkdir -p ${BUILD_DIR}/current/.module-developer ${BUILD_DIR}/current/vendor/composer && echo '{\"status\":\"built\",\"variant\":\"current\"}' > ${BUILD_DIR}/current/.module-developer/stamp.json && echo '$(_installed_json "$3" "$4")' > ${BUILD_DIR}/current/vendor/composer/installed.json"
+  fi
+  ddev mutagen sync >/dev/null 2>&1 || true
+}
+
 _composer_cache() {
   local dir="${COMPOSER_CACHE}/repo/https---repo.packagist.org"
   mkdir -p "${dir}"
@@ -511,4 +535,56 @@ _dist_core() {
   assert_output --partial "Drupal core bootstrap not found"
   run _checks ""
   assert_line "  -  PHPUnit  (skipped — Drupal test bootstrap not installed)"
+}
+
+# ---------------------------------------------------------------------------
+# PHP_CodeSniffer and Coder against the current build's
+# ---------------------------------------------------------------------------
+
+@test "phpcs versions: the site's against the current build's; none when they match" {
+  _ci_yml
+  _phpcs_versions 4.0.4 v9.0.1 3.13.6 8.3.31
+  run _checks ""
+  assert_success
+  assert_line "  ⚠  PHP_CodeSniffer 4.0.4 and Coder 9.0.1 here (the site's); CI's current build has PHP_CodeSniffer 3.13.6 and Coder 8.3.31 (--fresh-current uses them)"
+  assert_line "  Local results may differ from CI. --no-env-warnings hides this."
+  assert_line "Result: passed  (3 skipped, 4 passed)"
+
+  # A package missing on one side.
+  _phpcs_versions 3.13.6 - 3.13.6 8.3.31
+  run _checks ""
+  assert_line "  ⚠  PHP_CodeSniffer 3.13.6 and Coder ? here (the site's); CI's current build has PHP_CodeSniffer 3.13.6 and Coder 8.3.31 (--fresh-current uses them)"
+
+  # Without the site's own phpcs, the image's (global) one is compared.
+  _phpcs_versions 3.13.6 8.3.31 0.0.1 0.0.2
+  rm -f vendor/bin/phpcs
+  ddev mutagen sync >/dev/null 2>&1 || true
+  run _checks ""
+  assert_output --regexp "  ⚠  PHP_CodeSniffer [0-9][^ ]* and Coder [0-9][^ ]* here \(the image's\); CI's current build has PHP_CodeSniffer 0\.0\.1 and Coder 0\.0\.2 "
+  refute_output --partial "(the site's)"
+}
+
+@test "phpcs versions: without a usable current build, a - line says why; SKIP_PHPCS and --no-env-warnings leave it out" {
+  _ci_yml
+  _phpcs_versions 4.0.4 9.0.1
+  run _checks ""
+  assert_success
+  assert_output --partial "── Environment vs CI ──"
+  assert_line "  -  PHP_CodeSniffer 4.0.4 and Coder 9.0.1 (the site's) not compared with CI  (no current build; 'ddev variants build current' makes one)"
+  # A "-" line alone isn't a difference.
+  refute_output --partial "Local results may differ"
+  assert_line "Result: passed  (3 skipped, 4 passed)"
+
+  ddev exec "mkdir -p ${BUILD_DIR}/current/.module-developer && echo '{\"status\":\"failed\"}' > ${BUILD_DIR}/current/.module-developer/stamp.json"
+  run _checks ""
+  assert_line "  -  PHP_CodeSniffer 4.0.4 and Coder 9.0.1 (the site's) not compared with CI  (the current build failed; 'ddev variants build current' remakes it)"
+
+  _ci_yml '  SKIP_PHPCS: "1"'
+  run _checks ""
+  refute_output --partial "PHP_CodeSniffer"
+  refute_output --partial "Environment vs CI"
+
+  _ci_yml
+  run _checks "" --no-env-warnings
+  refute_output --partial "PHP_CodeSniffer"
 }

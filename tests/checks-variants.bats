@@ -383,7 +383,7 @@ YAML
 # the fake_build_setup upstream fixtures and scripts, and PATH shims for
 # php8.3 / php8.5 (PHP scripts and -r go to the image's php), composer and
 # git, as in tests/variants-build.bats. The composer shim's `install` writes a
-# vendor/ whose bin/ has BUILD_* shims for parallel-lint, phpstan and phpunit
+# vendor/ whose bin/ has BUILD_* shims for parallel-lint, phpcs, phpstan and phpunit
 # (like fake_build's), plus behat/mink; git's checkout adds core's tests/. A
 # log in .md-shims/log records each composer call, so a test can tell
 # whether a build ran.
@@ -417,7 +417,7 @@ case "$1" in
     printf '<?php class Drupal { const VERSION = "11.9.1"; }\n' > web/core/lib/Drupal.php
     echo '{"packages":[{"name":"drupal/core","installation-source":"dist"}]}' > vendor/composer/installed.json
     printf '{"packages":[{"name":"drupal/core","version":"11.9.1","source":{"type":"git","url":"https://github.com/drupal/core.git","reference":"0123456789abcdef0123456789abcdef01234567"}}],"packages-dev":[]}\n' > composer.lock
-    for tool in phpstan phpunit parallel-lint; do
+    for tool in phpstan phpunit parallel-lint phpcs; do
       label="BUILD_$(printf '%s' "${tool}" | tr 'a-z-' 'A-Z_')"
       printf '#!/usr/bin/env bash\necho "%s"\necho "PWD:$(pwd)"\necho "ARGS:$*"\nexit ${SHIM_EXIT:-0}\n' "${label}" > "vendor/bin/${tool}"
       chmod +x "vendor/bin/${tool}"
@@ -459,7 +459,7 @@ _installs() {
   ddev exec "grep -c '^COMPOSER_ARGS:install' ${SHIM_LOG} || true"
 }
 
-@test "fresh-current: a missing build is built first; PHP Lint, PHPStan and PHPUnit run on it, the rest on the site" {
+@test "fresh-current: a missing build is built first; PHP Lint, PHP CodeSniffer, PHPStan and PHPUnit run on it, the rest on the site" {
   _build_shims
   _ci_yml
   run _fc_checks "" --fresh-current
@@ -477,15 +477,19 @@ _installs() {
   assert_output --partial "BUILD_PARALLEL_LINT"
   assert_output --partial "BUILD_PHPSTAN"
   assert_output --partial "BUILD_PHPUNIT"
+  assert_output --partial "BUILD_PHPCS"
   assert_output --partial "PWD:${FAKE_BUILD}/current/${FAKE_MODULE}"
+  # phpcs runs from the build root, as CI's job does from $CI_PROJECT_DIR.
+  assert_line "PWD:${FAKE_BUILD}/current"
+  assert_output --regexp "ARGS:-s --standard=[^ ]*/assets/phpcs\.xml\.dist --basepath=${FAKE_BUILD}/current/${FAKE_MODULE} --report-width=120 ${FAKE_BUILD}/current/${FAKE_MODULE}"
   refute_output --partial "SHIM_PARALLEL_LINT"
   refute_output --partial "SHIM_PHPSTAN"
   refute_output --partial "SHIM_PHPUNIT"
-  assert_output --partial "SHIM_PHPCS"
+  refute_output --partial "SHIM_PHPCS"
 
   run _summary
   assert_line --index 1 "  ✓  PHP Lint (current build · 11.9.1 · PHP 8.3)"
-  assert_line --index 2 "  ✓  PHP CodeSniffer"
+  assert_line --index 2 "  ✓  PHP CodeSniffer (current build · 11.9.1 · PHP 8.3)"
   assert_line --index 3 "  ✓  PHPStan (current build · 11.9.1 · PHP 8.3)"
   assert_line "  ✓  PHPUnit (current build · 11.9.1 · PHP 8.3)"
   assert_line "Result: passed  (3 skipped, 4 passed)"
@@ -547,9 +551,9 @@ _installs() {
   assert_output "0"
 }
 
-@test "fresh-current: a failed build makes all three ✗ whatever allow_failure says, and exits 1" {
+@test "fresh-current: a failed build makes all four ✗ whatever allow_failure says, and exits 1" {
   _build_shims
-  _ci_yml '  _COMPOSER_LINT_ALLOW_FAILURE: "1"' '  _PHPSTAN_ALLOW_FAILURE: "1"' '  _PHPUNIT_ALLOW_FAILURE: "1"'
+  _ci_yml '  _COMPOSER_LINT_ALLOW_FAILURE: "1"' '  _PHPCS_ALLOW_FAILURE: "1"' '  _PHPSTAN_ALLOW_FAILURE: "1"' '  _PHPUNIT_ALLOW_FAILURE: "1"'
   run _fc_checks "SHIM_COMPOSER_FAIL=1" --fresh-current
   [ "${status}" -eq 1 ]
   assert_output --partial "Building current for clean_module FAILED: composer install failed"
@@ -559,13 +563,14 @@ _installs() {
   refute_output --partial "SHIM_PARALLEL_LINT"
   refute_output --partial "SHIM_PHPSTAN"
   refute_output --partial "SHIM_PHPUNIT"
-  assert_output --partial "SHIM_PHPCS"
+  refute_output --partial "SHIM_PHPCS"
   run _summary
   assert_line --index 1 "  ✗  PHP Lint (current build)  (build failed — composer install failed)"
+  assert_line --index 2 "  ✗  PHP CodeSniffer (current build)  (build failed — composer install failed)"
   assert_line --index 3 "  ✗  PHPStan (current build)  (build failed — composer install failed)"
   # Not "skipped — preceding checks failed".
   assert_line "  ✗  PHPUnit (current build)  (build failed — composer install failed)"
-  assert_line "Result: FAILED  (3 failed, 0 warned, 3 skipped, 1 passed)"
+  assert_line "Result: FAILED  (4 failed, 0 warned, 3 skipped, 0 passed)"
 }
 
 @test "fresh-current: a build that can't be made (no php\${V}) is ✗ too, and the site's results are as usual" {
@@ -586,14 +591,14 @@ YAML
   # writes no log of its own.
   [ "$(printf '%s\n' "${output}" | grep -c '^  Log: ')" -eq 1 ]
   assert_line "  ✗  PHP Lint (current build)  (build failed — PHP 9.9 not in image: the web container has no php9.9)"
-  assert_line "  ✓  PHP CodeSniffer"
+  assert_line "  ✗  PHP CodeSniffer (current build)  (build failed — PHP 9.9 not in image: the web container has no php9.9)"
   # With the build unusable, the environment lines are the site's.
   assert_output --regexp "⚠  PHP [0-9.]+ here; CI uses 9\.9 \(PHP_VERSION\)"
   run _installs
   assert_output "0"
 }
 
-@test "fresh-current: no module at the target is ✗ for the three" {
+@test "fresh-current: no module at the target is ✗ for the four" {
   _build_shims
   _ci_yml
   run ddev exec "cd /var/www/html && BASH_ENV= PATH=${FAKE_SHIMS}:\$PATH MODULE_DEVELOPER_TEMPLATES_BASE_URL=${BASE_URL} bash .ddev/commands/web/checks --fresh-current web/modules"
@@ -636,33 +641,38 @@ YAML
   assert_output --partial "SHIM_PARALLEL_LINT"
   assert_output --partial "SHIM_PHPSTAN"
   assert_output --partial "SHIM_PHPUNIT"
+  assert_output --partial "SHIM_PHPCS"
   run _summary
   assert_line --index 1 "  ✓  PHP Lint"
+  assert_line --index 2 "  ✓  PHP CodeSniffer"
   assert_line --index 3 "  ✓  PHPStan"
   assert_line "  ✓  PHPUnit"
   assert_line "Result: passed  (3 skipped, 4 passed)"
 }
 
-@test "fresh-current: no build when the three are all skipped; the opt-out still builds for PHP Lint" {
+@test "fresh-current: no build when the four are all skipped; the opt-out still builds for PHP Lint and PHP CodeSniffer" {
   _build_shims
-  _ci_yml '  SKIP_COMPOSER_LINT: "1"' '  SKIP_PHPSTAN: "1"' '  SKIP_PHPUNIT: "1"'
+  _ci_yml '  SKIP_COMPOSER_LINT: "1"' '  SKIP_PHPCS: "1"' '  SKIP_PHPSTAN: "1"' '  SKIP_PHPUNIT: "1"'
   run _fc_checks "" --fresh-current
   assert_success
-  assert_output --partial "Fresh current: not built, since PHP Lint, PHPStan and PHPUnit are all skipped."
+  assert_output --partial "Fresh current: not built, since PHP Lint, PHP CodeSniffer, PHPStan and PHPUnit are all skipped."
+  assert_line "  -  PHP CodeSniffer  (skipped — SKIP_PHPCS)"
   assert_line "  -  PHPStan  (skipped — SKIP_PHPSTAN)"
   run _installs
   assert_output "0"
 
-  _ci_yml '  SKIP_COMPOSER_LINT: "1"' '  OPT_IN_TEST_CURRENT: "0"'
+  _ci_yml '  SKIP_COMPOSER_LINT: "1"' '  SKIP_PHPCS: "1"' '  OPT_IN_TEST_CURRENT: "0"'
   run _fc_checks "" --fresh-current
   assert_success
   assert_output --partial "Fresh current: not built"
 
-  # CI's composer-lint runs on the current build even when opted out.
+  # CI's composer-lint and phpcs run on the current build even when opted
+  # out.
   _ci_yml '  OPT_IN_TEST_CURRENT: "0"'
   run _fc_checks "" --fresh-current
   assert_success
   assert_line "  ✓  PHP Lint (current build · 11.9.1 · PHP 8.3)"
+  assert_line "  ✓  PHP CodeSniffer (current build · 11.9.1 · PHP 8.3)"
   assert_line '  -  PHPStan  (skipped — opted out of current, OPT_IN_TEST_CURRENT is "0")'
   assert_line '  -  PHPUnit  (skipped — opted out of current, OPT_IN_TEST_CURRENT is "0")'
   run _installs
@@ -675,6 +685,7 @@ YAML
   run _fc_checks "SHIM_EXIT=1" --fresh-current
   [ "${status}" -eq 1 ]
   assert_line "  ✗  PHP Lint (current build · 11.9.1 · PHP 8.3)"
+  assert_line "  ⚠  PHP CodeSniffer (current build · 11.9.1 · PHP 8.3)  (warning — allowed to fail by default, as in CI; --strict makes this ✗)"
   assert_line "  ⚠  PHPStan (current build · 11.9.1 · PHP 8.3)  (warning — allowed to fail by default, as in CI; --strict makes this ✗)"
   assert_line "  -  PHPUnit  (skipped — preceding checks failed)"
 }

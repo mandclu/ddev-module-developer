@@ -20,9 +20,57 @@ source /mnt/ddev_config/module-developer/lib/init.sh
 
 # Default to the current directory when no path is given, matching CI behaviour
 # where phpcs is always passed an explicit directory ($DRUPAL_PROJECT_FOLDER).
+NO_ARGS=0
 if [ "$#" -eq 0 ]; then
+  NO_ARGS=1
   set -- .
 fi
+
+# MODULE_DEVELOPER_DRUPAL_ROOT / MODULE_DEVELOPER_PHP (see init.sh).
+ddev_module_developer_drupal_root || exit 1
+
+# Against a build, as CI's phpcs job (which `needs: [composer]`): from the
+# build root ($CI_PROJECT_DIR), with the build's phpcs and coder on the
+# build's PHP. phpcs finds the module's own (.)phpcs.xml(.dist), linked at the
+# build root, itself; without one, CI's assets/phpcs.xml.dist. The site
+# root's config doesn't apply. --basepath is the module's folder in the
+# build, as CI's, so reported paths are relative to the module.
+if [ -n "${DDEV_MODULE_DEVELOPER_BUILD}" ]; then
+  PHPCS="${DDEV_MODULE_DEVELOPER_BUILD}/vendor/bin/phpcs"
+  if [ ! -f "${PHPCS}" ]; then
+    echo "phpcs isn't installed in the ${DDEV_MODULE_DEVELOPER_BUILD_VARIANT} build (${PHPCS})." >&2
+    exit 1
+  fi
+  CI_YML="$(ddev_module_developer_find_ci_yml "${DDEV_MODULE_DEVELOPER_BUILD_SOURCE}")"
+  ddev_module_developer_ci_versions_ensure "${CI_YML}"
+  read -ra EXTRA <<< "$(ddev_module_developer_ci_tool_var "${CI_YML}" phpcs current _PHPCS_EXTRA)"
+  [ "${NO_ARGS}" = "0" ] || set --
+  # Like CI, always check a path: with none given, the module's folder in
+  # the build (or the current directory's place in it).
+  DEFAULT_PATH=""
+  ddev_module_developer_has_path_arg "$@" || DEFAULT_PATH="$(ddev_module_developer_build_default_path)"
+  ddev_module_developer_build_paths "$@"
+  set -- "${DDEV_MODULE_DEVELOPER_BUILD_ARGS[@]}"
+  [ -z "${DEFAULT_PATH}" ] || set -- "$@" "${DEFAULT_PATH}"
+  cd "${DDEV_MODULE_DEVELOPER_BUILD}" || exit 1
+  OPTIONS=(-s)
+  if [[ ! " ${EXTRA[*]} $* " =~ \ --standard ]] &&
+    [ ! -e .phpcs.xml ] && [ ! -e phpcs.xml ] && [ ! -e .phpcs.xml.dist ] && [ ! -e phpcs.xml.dist ]; then
+    if STANDARD="$(ddev_module_developer_ci_asset phpcs.xml.dist)"; then
+      OPTIONS+=(--standard="${STANDARD}")
+    else
+      echo "Note: the Drupal GitLab Templates' assets/phpcs.xml.dist couldn't be downloaded and isn't cached; using the add-on's copy of it." >&2
+      OPTIONS+=(--standard="${DDEV_MODULE_DEVELOPER_CONFIG_DIR}/phpcs.xml")
+    fi
+  fi
+  [[ " ${EXTRA[*],,} ${*,,} " =~ \ --basepath ]] || OPTIONS+=(--basepath="${DDEV_MODULE_DEVELOPER_BUILD_PROJECT}")
+  [[ "${EXTRA[*],,}" =~ --report-width ]] || OPTIONS+=(--report-width=120)
+  exec "${DDEV_MODULE_DEVELOPER_PHP_CMD}" "${PHPCS}" "${OPTIONS[@]}" "${EXTRA[@]}" "$@"
+fi
+
+# With MODULE_DEVELOPER_PHP set, the site's phpcs runs on that PHP.
+RUN=("${PHPCS}")
+[ -z "${DDEV_MODULE_DEVELOPER_PHP_CMD}" ] || RUN=("${DDEV_MODULE_DEVELOPER_PHP_CMD}" "$(command -v "${PHPCS}")")
 
 # As CI's phpcs job: the module's config, else the templates' default (with
 # the site root's config between the two), passed explicitly; see
@@ -39,4 +87,4 @@ OPTIONS=(-s)
 read -ra EXTRA <<< "$(ddev_module_developer_ci_tool_var "${CI_YML}" phpcs current _PHPCS_EXTRA)"
 [[ "${EXTRA[*],,}" =~ --report-width ]] || OPTIONS+=(--report-width=120)
 
-exec "${PHPCS}" "${OPTIONS[@]}" "${EXTRA[@]}" "$@"
+exec "${RUN[@]}" "${OPTIONS[@]}" "${EXTRA[@]}" "$@"

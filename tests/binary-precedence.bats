@@ -41,7 +41,8 @@ setup() {
 teardown() {
   ddev exec "find ${FAKE_DATA} -mindepth 1 -maxdepth 1 -exec rm -rf {} +" >/dev/null 2>&1 || true
   rm -f "${FAKE_MODULE}/phpstan.neon" "${FAKE_MODULE}/phpunit.xml.dist" "${FAKE_MODULE}/composer.json" \
-        "${FAKE_MODULE}/.gitlab-ci.yml" "${FAKE_MODULE}/.deprecation-ignore.txt" "${FAKE_MODULE}/phpstan-baseline.neon"
+        "${FAKE_MODULE}/.gitlab-ci.yml" "${FAKE_MODULE}/.deprecation-ignore.txt" "${FAKE_MODULE}/phpstan-baseline.neon" \
+        "${FAKE_MODULE}/phpcs.xml"
   rm -rf "${FAKE_MODULE}/tests" "${FAKE_MODULE}/modules"
   rm -rf vendor node_modules web/core
   rm -f phpcs.xml phpcs.xml.dist .phpcs.xml phpstan.neon phpstan.neon.dist \
@@ -510,6 +511,33 @@ core-pattern"
   assert_line "ARGS:-e php,module,install,theme,inc,profile --exclude vendor --exclude node_modules ."
 }
 
+@test "build: phpcs runs the build's phpcs on its PHP from the build root, with CI's standard and basepath (current only)" {
+  make_shim vendor/bin/phpcs SITE_PHPCS
+  printf '<?xml version="1.0"?>\n<ruleset name="Site"/>\n' > phpcs.xml
+  ddev mutagen sync >/dev/null 2>&1 || true
+  fake_build current
+  run in_container_run "${FAKE_MODULE}" "" variants run current phpcs
+  assert_success
+  assert_output --partial "BUILD_PHPCS"
+  refute_output --partial "SITE_PHPCS"
+  assert_line "PHPBIN:php8.3"
+  # CI: cd $CI_PROJECT_DIR; phpcs $DRUPAL_PROJECT_FOLDER -s … --basepath=$DRUPAL_PROJECT_FOLDER
+  # $_PHPCS_EXTRA, with the templates' phpcs.xml.dist when the module has no
+  # config. The site root's phpcs.xml doesn't apply.
+  assert_line "PWD:${FAKE_BUILD}/current"
+  assert_line "ARGS:-s --standard=${FAKE_DATA}/cache/upstream/project--gitlab_templates@default-ref/assets/phpcs.xml.dist --basepath=${FAKE_BUILD}/current/${FAKE_MODULE} --report-width=120 ${FAKE_BUILD}/current/${FAKE_MODULE}"
+
+  # The module's own config is linked at the build root, where phpcs finds it
+  # itself; _PHPCS_EXTRA, a path in the module and your own flags.
+  printf '<?xml version="1.0"?>\n<ruleset name="Module"><rule ref="Drupal"/></ruleset>\n' > "${FAKE_MODULE}/phpcs.xml"
+  printf 'variables:\n  _PHPCS_EXTRA: "--report-width=80 -p"\n' > "${FAKE_MODULE}/.gitlab-ci.yml"
+  ddev mutagen sync >/dev/null 2>&1 || true
+  fake_build current
+  run in_container_run "${FAKE_MODULE}" "" variants run current phpcs src --basepath=/x
+  assert_success
+  assert_line "ARGS:-s --report-width=80 -p ${FAKE_BUILD}/current/${FAKE_MODULE}/src --basepath=/x"
+}
+
 @test "build: MODULE_DEVELOPER_DRUPAL_ROOT and MODULE_DEVELOPER_PHP set directly; exit codes propagate" {
   fake_build max-php
   run in_container_run "${FAKE_MODULE}" "MODULE_DEVELOPER_DRUPAL_ROOT=${FAKE_BUILD}/max-php SHIM_EXIT=5" phpstan
@@ -574,9 +602,12 @@ core-pattern"
 }
 
 @test "build: variants run argument errors exit 2" {
-  run in_container_run "${FAKE_MODULE}" "" variants run current phpcs
+  run in_container_run "${FAKE_MODULE}" "" variants run current phpmd
   assert_failure 2
-  assert_output --partial "'ddev variants run' runs parallel-lint, phpstan or phpunit, not phpcs."
+  assert_output --partial "'ddev variants run' runs parallel-lint, phpstan, phpunit or phpcs (current only), not phpmd."
+  run in_container_run "${FAKE_MODULE}" "" variants run next-minor phpcs
+  assert_failure 2
+  assert_output --partial "CI runs phpcs against the current codebase only, not next-minor's: use 'ddev variants run current phpcs'."
   run in_container_run "${FAKE_MODULE}" "" variants run current
   assert_failure 2
   run in_container_run "${FAKE_MODULE}" "" variants run nope phpstan

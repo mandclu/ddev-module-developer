@@ -129,6 +129,62 @@ ddev_module_developer_variant_dir() {
   printf '%s/%s/%s' "${DDEV_MODULE_DEVELOPER_DATA_DIR}" "${MDV_PROJECT_NAME}" "$1"
 }
 
+# Print <package>'s version in a Composer installed.json (Composer 2's
+# object or Composer 1's array), without a leading "v", or nothing.
+#
+# Usage: _mdv_package_version <installed.json> <package>
+_mdv_package_version() {
+  [ -f "$1" ] || return 0
+  jq -r --arg n "$2" \
+    '[(if type == "array" then . else .packages end)[]? | select(.name == $n) | .version] | first // empty | sub("^v"; "")' \
+    "$1" 2>/dev/null
+}
+
+# Print "PHP_CodeSniffer <v> and Coder <v>" for an installed.json ("?" for a
+# version that isn't there).
+_mdv_phpcs_versions() {
+  local phpcs coder
+  phpcs="$(_mdv_package_version "$1" squizlabs/php_codesniffer)"
+  coder="$(_mdv_package_version "$1" drupal/coder)"
+  printf 'PHP_CodeSniffer %s and Coder %s' "${phpcs:-?}" "${coder:-?}"
+}
+
+# The environment line for `ddev phpcs` on the site (see "Environment
+# warnings" under checks in AGENTS.md): the PHP_CodeSniffer and Coder
+# versions it uses (the site's vendor/, as the command prefers it, else the
+# image's global install) against the current build's, which are CI's phpcs
+# job's (it `needs: [composer]`). Nothing when they match; a "-" line when
+# there is no built current build. After ddev_module_developer_variants_project
+# for the module root.
+#
+# Usage: ddev_module_developer_phpcs_versions_line
+ddev_module_developer_phpcs_versions_line() {
+  local json where here build status there
+  if [ -x "${DDEV_APPROOT}/vendor/bin/phpcs" ]; then
+    json="${DDEV_APPROOT}/vendor/composer/installed.json"
+    where="the site's"
+  else
+    json="${DDEV_MODULE_DEVELOPER_GLOBAL_COMPOSER:-/usr/local/composer}/vendor/composer/installed.json"
+    where="the image's"
+  fi
+  here="$(_mdv_phpcs_versions "${json}")"
+  build="$(ddev_module_developer_variant_dir current)"
+  status="$(jq -r '.status // ""' "${build}/.module-developer/stamp.json" 2>/dev/null)"
+  if [ "${status}" != "built" ] || [ ! -f "${build}/vendor/composer/installed.json" ]; then
+    case "${status}" in
+      "") status="no current build; 'ddev variants build current' makes one" ;;
+      built) status="the current build has no vendor/composer/installed.json" ;;
+      failed) status="the current build failed; 'ddev variants build current' remakes it" ;;
+      *) status="the current build is being built" ;;
+    esac
+    echo "  -  ${here} (${where}) not compared with CI  (${status})"
+    return 0
+  fi
+  there="$(_mdv_phpcs_versions "${build}/vendor/composer/installed.json")"
+  [ "${here}" != "${there}" ] || return 0
+  echo "  ⚠  ${here} here (${where}); CI's current build has ${there} (--fresh-current uses them)"
+}
+
 # Every build name: the composer variants, then the Drupal CMS job's build.
 DDEV_MODULE_DEVELOPER_BUILDS=("${DDEV_MODULE_DEVELOPER_VARIANTS[@]}" drupal-cms)
 
@@ -1003,7 +1059,7 @@ ddev_module_developer_variant_use() {
   web="$(jq -r '.inputs.web_root // ""' "${stamp}" 2>/dev/null)"
   php="$(jq -r '.inputs.php // ""' "${stamp}" 2>/dev/null)"
   if [ "${variant}" = "drupal-cms" ]; then
-    echo "MODULE_DEVELOPER_DRUPAL_ROOT is the drupal-cms build, which CI runs no parallel-lint, phpstan or phpunit job against. Use 'ddev variants run drupal-cms'." >&2
+    echo "MODULE_DEVELOPER_DRUPAL_ROOT is the drupal-cms build, which CI runs no parallel-lint, phpcs, phpstan or phpunit job against. Use 'ddev variants run drupal-cms'." >&2
     return 1
   fi
   if [ -z "${variant}" ] || [ -z "${source}" ] || [ -z "${folder}" ]; then

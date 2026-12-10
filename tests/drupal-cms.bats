@@ -544,7 +544,7 @@ YML
   # The tools can't be pointed at it.
   run in_container_run "${MODULE}" "MODULE_DEVELOPER_DRUPAL_ROOT=${BUILD}" phpstan
   assert_failure
-  assert_output --partial "MODULE_DEVELOPER_DRUPAL_ROOT is the drupal-cms build, which CI runs no parallel-lint, phpstan or phpunit job against."
+  assert_output --partial "MODULE_DEVELOPER_DRUPAL_ROOT is the drupal-cms build, which CI runs no parallel-lint, phpcs, phpstan or phpunit job against."
 }
 
 @test "run: the server is stopped on TERM and INT, and when the run is killed outright" {

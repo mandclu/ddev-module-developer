@@ -62,7 +62,7 @@ This add-on provides the following DDEV commands, all running inside the web con
 - `ddev core-js-install` — Run `yarn install` in `web/core` so `eslint` and `stylelint` use Drupal core's own configuration files instead of the bundled fallback. See step 4 of [Install](#install) above.
 - `ddev variants list` — Show the Drupal GitLab CI variants (current, max PHP, previous and next minor, previous and next major), whether your `.gitlab-ci.yml` opts into each, the Drupal core and PHP versions CI would use, and the state of each local build. See [CI variants](#ci-variants) below.
 - `ddev variants build | clean | shell | copy` — Build a variant's codebase the way CI's composer job does, then remove it, open a shell in it, or copy parts of it into the project. See [Building variants](#building-variants) below.
-- `ddev variants run <variant> parallel-lint | phpstan | phpunit [args]` — Run one of those tools against a variant's build, the way CI's job for it does. See [Running tools against a build](#running-tools-against-a-build) below.
+- `ddev variants run <variant> parallel-lint | phpstan | phpunit [args]` (and `ddev variants run current phpcs`) — Run one of those tools against a variant's build, the way CI's job for it does. See [Running tools against a build](#running-tools-against-a-build) below.
 - `ddev variants build drupal-cms` / `ddev variants run drupal-cms` — Build and run CI's Drupal CMS job: install your module into Drupal CMS's starter site template and check that the site still serves its pages. See [The Drupal CMS job](#the-drupal-cms-job) below.
 
 Pass a path as the first argument to any command to target a specific file or directory:
@@ -281,11 +281,12 @@ The standard checks run on your site's own PHP, Drupal core and database. CI bui
   Local results may differ from CI. --no-env-warnings hides this.
 ```
 
-These warnings never change the exit code or the counts in the summary, and nothing is printed when everything matches. CI's versions come from the Drupal GitLab Templates with your `.gitlab-ci.yml` applied, as for [CI variants](#ci-variants), so a `_TARGET_PHP`, `CORE_STABLE` or `_TARGET_DB_TYPE` you set there is what your site is compared with.
+These warnings never change the exit code or the counts in the summary, and nothing is printed when everything matches (a `-` line, for something that couldn't be compared, is printed without the "may differ" line). CI's versions come from the Drupal GitLab Templates with your `.gitlab-ci.yml` applied, as for [CI variants](#ci-variants), so a `_TARGET_PHP`, `CORE_STABLE` or `_TARGET_DB_TYPE` you set there is what your site is compared with.
 
 - **PHP**: the major and minor version of the web container's `php`, against the current pipeline's PHP (`_TARGET_PHP` by default).
 - **Drupal core**: your site's `\Drupal::VERSION`, against `CORE_STABLE` (a constraint such as `~11.0`). CI installs the latest release that matches it. That release is looked up in the list of `drupal/core` releases Composer keeps in your project's cache whenever it resolves `drupal/core` (`ddev composer update`, `require`), so no network call is made; it is as up to date as your last such Composer run. The major and minor versions are compared, so a patch release doesn't count. When Composer has no list cached, your version's major and minor are checked against the constraint itself, and the warning says so (`compared by X.Y only`). Not compared when the site has no Drupal installed.
 - **Database**: the engine, then the major version, from `DDEV_DATABASE` (or the database server, when that isn't set), against `_TARGET_DB_TYPE` and `_TARGET_DB_VERSION`. CI's default is MySQL 8, so DDEV's default MariaDB is a mismatch. When `SIMPLETEST_DB` points at SQLite, that is what is compared. Not compared when CI doesn't run the site's phpunit job (`SKIP_PHPUNIT`, `OPT_IN_TEST_CURRENT: "0"`).
+- **PHP_CodeSniffer and Coder**: the versions `ddev phpcs` uses (your site's `vendor/`, else the image's own install), against those in your module's current build (`ddev variants build current`), which are what CI's phpcs job uses: `⚠  PHP_CodeSniffer 4.0.4 and Coder 9.0.1 here (the image's); CI's current build has PHP_CodeSniffer 3.13.6 and Coder 8.3.31 (--fresh-current uses them)`. A newer Coder adds sniffs, so its results differ. Without a current build there is nothing to compare with, and a `-` line names your versions and says how to make one. Not compared when `SKIP_PHPCS` is set, or when PHP CodeSniffer ran against the build (`--fresh-current`).
 - **Build databases**: when PHPUnit ran against variant builds (or the current build), the database they used (see [Build databases](#build-databases)) is compared the same way, with one line naming the builds: `⚠  Database MariaDB 11.8 for the previous minor and next minor builds; CI uses MySQL 8 (…)`. A build that used SQLite because `_TARGET_DB_TYPE` is `sqlite` matches.
 
 When the Drupal GitLab Templates can't be downloaded and nothing is cached, CI's versions are unknown. Whatever your `.gitlab-ci.yml` sets itself is still compared, and one line names the rest, for example `-  PHP, Drupal core and database not compared with CI  (CI versions unknown — upstream files unavailable)`.
@@ -297,11 +298,11 @@ web_environment:
   - MODULE_DEVELOPER_ENV_WARNINGS=0
 ```
 
-With [`--fresh-current`](#a-fresh-current-build---fresh-current), the PHP and Drupal core lines are left out, and so is your site's database; the current build's is compared instead (`⚠  Database MariaDB 11.8 for the current build; CI uses MySQL 8 (…)`).
+With [`--fresh-current`](#a-fresh-current-build---fresh-current), the PHP, Drupal core and PHP_CodeSniffer lines are left out, and so is your site's database; the current build's is compared instead (`⚠  Database MariaDB 11.8 for the current build; CI uses MySQL 8 (…)`).
 
 ### A fresh current build (`--fresh-current`)
 
-PHP Lint, PHPStan and PHPUnit are the checks whose results depend on the PHP and Drupal core versions. `--fresh-current` runs those three against a build of CI's `current` variant instead of your site (see [CI variants](#ci-variants)). It's the codebase CI's `composer` job makes, with CI's PHP. The other checks stay on the site.
+PHP Lint, PHPStan and PHPUnit are the checks whose results depend on the PHP and Drupal core versions, and PHP CodeSniffer's depend on the Coder and PHP_CodeSniffer versions Composer installs. `--fresh-current` runs those four against a build of CI's `current` variant instead of your site (see [CI variants](#ci-variants)). It's the codebase CI's `composer` job makes, with CI's PHP. The other checks stay on the site.
 
 ```sh
 ddev checks --fresh-current
@@ -317,11 +318,11 @@ Building current for mymodule (stale: composer.json changed)…
 Built current for mymodule: Drupal 11.4.14, PHP 8.3 (20s).
 ```
 
-The three results say they came from the build, with its Drupal core and PHP:
+The four results say they came from the build, with its Drupal core and PHP:
 
 ```
   ✓  PHP Lint (current build · 11.4.14 · PHP 8.3)
-  ⚠  PHP CodeSniffer  (warning — allowed to fail by default, as in CI; --strict makes this ✗)
+  ⚠  PHP CodeSniffer (current build · 11.4.14 · PHP 8.3)  (warning — allowed to fail by default, as in CI; --strict makes this ✗)
   ⚠  PHPStan (current build · 11.4.14 · PHP 8.3)  (warning — allowed to fail by default, as in CI; --strict makes this ✗)
   ✓  ESLint
   ✓  Stylelint
@@ -332,8 +333,8 @@ The three results say they came from the build, with its Drupal core and PHP:
 
 They run as [`ddev variants run current <tool>`](#running-tools-against-a-build) does, with the usual allow_failure rules. PHPUnit uses the current build's own database (see [Build databases](#build-databases)), so the [environment warnings](#environment-warnings) compare that database with CI's.
 
-- **A build that fails, or can't be made, makes all three `✗`**, whatever allow_failure says, and `ddev checks` exits 1. That includes a failed Composer step, the Drupal GitLab Templates being unavailable, a PHP version the web container doesn't have, and no module at the path. The reason is in the summary (`✗  PHPStan (current build)  (build failed — composer install failed)`), and the last lines of the build's output are printed. An earlier good build isn't removed when a new one can't start, but it isn't used either.
-- `SKIP_COMPOSER_LINT`, `SKIP_PHPSTAN`, `SKIP_PHPUNIT` and `OPT_IN_TEST_CURRENT: "0"` skip the same checks as without the flag. When all three are skipped, nothing is built. With `OPT_IN_TEST_CURRENT: "0"`, PHP Lint still runs on the build, as CI's `composer-lint` still runs on its current build.
+- **A build that fails, or can't be made, makes all four `✗`**, whatever allow_failure says, and `ddev checks` exits 1. That includes a failed Composer step, the Drupal GitLab Templates being unavailable, a PHP version the web container doesn't have, and no module at the path. The reason is in the summary (`✗  PHPStan (current build)  (build failed — composer install failed)`), and the last lines of the build's output are printed. An earlier good build isn't removed when a new one can't start, but it isn't used either.
+- `SKIP_COMPOSER_LINT`, `SKIP_PHPCS`, `SKIP_PHPSTAN`, `SKIP_PHPUNIT` and `OPT_IN_TEST_CURRENT: "0"` skip the same checks as without the flag. When all four are skipped, nothing is built. With `OPT_IN_TEST_CURRENT: "0"`, PHP Lint and PHP CodeSniffer still run on the build, as CI's `composer-lint` and `phpcs` jobs still run on its current build.
 - PHPUnit is still skipped after a hard failure in an earlier check.
 - Every test type runs against the build, Functional tests on [a server of its own](#the-builds-web-server). FunctionalJavascript tests need a browser too, so without the [Selenium add-on](TROUBLESHOOTING.md#functionaljavascript-tests-dont-run-against-a-build) they are left out, and one `-` line says how many; it counts as skipped.
 - `--bonus` checks and the variant lines are unchanged.
@@ -450,7 +451,7 @@ next-major       no        main-dev       8.5   dev        not built  -         
 
 ### Building variants
 
-`ddev variants build <variant>` builds a variant's codebase the way CI's `composer` job does, so you can inspect it and run parallel-lint, phpstan and phpunit against it (see [Running tools against a build](#running-tools-against-a-build)). Building is always explicit. `ddev checks` runs PHPStan and PHPUnit against the builds of the variants you opt into (see [Variants in `ddev checks`](#variants-in-ddev-checks)). It builds a variant only when you answer its prompt that way or pass `--stale-builds=rebuild`, and builds `current` with `--fresh-current`. No other command builds anything.
+`ddev variants build <variant>` builds a variant's codebase the way CI's `composer` job does, so you can inspect it and run parallel-lint, phpstan and phpunit against it, and phpcs against `current` (see [Running tools against a build](#running-tools-against-a-build)). Building is always explicit. `ddev checks` runs PHPStan and PHPUnit against the builds of the variants you opt into (see [Variants in `ddev checks`](#variants-in-ddev-checks)). It builds a variant only when you answer its prompt that way or pass `--stale-builds=rebuild`, and builds `current` with `--fresh-current`. No other command builds anything.
 
 ```sh
 cd web/modules/custom/mymodule
@@ -502,7 +503,7 @@ next-major       no        main-dev       8.5   dev        not built  -         
 
 ### Running tools against a build
 
-`ddev variants run <variant> <tool> [args]` runs `parallel-lint`, `phpstan` or `phpunit` against a variant's build: the build's own copy of the tool (the version CI's `composer.lock` would resolve), on the variant's PHP. `[args]` are what you would pass to `ddev <tool>`. The module is the first path in them, else the current directory.
+`ddev variants run <variant> <tool> [args]` runs `parallel-lint`, `phpstan` or `phpunit` against a variant's build, or `phpcs` against the current build: the build's own copy of the tool (the version CI's `composer.lock` would resolve), on the variant's PHP. `[args]` are what you would pass to `ddev <tool>`. The module is the first path in them, else the current directory.
 
 ```sh
 cd web/modules/custom/mymodule
@@ -510,6 +511,7 @@ ddev variants run next-minor phpstan                   # analyse the module, as 
 ddev variants run next-minor phpstan analyse src       # a path in your module
 ddev variants run max-php phpunit tests/src/Unit       # tests on CI's max PHP
 ddev variants run current parallel-lint                # PHP syntax on CI's PHP
+ddev variants run current phpcs                        # coding standards with CI's Coder and PHP_CodeSniffer
 ```
 
 The exit code is the tool's. `run` never builds anything:
@@ -529,9 +531,10 @@ How each tool runs:
   For **next major**, phpunit also makes CI's second change: when `_LENIENT_ALLOW_LIST` is set and `_PHPUNIT_LENIENT_COMPATIBILITY` is `"1"` (its default), the projects on that list claim compatibility too, so they can be installed: every `*.info.yml` under the build's `web/` whose name starts with a listed project's name (`<project>[a-z_]*.info.yml`, so their submodules too), except under a `tests/` directory. Those files are the build's own (Composer installed them), so each is backed up, changed for the run and restored afterwards, in the same way.
 
   **Every test type** runs against a build: Unit, Kernel, Functional (on [the build's web server](#the-builds-web-server)) and, when a WebDriver answers, FunctionalJavascript. Without one, given a directory (the module, by default), phpunit leaves out its `tests/src/FunctionalJavascript` directories, including submodules', and prints how many test classes it left out. A test file, or a directory inside `tests/src/FunctionalJavascript`, runs as given. See [TROUBLESHOOTING.md](TROUBLESHOOTING.md#functionaljavascript-tests-dont-run-against-a-build).
+- **phpcs** runs as CI's phpcs job does, for `current` only (CI has no phpcs job for the other variants): from the build root, as `php8.x vendor/bin/phpcs -s --basepath=<module folder> <path>`, with the build's own PHP_CodeSniffer and Coder, which can differ from your site's (the [environment warnings](#environment-warnings) say so). phpcs finds your module's own config at the build root; without one, CI's default standard is passed (see [PHP_CodeSniffer's standard](#php_codesniffers-standard)). Your project root's config doesn't apply. `_PHPCS_EXTRA` and `--report-width=120` are added as for `ddev phpcs`. `ddev phpcbf` always fixes your live files with your site's tools.
 - **parallel-lint** runs the build's parallel-lint on the variant's PHP, with the same arguments as `ddev parallel-lint`. It checks your live files, not the build: parallel-lint doesn't follow symlinks, and the build's module folder is made of them. CI likewise runs it in a real clone of the module.
 
-**Doing it by hand.** `run` sets two variables that `ddev parallel-lint`, `ddev phpstan` and `ddev phpunit` read. You can also set them yourself, for example under `web_environment` or with `ddev exec`:
+**Doing it by hand.** `run` sets two variables that `ddev parallel-lint`, `ddev phpcs`, `ddev phpstan` and `ddev phpunit` read. You can also set them yourself, for example under `web_environment` or with `ddev exec`:
 
 | Variable | Default | Meaning |
 |---|---|---|

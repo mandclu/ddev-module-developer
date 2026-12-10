@@ -162,7 +162,7 @@ echo '<?php' > "${B}/web/core/tests/bootstrap.php"
 # What the build's server serves at its base URL: which PHP runs it, and the
 # base path (CI's is /<web root>/).
 echo '<?php echo "SERVED_BY:" . getenv("SHIM_PHPBIN") . " SCRIPT_NAME:" . $_SERVER["SCRIPT_NAME"];' > "${B}/web/index.php"
-for tool in phpstan phpunit parallel-lint; do
+for tool in phpstan phpunit parallel-lint phpcs; do
   label="BUILD_$(printf '%s' "${tool}" | tr 'a-z-' 'A-Z_')"
   cat > "${B}/vendor/bin/${tool}" <<SHIM
 #!/usr/bin/env bash

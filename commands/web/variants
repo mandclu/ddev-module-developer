@@ -22,7 +22,7 @@ usage() {
   cat <<'USAGE'
 Usage: ddev variants list [path]
        ddev variants build <variant> [--force] [path]
-       ddev variants run <variant> parallel-lint|phpstan|phpunit [args]
+       ddev variants run <variant> parallel-lint|phpstan|phpunit|phpcs [args]
        ddev variants run drupal-cms [path]
        ddev variants clean <variant> [path]
        ddev variants clean --all [path]
@@ -45,8 +45,8 @@ next-major, and drupal-cms (CI's Drupal CMS job). [path] is the module
            composer steps of CI's Drupal CMS job: a drupal/recommended-project
            with the module and the site template (_DCMS_SITE_TEMPLATE_NAME).
   run      Run parallel-lint, phpstan or phpunit against the variant's
-           build, the way CI's job for that tool does, with the build's
-           own tool and PHP. [args] go to the tool, as with 'ddev <tool>';
+           build, or phpcs against current's, the way CI's job for that
+           tool does, with the build's own tool and PHP. [args] go to the tool, as with 'ddev <tool>';
            the module is the first path in them, else the current
            directory. Never builds: a missing, failed or running build is
            refused, and a stale one is used with a warning.
@@ -152,12 +152,19 @@ case "${SUBCOMMAND}" in
     RUN_TOOL="${2:-}"
     case "${RUN_TOOL}" in
       parallel-lint | phpstan | phpunit) ;;
+      phpcs)
+        # CI's phpcs job runs in the composer job's codebase only.
+        if [ "${RUN_VARIANT}" != "current" ]; then
+          echo "CI runs phpcs against the current codebase only, not ${RUN_VARIANT}'s: use 'ddev variants run current phpcs'." >&2
+          exit 2
+        fi
+        ;;
       "")
-        echo "Missing <tool> for 'ddev variants run': one of parallel-lint, phpstan, phpunit." >&2
+        echo "Missing <tool> for 'ddev variants run': one of parallel-lint, phpstan, phpunit, phpcs (current only)." >&2
         exit 2
         ;;
       *)
-        echo "'ddev variants run' runs parallel-lint, phpstan or phpunit, not ${RUN_TOOL}." >&2
+        echo "'ddev variants run' runs parallel-lint, phpstan, phpunit or phpcs (current only), not ${RUN_TOOL}." >&2
         exit 2
         ;;
     esac

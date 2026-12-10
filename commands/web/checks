@@ -80,7 +80,7 @@ else
 fi
 
 # --fresh-current: build CI's `current` variant when it is missing or stale,
-# and run parallel-lint, phpstan and phpunit against it. Off by default.
+# and run parallel-lint, phpcs, phpstan and phpunit against it. Off by default.
 if [ -n "${FRESH_CURRENT_FLAG}" ]; then
   FRESH_CURRENT="${FRESH_CURRENT_FLAG}"
 elif [ "${MODULE_DEVELOPER_FRESH_CURRENT:-0}" = "1" ]; then
@@ -648,17 +648,18 @@ ci_check() {
 # ---------------------------------------------------------------------------
 #
 # parallel-lint, phpstan and phpunit are the checks whose results depend on
-# the PHP and Drupal core versions. With --fresh-current they run against a
+# the PHP and Drupal core versions, and phpcs's on the coder and phpcs
+# versions the composer job installs. With --fresh-current they run against a
 # build of CI's `current` variant (`ddev variants build current`), built here
 # first when it is missing or stale, before any check, as CI's composer job
 # runs first. The other checks stay on the site. The build's output goes to
 # its build.log; only a summary is printed. A build that fails, or can't be
-# made at all (no module, upstream unavailable, no php${V}), makes all three
+# made at all (no module, upstream unavailable, no php${V}), makes all four
 # ✗ whatever allow_failure says, as CI's jobs fail without their composer
-# job. No build is attempted when none of the three would run.
+# job. No build is attempted when none of the four would run.
 #
 # BUILD_LABEL is the routed checks' label suffix; BUILD_FAILED the reason the
-# build can't be used. With neither set, the three run on the site.
+# build can't be used. With neither set, the four run on the site.
 
 BUILD_DIR=""
 BUILD_LABEL=""
@@ -783,10 +784,12 @@ _fresh_current_build() {
   [ "${build_yml}" = "${CI_YML}" ] || ddev_module_developer_ci_versions_load "${CI_YML}"
 }
 
-# Whether any of the three would run: PHP Lint unless SKIP_COMPOSER_LINT;
+# Whether any of the four would run: PHP Lint unless SKIP_COMPOSER_LINT;
+# PHP CodeSniffer unless SKIP_PHPCS;
 # phpstan and phpunit unless skipped or opted out of current.
 _fresh_current_needed() {
   [ "$(_is_skip SKIP_COMPOSER_LINT)" != "1" ] && return 0
+  [ "$(_is_skip SKIP_PHPCS)" != "1" ] && return 0
   [ -z "${CURRENT_OPT_OUT}" ] || return 1
   [ "$(_is_skip SKIP_PHPSTAN)" != "1" ] && return 0
   [ "$(_is_skip SKIP_PHPUNIT)" != "1" ]
@@ -1037,10 +1040,11 @@ if [ "${FRESH_CURRENT}" = "1" ]; then
   if _fresh_current_needed; then
     _fresh_current_build
   else
-    printf "Fresh current: not built, since PHP Lint, PHPStan and PHPUnit are all skipped.\n"
+    printf "Fresh current: not built, since PHP Lint, PHP CodeSniffer, PHPStan and PHPUnit are all skipped.\n"
   fi
 fi
 LINT_LABEL="$(_build_label "PHP Lint")"
+PHPCS_LABEL="$(_build_label "PHP CodeSniffer")"
 PHPSTAN_LABEL="$(_build_label "PHPStan")"
 PHPUNIT_LABEL="$(_build_label "PHPUnit")"
 
@@ -1060,7 +1064,12 @@ fi
 # GitLab Templates: phpcs, phpstan (via .phpstan-base), eslint, stylelint and
 # cspell have job-level `allow_failure: true`; composer-lint has none.
 #        label             skip variable   job        allow variable            default script
-ci_check "PHP CodeSniffer" SKIP_PHPCS      phpcs      _PHPCS_ALLOW_FAILURE      1       phpcs     "${TARGET}"
+if [ "$(_is_skip SKIP_PHPCS)" = "1" ]; then
+  results+=("  -  PHP CodeSniffer  (skipped — SKIP_PHPCS)")
+  skip_count=$((skip_count + 1))
+else
+  _build_check "${PHPCS_LABEL}" "$(_allow_failure phpcs _PHPCS_ALLOW_FAILURE 1)" phpcs "${TARGET}"
+fi
 if _opted_out_of_current "PHPStan"; then
   :
 elif [ "$(_is_skip SKIP_PHPSTAN)" = "1" ]; then
@@ -1167,6 +1176,20 @@ if [ "${ENV_WARNINGS}" = "1" ]; then
     _env_yml="$(ddev_module_developer_find_ci_yml "$(ddev_module_developer_variants_module_root "${TARGET}")")"
   fi
   mapfile -t env_lines < <(ddev_module_developer_env_warnings "${_env_db}" "${_env_build}" "${_env_yml}" "${PHPUNIT_BUILDS_RAN[@]}")
+  # The site's PHP_CodeSniffer and Coder against the current build's (CI's
+  # phpcs job's), when phpcs ran on the site. The build is found from the
+  # module root's .gitlab-ci.yml (PROJECT_NAME), as `ddev variants` finds it.
+  if [ "$(_is_skip SKIP_PHPCS)" != "1" ] && [ -z "${BUILD_DIR}" ] &&
+    _phpcs_root="$(ddev_module_developer_module_root "${TARGET}")"; then
+    # shellcheck source=../../module-developer/lib/variants.sh
+    source "${DDEV_MODULE_DEVELOPER_DIR}/lib/variants.sh"
+    _phpcs_yml="$(ddev_module_developer_find_ci_yml "${_phpcs_root}")"
+    [ "${_phpcs_yml}" = "${CI_YML}" ] || ddev_module_developer_ci_versions_load "${_phpcs_yml}"
+    ddev_module_developer_variants_project "${_phpcs_root}"
+    _phpcs_line="$(ddev_module_developer_phpcs_versions_line)"
+    [ -z "${_phpcs_line}" ] || env_lines+=("${_phpcs_line}")
+    [ "${_phpcs_yml}" = "${CI_YML}" ] || ddev_module_developer_ci_versions_load "${CI_YML}"
+  fi
   if [ "${#env_lines[@]}" -gt 0 ]; then
     printf "\n── %s ─────────────────────────────────────────────\n" "Environment vs CI"
     printf '%s\n' "${env_lines[@]}"

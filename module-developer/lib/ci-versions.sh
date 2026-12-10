@@ -836,21 +836,37 @@ ddev_module_developer_ci_versions_jobs() {
 # Print <NAME> as the active file sets it for CI's <tool> job (phpunit,
 # phpstan, …) of <variant>: the variant's own job (`phpstan (next minor)`),
 # then the plain <tool> job, then the top-level variables, with $VAR
-# references expanded. Nothing, and 1, when the file doesn't set it.
+# references expanded. A value set to '' counts as set, as in GitLab: it
+# prints nothing and returns 0. Nothing, and 1, when the file doesn't set it.
+# <variant> may be empty (a job with no variants, such as eslint).
 # Usage: ddev_module_developer_ci_tool_file_var <ci yml> <tool> <variant> <NAME>
 ddev_module_developer_ci_tool_file_var() {
-  local yml="$1" tool="$2" variant="$3" name="$4" job value
-  job="$(ddev_module_developer_ci_versions_jobs "${variant}" 2>/dev/null | awk -F'\t' -v t="${tool}" '$1 == t {print $2}')"
-  for job in ${job:+"${job}"} "${tool}"; do
-    value="$(ddev_module_developer_ci_job_var "${yml}" "${job}" "${name}")"
-    if [ -n "${value}" ]; then
+  local yml="$1" tool="$2" variant="$3" name="$4" job="" value
+  [ -z "${variant}" ] || job="$(ddev_module_developer_ci_versions_jobs "${variant}" 2>/dev/null | awk -F'\t' -v t="${tool}" '$1 == t {print $2}')"
+  for job in ${job:+"${job}"} "${tool}" ""; do
+    if [ -n "${job}" ]; then
+      value="$(ddev_module_developer_ci_job_var "${yml}" "${job}" "${name}")"
+    else
+      value="$(ddev_module_developer_ci_var "${yml}" "${name}")"
+    fi
+    if [ -n "${value}" ] || _md_file_sets "${yml}" "${job}" "${name}"; then
       _md_expand "" "${value}"
       return 0
     fi
   done
-  value="$(ddev_module_developer_ci_var "${yml}" "${name}")"
-  [ -n "${value}" ] || return 1
-  _md_expand "" "${value}"
+  return 1
+}
+
+# Whether the file's <job> (top level when empty) sets <NAME>, even to ''.
+# Usage: _md_file_sets <ci yml> <job|""> <NAME>
+_md_file_sets() {
+  local list
+  if [ -n "$2" ]; then
+    list="$(ddev_module_developer_ci_job_vars "$1" "$2")"
+  else
+    list="$(ddev_module_developer_ci_vars "$1")"
+  fi
+  printf '%s\n' "${list}" | awk -F'\t' -v n="$3" '$1 == n {f = 1} END {exit !f}'
 }
 
 # Print <NAME> as CI's <tool> job of <variant> sees it: the active file (see
@@ -860,6 +876,22 @@ ddev_module_developer_ci_tool_file_var() {
 ddev_module_developer_ci_tool_var() {
   ddev_module_developer_ci_tool_file_var "$@" && return 0
   ddev_module_developer_ci_versions_var "" "$4"
+}
+
+# Print <NAME> as CI's <job> job (eslint, stylelint, cspell, composer-lint)
+# sees it, with the environment as a local override: the active file (the
+# job's variables:, then the top level; see
+# ddev_module_developer_ci_tool_file_var), else the environment variable when
+# it is set (even to ''), else upstream's default. Returns 1 when none of them
+# has it (upstream unavailable). Needs ddev_module_developer_ci_versions_load.
+# Usage: ddev_module_developer_ci_job_env_var <ci yml> <job> <NAME>
+ddev_module_developer_ci_job_env_var() {
+  ddev_module_developer_ci_tool_file_var "$1" "$2" "" "$3" && return 0
+  if [ -n "${!3+x}" ]; then
+    printf '%s' "${!3}"
+    return 0
+  fi
+  ddev_module_developer_ci_versions_var "" "$3"
 }
 
 # Print a one-line description of where the upstream versions came from.

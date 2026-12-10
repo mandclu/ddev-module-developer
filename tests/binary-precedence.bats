@@ -162,6 +162,72 @@ XML
   assert_line --regexp "^ARGS:analyse --autoload-file=[^ ]+ --configuration=[^ ]+ --level=3 "
 }
 
+@test "parallel-lint: _PARALLEL_LINT_EXTRA as CI's composer-lint job sees it: the job, the top level, then the environment" {
+  make_shim vendor/bin/parallel-lint LOCAL_PARALLEL_LINT
+  # The job's own variables beat the top level, and $VAR references expand.
+  printf 'variables:\n  MY_FLAGS: "--show-deprecated"\n  _PARALLEL_LINT_EXTRA: "--top"\ncomposer-lint:\n  variables:\n    _PARALLEL_LINT_EXTRA: "--job $MY_FLAGS"\n' > "${FAKE_MODULE}/.gitlab-ci.yml"
+  ddev mutagen sync >/dev/null 2>&1 || true
+  run in_container_run "" "_PARALLEL_LINT_EXTRA=--env" parallel-lint "${FAKE_MODULE}"
+  assert_success
+  assert_line --regexp "^ARGS:.* --job --show-deprecated ${FAKE_MODULE}\$"
+
+  # Not set in the file: the environment.
+  printf 'variables:\n  SKIP_PHPCS: "1"\n' > "${FAKE_MODULE}/.gitlab-ci.yml"
+  ddev mutagen sync >/dev/null 2>&1 || true
+  run in_container_run "" "_PARALLEL_LINT_EXTRA=--env" parallel-lint "${FAKE_MODULE}"
+  assert_line --regexp "^ARGS:.* --env ${FAKE_MODULE}\$"
+
+  # Set to '' in the file: that beats the environment, as a set variable does in CI.
+  printf 'variables:\n  _PARALLEL_LINT_EXTRA: ""\n' > "${FAKE_MODULE}/.gitlab-ci.yml"
+  ddev mutagen sync >/dev/null 2>&1 || true
+  run in_container_run "" "_PARALLEL_LINT_EXTRA=--env" parallel-lint "${FAKE_MODULE}"
+  assert_line --regexp "^ARGS:.*node_modules ${FAKE_MODULE}\$"
+}
+
+@test "lint variables: upstream's default last; an empty value counts (eslint, stylelint, cspell)" {
+  local yml="/var/www/html/${FAKE_MODULE}/.gitlab-ci.yml"
+  _var() {
+    ddev exec "cd /var/www/html && $1 MODULE_DEVELOPER_TEMPLATES_BASE_URL=${FAKE_BASE_URL} bash -c 'source /mnt/ddev_config/module-developer/lib/init.sh && ddev_module_developer_ci_versions_ensure ${yml} && { ddev_module_developer_ci_job_env_var ${yml} $2 $3; echo \"|rc=\$?\"; }'"
+  }
+  printf 'variables:\n  SKIP_PHPCS: "1"\nstylelint:\n  variables:\n    _STYLELINT_EXTRA: "--job"\n' > "${FAKE_MODULE}/.gitlab-ci.yml"
+  ddev mutagen sync >/dev/null 2>&1 || true
+  run _var "" eslint _ESLINT_EXTRA
+  assert_output "--quiet|rc=0"
+  run _var "_ESLINT_EXTRA=--env" eslint _ESLINT_EXTRA
+  assert_output "--env|rc=0"
+  run _var "" stylelint _STYLELINT_EXTRA
+  assert_output "--job|rc=0"
+  # Another job's variables don't apply.
+  run _var "" cspell _STYLELINT_EXTRA
+  assert_output "|rc=0"
+  run _var "" cspell _CSPELL_MINWORDLENGTH
+  assert_output "4|rc=0"
+  run _var "" cspell _CSPELL_NOT_A_VARIABLE
+  assert_output "|rc=1"
+
+  # `_ESLINT_EXTRA: ''`, as upstream suggests for seeing warnings, gives no --quiet.
+  printf 'eslint:\n  variables:\n    _ESLINT_EXTRA: ""\n' > "${FAKE_MODULE}/.gitlab-ci.yml"
+  ddev mutagen sync >/dev/null 2>&1 || true
+  run _var "_ESLINT_EXTRA=--env" eslint _ESLINT_EXTRA
+  assert_output "|rc=0"
+}
+
+@test "cspell: _CSPELL_EXTRA and _CSPELL_SHOW_PROGRESS reach the cspell command line, as in CI" {
+  make_shim web/core/node_modules/.bin/cspell CORE_CSPELL
+  printf 'cspell:\n  variables:\n    _CSPELL_EXTRA: "--no-color --unique"\n' > "${FAKE_MODULE}/.gitlab-ci.yml"
+  ddev mutagen sync >/dev/null 2>&1 || true
+  run in_container_run "${FAKE_MODULE}" "" cspell README.md
+  assert_success
+  assert_output --partial "CORE_CSPELL"
+  assert_line "ARGS:-c .cspell.json --show-suggestions --show-context --no-progress --no-color --unique README.md"
+
+  printf 'variables:\n  _CSPELL_SHOW_PROGRESS: "1"\n' > "${FAKE_MODULE}/.gitlab-ci.yml"
+  ddev mutagen sync >/dev/null 2>&1 || true
+  run in_container_run "${FAKE_MODULE}" "" cspell README.md
+  assert_line "ARGS:-c .cspell.json --show-suggestions --show-context README.md"
+  [ ! -e "${FAKE_MODULE}/.cspell.json" ]
+}
+
 @test "phpmd: project vendor/bin binary takes precedence" {
   make_shim vendor/bin/phpmd LOCAL_PHPMD
 

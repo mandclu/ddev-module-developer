@@ -71,7 +71,7 @@ These are the Drupal GitLab Templates' own variables, so setting one changes CI 
 | `_PARALLEL_LINT_EXTRA` | `parallel-lint` | |
 | `_ESLINT_EXTRA` (default `--quiet`) | `eslint` | |
 | `_STYLELINT_EXTRA` | `stylelint` | |
-| `_CSPELL_WORDS`, `_CSPELL_FLAGWORDS`, `_CSPELL_IGNORE_PATHS`, `_CSPELL_IGNORE_STANDARD_FILES`, `_CSPELL_DICTIONARY` | `cspell` | [Accepting cspell words](#accepting-cspell-words-into-the-project-dictionary) |
+| `_CSPELL_WORDS`, `_CSPELL_FLAGWORDS`, `_CSPELL_MINWORDLENGTH`, `_CSPELL_IGNORE_PATHS`, `_CSPELL_IGNORE_STANDARD_FILES`, `_CSPELL_DICTIONARY`, `_CSPELL_EXTRA`, `_CSPELL_SHOW_PROGRESS` | `cspell` | [Accepting cspell words](#accepting-cspell-words-into-the-project-dictionary) |
 | `SYMFONY_DEPRECATIONS_HELPER`, `DRUPAL_DEPRECATION_FILTER_CONFIG`, `PHPUNIT_FAIL_ON_PHPUNIT_DEPRECATION` | `phpunit` | [PHPUnit prerequisites](checks.md#phpunit-prerequisites) |
 
 **CI variants and builds:**
@@ -125,13 +125,16 @@ Within that file, a variable's value depends on the command, because the Drupal 
 4. for the three phpunit settings only, the environment (`web_environment`), as a local override;
 5. the Drupal GitLab Templates' default (downloaded and cached; for example `PHPUNIT_FAIL_ON_PHPUNIT_DEPRECATION: '0'`).
 
+`$VAR` references in these values are expanded, as GitLab does. For all of these commands, a variable set to `''` in the file counts as set, as it does in CI: `_ESLINT_EXTRA: ''` turns off the default `--quiet`, so ESLint shows warnings. (The three phpunit settings are the exception: an empty value there falls through to the environment.)
+
+**`eslint`, `stylelint`, `cspell` and `parallel-lint`** (`_ESLINT_EXTRA`, `_STYLELINT_EXTRA`, `_CSPELL_*`, `_PARALLEL_LINT_EXTRA`), first match wins:
+
+1. `variables:` on the tool's job (`eslint:`, `stylelint:`, `cspell:`, and `composer-lint:` for `_PARALLEL_LINT_EXTRA`);
+2. the top-level `variables:`;
+3. the environment (`web_environment`), as a local override;
+4. the Drupal GitLab Templates' default (for example `--quiet` for `_ESLINT_EXTRA`, `.cspell-project-words.txt` for `_CSPELL_DICTIONARY`).
+
 `$VAR` references in these values are expanded, as GitLab does.
-
-**`eslint`, `stylelint`, `cspell` and `parallel-lint`** (`_ESLINT_EXTRA`, `_STYLELINT_EXTRA`, `_CSPELL_*`, `_PARALLEL_LINT_EXTRA`):
-
-1. the top-level `variables:` (a job's `variables:` aren't read);
-2. the environment;
-3. the command's default (`--quiet` for `_ESLINT_EXTRA`, `.cspell-project-words.txt` for `_CSPELL_DICTIONARY`).
 
 **The variant versions and build settings** (`CORE_*`, `_TARGET_PHP`, `DRUPAL_CORE`, `PHP_VERSION`, `_LENIENT_ALLOW_LIST`, …) are resolved as GitLab resolves them for each `composer (…)` job, lowest first:
 

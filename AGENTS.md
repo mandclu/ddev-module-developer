@@ -194,15 +194,29 @@ tags parse. A variable set under a job is never returned as a top-level one. Eac
 reader prints nothing for an absent file, job or key, and for non-scalar values (such
 as `allow_failure: {exit_codes: …}`). `<file>` may be empty, so
 `ddev_module_developer_ci_var "$(ddev_module_developer_find_ci_yml …)" NAME` is safe.
-`$VAR` references in values aren't expanded, and variables set in the GitLab UI
-aren't visible.
+These readers don't expand `$VAR` references (`ci-versions.sh`'s do), and
+variables set in the GitLab UI aren't visible.
 
 **Which commands read it.** `checks` (from `TARGET`), `variants` (from its
 path argument, via `ci-versions.sh`, which also expands `$VAR` references the
-way GitLab does), and `cspell`, `eslint`,
-`parallel-lint` and `stylelint` (via `…_for_args "$@"`) for their `_*_EXTRA` /
-`_CSPELL_*` variables. A value in the file overrides the same variable in the
-environment, as before.
+way GitLab does), `phpcs`, `phpstan` and `phpunit` (`ci_tool_var`, see their
+sections), and `cspell`, `eslint`, `parallel-lint` and `stylelint` (via
+`…_for_args "$@"`) for their `_*_EXTRA` / `_CSPELL_*` variables, through
+`ddev_module_developer_ci_job_env_var <yml> <job> <NAME>` (ci-versions.sh,
+after `ddev_module_developer_ci_versions_ensure`): the job's `variables:`
+(`eslint`, `stylelint`, `cspell`, `composer-lint`), the top level, else the
+environment when set (even to `''`), else upstream's default; 1 when none has
+it, so `eslint` falls back to `--quiet` and `cspell` to
+`.cspell-project-words.txt` only when upstream is unavailable. A value in the
+file overrides the same variable in the environment, as before.
+`ddev_module_developer_ci_tool_file_var` (which both use) counts a value set
+to `''` as set (`_md_file_sets`, from `ci_vars` / `ci_job_vars`), as GitLab
+does: `_ESLINT_EXTRA: ''` drops `--quiet`. phpunit's deprecation variables
+still let an empty file value fall through to the environment. `cspell`
+also passes `_CSPELL_MINWORDLENGTH` to `prepare-cspell.php` (by environment),
+and puts `--no-progress` (unless `_CSPELL_SHOW_PROGRESS` is `1`) and
+`_CSPELL_EXTRA` (word-split; `-v`/`--verbose` removed for the
+`--accept-words` harvest, as CI's dictionary step does) on the command line.
 
 
 ## `checks` command
@@ -571,8 +585,8 @@ quality gate, providing immediate feedback on broken PHP before heavier tools ru
 
 The command passes `-e php,module,install,theme,inc,profile` to match the
 file types Drupal CI checks, and `--exclude vendor --exclude node_modules` to avoid
-scanning third-party code. The `_PARALLEL_LINT_EXTRA` variable from `.gitlab-ci.yml`
-is injected as extra flags, matching the pattern of other commands.
+scanning third-party code. `_PARALLEL_LINT_EXTRA`, as CI's `composer-lint` job sees it (see "Which
+commands read it"), is injected as extra flags.
 
 The binary is symlinked as `/usr/local/bin/parallel-lint` (not `php-parallel-lint`,
 which is the legacy alias). The skip variable used by `checks` is `SKIP_COMPOSER_LINT`

@@ -32,6 +32,30 @@ variables:
   _PHPSTAN_EXTRA:
     value: ''
     description: "(shortened)"
+  _PARALLEL_LINT_EXTRA:
+    value: ''
+    description: "(shortened)"
+  _STYLELINT_EXTRA:
+    value: ''
+    description: "(shortened)"
+  _CSPELL_DICTIONARY:
+    value: '.cspell-project-words.txt'
+    description: "(shortened)"
+  _CSPELL_MINWORDLENGTH:
+    value: 4
+    description: "(shortened)"
+  _CSPELL_SHOW_PROGRESS:
+    value: '0'
+    description: "(shortened)"
+  _CSPELL_IGNORE_STANDARD_FILES:
+    value: '1'
+    description: "(shortened)"
+  _CSPELL_EXTRA:
+    value: ''
+    description: "(shortened)"
+  _ESLINT_EXTRA:
+    value: '--quiet'
+    description: "(shortened)"
   PHPUNIT_FAIL_ON_PHPUNIT_DEPRECATION:
     value: '0'
     description: "(shortened)"

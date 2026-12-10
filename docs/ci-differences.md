@@ -37,7 +37,7 @@ Two differences from CI's `stylelint` job are known, and kept:
 **CI variables**
 
 - Variables set in the GitLab UI, or at instance level on drupal.org, aren't visible locally.
-- `eslint`, `stylelint`, `cspell` and `parallel-lint` read their variables from the top level of `.gitlab-ci.yml` only, not from a job's `variables:`, and don't expand `$VAR` references in them. See [Precedence](configuration.md#a-gitlab-ciyml-variables-value).
+- `SKIP_*` and `_*_ALLOW_FAILURE` are read from the top-level `variables:` only, without expanding `$VAR` references. The tool options are read as CI's jobs see them; see [Precedence](configuration.md#a-gitlab-ciyml-variables-value).
 - The templates ref is taken as a push or merge-request pipeline sees it. `_GITLAB_TEMPLATES_REF` and `_GITLAB_TEMPLATES_REPO` in `.gitlab-ci.yml` are ignored, as they are in those pipelines (manual, scheduled and triggered pipelines can honour them).
 
 **Builds and jobs**

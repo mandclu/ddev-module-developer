@@ -270,11 +270,12 @@ YAML
   assert_output "[foo, bar]"
 }
 
-@test "reader: a job-scoped variable doesn't win over a top-level one" {
+@test "reader: another job's variable doesn't win over a top-level one" {
   make_shim "${TESTDIR}/vendor/bin/parallel-lint" LOCAL_PARALLEL_LINT
   # The job comes first in the file, which is what fooled the old grep.
+  # (composer-lint:'s own variables do win: parallel-lint's job is that one.)
   cat > "${MODULE}/.gitlab-ci.yml" <<'YAML'
-composer-lint:
+phpcs:
   variables:
     _PARALLEL_LINT_EXTRA: "--job-scoped"
 variables:

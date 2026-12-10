@@ -676,9 +676,16 @@ When there is no project `phpunit.xml(.dist)` and no `-c`/`--configuration`/
 `--configuration=<web>/core/phpunit.xml.dist`, those flags and that default.
 The core version is `ddev_module_developer_core_version` (init.sh, read
 from `core/lib/Drupal.php`); none are added for Drupal 10 or an unreadable
-version. The three variables come from the `phpunit:` job's, else the
-top-level, `variables:` of the active `.gitlab-ci.yml`, over the
-environment. The config is used **in place**, not as CI's binary mode copies
+version. The three variables come from the active `.gitlab-ci.yml`
+(`ddev_module_developer_ci_tool_file_var <yml> phpunit <variant> <NAME>`:
+`phpunit (<variant>)`, `phpunit:`, top-level; the variant is `current` for
+the site, the build's otherwise), else the environment (kept as a local
+override), else upstream's default (`ci_versions_var ""`, so
+variables.yml's `PHPUNIT_FAIL_ON_PHPUNIT_DEPRECATION: '0'` applies).
+`ddev_module_developer_ci_versions_ensure` (init.sh) sources `ci-versions.sh`
+and loads it (2s/10s timeouts) when a build's setup hasn't; with status `unavailable` a note goes to stderr.
+`ddev_module_developer_ci_tool_var` is the same with upstream's default
+last (`variant_phpunit_var` wraps it). The config is used **in place**, not as CI's binary mode copies
 it (`copy-core-phpunit-xml` + `prepare-phpunit-xml.php`, which removes
 `<source>`): `<source ignoreSuppressionOfDeprecations="true">` is what makes
 PHPUnit report `@trigger_error()` deprecations from core's `includes/`

@@ -56,10 +56,14 @@ _md_has_config_arg() {
 }
 
 # Set the deprecation variables and FAIL_FLAGS as CI's job and run-tests.sh
-# do for the codebase whose docroot is <web dir>:
+# do for the codebase whose docroot is <web dir>, for <variant>'s phpunit job
+# (current for the site):
 # - SYMFONY_DEPRECATIONS_HELPER, DRUPAL_DEPRECATION_FILTER_CONFIG and
-#   PHPUNIT_FAIL_ON_PHPUNIT_DEPRECATION from the `phpunit:` job's or the
-#   top-level variables of <ci yml>, over the environment.
+#   PHPUNIT_FAIL_ON_PHPUNIT_DEPRECATION as that job sees them: <ci yml>'s
+#   `phpunit (<variant>)`, `phpunit:` or top-level variables, else the
+#   environment (a local override CI doesn't have), else upstream's defaults
+#   (variables.yml sets PHPUNIT_FAIL_ON_PHPUNIT_DEPRECATION: '0'). When the
+#   upstream files are unavailable, a note says their defaults weren't used.
 # - Core up to 11.4: SYMFONY_DEPRECATIONS_HELPER defaults to "disabled" (the
 #   job's .deprecation-handling-options), and run-tests.sh adds
 #   --fail-on-deprecation only when it isn't "disabled".
@@ -68,13 +72,20 @@ _md_has_config_arg() {
 #   PHPUNIT_FAIL_ON_PHPUNIT_DEPRECATION is false (PHP's FILTER_VALIDATE_BOOLEAN).
 # Nothing is added when the version can't be read, or for Drupal 10.
 _md_deprecations() {
-  local web="$1" yml="$2" name value version fail_phpunit=1
+  local web="$1" yml="$2" variant="${3:-current}" name value version fail_phpunit=1
   FAIL_FLAGS=()
+  ddev_module_developer_ci_versions_ensure "${yml}"
   for name in SYMFONY_DEPRECATIONS_HELPER DRUPAL_DEPRECATION_FILTER_CONFIG PHPUNIT_FAIL_ON_PHPUNIT_DEPRECATION; do
-    value="$(ddev_module_developer_ci_job_var "${yml}" phpunit "${name}")"
-    [ -n "${value}" ] || value="$(ddev_module_developer_ci_var "${yml}" "${name}")"
-    [ -z "${value}" ] || export "${name}=${value}"
+    if value="$(ddev_module_developer_ci_tool_file_var "${yml}" phpunit "${variant}" "${name}")" && [ -n "${value}" ]; then
+      export "${name}=${value}"
+    elif [ -z "${!name+set}" ]; then
+      value="$(ddev_module_developer_ci_versions_var "" "${name}")"
+      [ -z "${value}" ] || export "${name}=${value}"
+    fi
   done
+  if [ "${DDEV_MODULE_DEVELOPER_UPSTREAM_STATUS:-}" = "unavailable" ]; then
+    echo "Note: the Drupal GitLab Templates' default variables couldn't be read (${DDEV_MODULE_DEVELOPER_UPSTREAM_NOTE:-upstream unavailable}), so the deprecation settings come from .gitlab-ci.yml and the environment only." >&2
+  fi
   if [ -n "${PHPUNIT_FAIL_ON_PHPUNIT_DEPRECATION+set}" ]; then
     case "$(printf '%s' "${PHPUNIT_FAIL_ON_PHPUNIT_DEPRECATION}" | tr '[:upper:]' '[:lower:]')" in
       1 | true | on | yes) ;;
@@ -324,7 +335,7 @@ if [ -n "${DDEV_MODULE_DEVELOPER_BUILD}" ]; then
   fi
 
   set +eu
-  _md_deprecations "${BUILD_WEB}" "${BUILD_CI_YML}"
+  _md_deprecations "${BUILD_WEB}" "${BUILD_CI_YML}" "${DDEV_MODULE_DEVELOPER_BUILD_VARIANT}"
   _md_build_tests "$@"
   set -eu
 

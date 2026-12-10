@@ -1161,16 +1161,7 @@ _mdv_grant_name() {
 #
 # Usage: ddev_module_developer_variant_phpunit_var <ci yml> <variant> <NAME>
 ddev_module_developer_variant_phpunit_var() {
-  local yml="$1" variant="$2" name="$3" job value
-  job="$(ddev_module_developer_ci_versions_jobs "${variant}" 2>/dev/null | awk -F'\t' '$1 == "phpunit" {print $2}')"
-  for job in ${job:+"${job}"} phpunit; do
-    value="$(ddev_module_developer_ci_job_var "${yml}" "${job}" "${name}")"
-    if [ -n "${value}" ]; then
-      _md_expand "" "${value}"
-      return 0
-    fi
-  done
-  ddev_module_developer_ci_versions_var "" "${name}"
+  ddev_module_developer_ci_tool_var "$1" phpunit "$2" "$3"
 }
 
 # CI's browser for FunctionalJavascript tests: main.yml's .test-variables

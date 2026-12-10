@@ -376,10 +376,10 @@ The `-W` flag (`--with-all-dependencies`) is needed to allow Composer to adjust 
 If your project has a `phpunit.xml` or `phpunit.xml.dist` in the project root, `ddev phpunit` uses it as-is. Without one, the command runs PHPUnit as Drupal GitLab CI's default `phpunit` job does, through core's `run-tests.sh`:
 
 - with core's `web/core/phpunit.xml.dist` (its strict settings, such as `failOnRisky` and `failOnWarning`, and its deprecation reporting);
-- on Drupal 11.5 and later, with `--fail-on-deprecation` and `--fail-on-phpunit-deprecation`, so a test that triggers a deprecation, or uses PHPUnit features PHPUnit has deprecated (such as `@group` annotations on PHPUnit 11), fails. Set `PHPUNIT_FAIL_ON_PHPUNIT_DEPRECATION: "false"` to drop the second;
+- on Drupal 11.5 and later, with `--fail-on-deprecation`, so a test that triggers a deprecation fails. `--fail-on-phpunit-deprecation`, which also fails a test that uses PHPUnit features PHPUnit has deprecated (such as `@group` annotations on PHPUnit 11), is added only when `PHPUNIT_FAIL_ON_PHPUNIT_DEPRECATION` is true: the Drupal GitLab Templates set it to `0`;
 - on Drupal 11.4 and earlier, with `SYMFONY_DEPRECATIONS_HELPER=disabled` unless you set it, as CI does, so deprecations are shown but don't fail. Any other value adds the same two flags.
 
-`SYMFONY_DEPRECATIONS_HELPER`, `DRUPAL_DEPRECATION_FILTER_CONFIG` and `PHPUNIT_FAIL_ON_PHPUNIT_DEPRECATION` are read from the `phpunit:` job's or the top-level `variables:` in your `.gitlab-ci.yml`, else from the environment. Passing `--configuration` (or `-c`, `--no-configuration`) yourself turns all of this off.
+`SYMFONY_DEPRECATIONS_HELPER`, `DRUPAL_DEPRECATION_FILTER_CONFIG` and `PHPUNIT_FAIL_ON_PHPUNIT_DEPRECATION` are read as CI's phpunit job sees them: from your `.gitlab-ci.yml` (`variables:` on the variant's `phpunit (…)` job for a build, then on `phpunit:`, then top-level), else from the environment (for example under `web_environment`, a local override), else the templates' defaults, downloaded and cached like the CI variant versions. When those can't be downloaded and nothing is cached, a note says the defaults weren't used. Passing `--configuration` (or `-c`, `--no-configuration`) yourself turns all of this off.
 
 The command also bootstraps from `web/core/tests/bootstrap.php` and sets the following DDEV-standard defaults so all test types work out of the box:
 

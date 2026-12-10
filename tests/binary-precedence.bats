@@ -277,7 +277,9 @@ _module_tests() {
   _core_config current 11.5.0-dev
   run in_container_run "${FAKE_MODULE}" "" variants run current phpunit
   assert_success
-  assert_line --regexp "^ARGS:--configuration=${FAKE_BUILD}/current/web/core/\.module-developer-phpunit-[A-Za-z0-9]+\.xml --bootstrap=${FAKE_BUILD}/current/web/core/tests/bootstrap.php --display-all-issues --fail-on-deprecation --fail-on-phpunit-deprecation\$"
+  # Upstream's PHPUNIT_FAIL_ON_PHPUNIT_DEPRECATION: '0' leaves out
+  # --fail-on-phpunit-deprecation, as in CI.
+  assert_line --regexp "^ARGS:--configuration=${FAKE_BUILD}/current/web/core/\.module-developer-phpunit-[A-Za-z0-9]+\.xml --bootstrap=${FAKE_BUILD}/current/web/core/tests/bootstrap.php --display-all-issues --fail-on-deprecation\$"
   # Core's config as it is (its <source> reports @trigger_error deprecations),
   # with one suite of the module, less its FunctionalJavascript tests (the
   # test project has no WebDriver).
@@ -288,6 +290,30 @@ _module_tests() {
   assert_line "SYMFONY_DEPRECATIONS_HELPER:unset"
   run ddev exec "ls -A ${FAKE_BUILD}/current/web/core"
   refute_output --partial ".module-developer-phpunit-"
+
+  # The environment beats upstream's default; the file beats both.
+  run in_container_run "${FAKE_MODULE}" "PHPUNIT_FAIL_ON_PHPUNIT_DEPRECATION=1" variants run current phpunit
+  assert_line --regexp "^ARGS:.* --fail-on-deprecation --fail-on-phpunit-deprecation\$"
+  printf 'phpunit:\n  variables:\n    PHPUNIT_FAIL_ON_PHPUNIT_DEPRECATION: "1"\n' > "${FAKE_MODULE}/.gitlab-ci.yml"
+  ddev mutagen sync >/dev/null 2>&1 || true
+  run in_container_run "${FAKE_MODULE}" "PHPUNIT_FAIL_ON_PHPUNIT_DEPRECATION=0" variants run current phpunit
+  assert_line --regexp "^ARGS:.* --fail-on-deprecation --fail-on-phpunit-deprecation\$"
+}
+
+@test "build: a variant's own phpunit job sets the deprecation variables for its build" {
+  _module_tests
+  fake_build next-minor
+  _core_config next-minor 11.5.0-dev
+  printf 'variables:\n  OPT_IN_TEST_NEXT_MINOR: "1"\nphpunit (next minor):\n  variables:\n    PHPUNIT_FAIL_ON_PHPUNIT_DEPRECATION: "1"\n' > "${FAKE_MODULE}/.gitlab-ci.yml"
+  ddev mutagen sync >/dev/null 2>&1 || true
+  run in_container_run "${FAKE_MODULE}" "" variants run next-minor phpunit
+  assert_success
+  assert_line --regexp "^ARGS:.* --fail-on-deprecation --fail-on-phpunit-deprecation\$"
+  # The job of another variant doesn't apply.
+  fake_build current
+  _core_config current 11.5.0-dev
+  run in_container_run "${FAKE_MODULE}" "" variants run current phpunit
+  assert_line --regexp "^ARGS:.* --display-all-issues --fail-on-deprecation\$"
 }
 
 @test "build: on core 11.4, SYMFONY_DEPRECATIONS_HELPER defaults to disabled and adds no flags; the job's variables apply" {
@@ -350,14 +376,21 @@ core-pattern"
   printf '<?xml version="1.0"?>\n<phpunit/>\n' > web/core/phpunit.xml.dist
   printf '<?php\nclass Drupal {\n  const VERSION = \x2711.5.2\x27;\n}\n' > web/core/lib/Drupal.php
   ddev mutagen sync >/dev/null 2>&1 || true
-  run ddev phpunit "${FAKE_MODULE}"
+  run in_container_run "" "" phpunit "${FAKE_MODULE}"
   assert_success
   assert_output --partial "SITE_PHPUNIT"
+  assert_output --partial "ARGS:--configuration=/var/www/html/web/core/phpunit.xml.dist --bootstrap=/var/www/html/web/core/tests/bootstrap.php --display-all-issues --fail-on-deprecation ${FAKE_MODULE}"
+  refute_output --partial "default variables couldn't be read"
+
+  # Without the upstream files, their default can't apply, and a note says so.
+  run in_container_run "" "MODULE_DEVELOPER_TEMPLATES_BASE_URL=file:///nonexistent DDEV_MODULE_DEVELOPER_DATA_DIR=/nonexistent-md" phpunit "${FAKE_MODULE}"
+  assert_success
   assert_output --partial "ARGS:--configuration=/var/www/html/web/core/phpunit.xml.dist --bootstrap=/var/www/html/web/core/tests/bootstrap.php --display-all-issues --fail-on-deprecation --fail-on-phpunit-deprecation ${FAKE_MODULE}"
+  assert_output --partial "Note: the Drupal GitLab Templates' default variables couldn't be read"
 
   printf '<?php\nclass Drupal {\n  const VERSION = \x2711.4.14\x27;\n}\n' > web/core/lib/Drupal.php
   ddev mutagen sync >/dev/null 2>&1 || true
-  run ddev phpunit "${FAKE_MODULE}"
+  run in_container_run "" "" phpunit "${FAKE_MODULE}"
   assert_success
   assert_output --partial "ARGS:--configuration=/var/www/html/web/core/phpunit.xml.dist --bootstrap=/var/www/html/web/core/tests/bootstrap.php --display-all-issues ${FAKE_MODULE}"
 }

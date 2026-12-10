@@ -313,6 +313,23 @@ ddev_module_developer_drupal_root() {
   ddev_module_developer_variant_use "${root}"
 }
 
+# Make CI's variables for <ci yml> available (ci-versions.sh, with the
+# templates' upstream files from the cache or a download), unless they are
+# already loaded (a build's setup loads them). Downloads give up quickly (2s
+# to connect, 10s in all). Afterwards ddev_module_developer_ci_tool_var
+# resolves a variable as a CI job sees it.
+#
+# Usage: ddev_module_developer_ci_versions_ensure <ci yml>
+ddev_module_developer_ci_versions_ensure() {
+  [ -z "${DDEV_MODULE_DEVELOPER_UPSTREAM_STATUS:-}" ] || return 0
+  if ! declare -F ddev_module_developer_ci_versions_load >/dev/null; then
+    # shellcheck source=ci-versions.sh
+    source "${DDEV_MODULE_DEVELOPER_DIR}/lib/ci-versions.sh"
+  fi
+  : "${DDEV_MODULE_DEVELOPER_CONNECT_TIMEOUT:=2}" "${DDEV_MODULE_DEVELOPER_MAX_TIME:=10}"
+  ddev_module_developer_ci_versions_load "$1"
+}
+
 # Translate path arguments into the build (after ddev_module_developer_drupal_root
 # found one). An existing path inside the live module root becomes the same
 # path in the build's module folder, whose entries link back to the live

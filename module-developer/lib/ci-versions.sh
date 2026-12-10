@@ -800,6 +800,35 @@ ddev_module_developer_ci_versions_jobs() {
   done
 }
 
+# Print <NAME> as the active file sets it for CI's <tool> job (phpunit,
+# phpstan, …) of <variant>: the variant's own job (`phpstan (next minor)`),
+# then the plain <tool> job, then the top-level variables, with $VAR
+# references expanded. Nothing, and 1, when the file doesn't set it.
+# Usage: ddev_module_developer_ci_tool_file_var <ci yml> <tool> <variant> <NAME>
+ddev_module_developer_ci_tool_file_var() {
+  local yml="$1" tool="$2" variant="$3" name="$4" job value
+  job="$(ddev_module_developer_ci_versions_jobs "${variant}" 2>/dev/null | awk -F'\t' -v t="${tool}" '$1 == t {print $2}')"
+  for job in ${job:+"${job}"} "${tool}"; do
+    value="$(ddev_module_developer_ci_job_var "${yml}" "${job}" "${name}")"
+    if [ -n "${value}" ]; then
+      _md_expand "" "${value}"
+      return 0
+    fi
+  done
+  value="$(ddev_module_developer_ci_var "${yml}" "${name}")"
+  [ -n "${value}" ] || return 1
+  _md_expand "" "${value}"
+}
+
+# Print <NAME> as CI's <tool> job of <variant> sees it: the active file (see
+# ddev_module_developer_ci_tool_file_var), else main.yml's globals and the
+# upstream variables.yml default. Needs ddev_module_developer_ci_versions_load.
+# Usage: ddev_module_developer_ci_tool_var <ci yml> <tool> <variant> <NAME>
+ddev_module_developer_ci_tool_var() {
+  ddev_module_developer_ci_tool_file_var "$@" && return 0
+  ddev_module_developer_ci_versions_var "" "$4"
+}
+
 # Print a one-line description of where the upstream versions came from.
 ddev_module_developer_ci_versions_source() {
   local when="" age failure="OFFLINE"

@@ -20,6 +20,9 @@ variables:
   _LENIENT_ALLOW_LIST:
     value: ''
     description: "(shortened)"
+  PHPUNIT_FAIL_ON_PHPUNIT_DEPRECATION:
+    value: '0'
+    description: "(shortened)"
   _PHPUNIT_LENIENT_COMPATIBILITY:
     value: '1'
     description: "(shortened)"

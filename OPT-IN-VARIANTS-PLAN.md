@@ -958,6 +958,22 @@ git submodule update --init
   `.gitlab-ci.yml`, while `--fresh-current` builds from the module root's
   (as `ddev variants build` and the tools do). They differ only when a
   subdirectory of the module has its own `.gitlab-ci.yml`. Found in Step 8.
+- **Documentation for users (raised by the maintainer, 2026-12-10).** The
+  README (945 lines, 36 sections) now carries nine `MODULE_DEVELOPER_*`
+  settings, their flags, the `.gitlab-ci.yml` variables the commands read,
+  and several precedence rules, spread across sections. Likely direction: a
+  `docs/` folder, with the README cut back to what it is, install, a quick
+  start and the command list, linking out. Candidate pages: a configuration
+  reference (every flag, `web_environment` variable and `.gitlab-ci.yml`
+  variable, with its default, and the precedence rules in one place: flag
+  over variable over default; a variant job over `phpunit:`/`phpstan:` over
+  top level over the environment over upstream's defaults; the phpcs
+  standard order; the config cascade; which `.gitlab-ci.yml` is active);
+  `ddev checks`; CI variants and builds (`variants`, `run`, `--fresh-current`,
+  the Drupal CMS job); and the known differences from CI kept on purpose.
+  TROUBLESHOOTING.md could move there too, but seven messages in the
+  commands name it, so they would change with it (or it stays a stub). AGENTS.md
+  stays as the contributors' reference. Not decided yet.
 - **Follow up: stylelint can't find `stylelint-order` in the bats test
   projects.** Found while doing Step 1 (December 2026); it was already failing
   before Step 1 (reproduced at `9453abc`). Five tests fail with

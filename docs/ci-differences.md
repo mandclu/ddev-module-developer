@@ -27,9 +27,11 @@ Two differences from CI's `stylelint` job are known, and kept:
 
 - CI's default `phpunit` job runs core's `run-tests.sh`. `ddev phpunit` runs PHPUnit with the same configuration and deprecation flags (see [PHPUnit prerequisites](checks.md#phpunit-prerequisites)), but not `run-tests.sh` itself, which:
   - discovers the tests itself, and on Drupal 10 stops the whole run at a test class without an `@group` annotation;
+  - takes `_RUNTESTS_EXTRA` options that have no PHPUnit equivalent here: `--module`, `--class`, `--file`, `--directory` and test names aren't applied, so tests they leave out in CI run locally (`--types` and `--suppress-deprecations` are; see [Which tests PHPUnit runs](checks.md#which-tests-phpunit-runs));
   - runs each test class in a process of its own, and reports per class;
   - exits 2 for errors.
 - CI skips the phpunit jobs of a module with no tests (no `tests/**/*Test.php`). `ddev checks` runs PHPUnit anyway.
+- The `-  PHPUnit FunctionalJavascript (…)  (not run — …)` line counts the module's FunctionalJavascript classes whatever `_PHPUNIT_TESTGROUPS` says, so with a group it can name classes CI wouldn't run either. It does follow `--types`.
 - With only flags and no path (`ddev phpunit --stop-on-failure`, `ddev phpstan --no-progress`), the site's tools get no path, where CI always passes the module. Runs against a build add the module's path.
 - A build's tests are served by PHP's built-in server (see [The build's web server](variants.md#the-builds-web-server)); CI uses Apache. CI runs the tests as `www-data`; here they run as the web container's user.
 - CI's browser for FunctionalJavascript tests is `selenium/standalone-chrome:127.0`. The Selenium add-on runs a newer Chromium.

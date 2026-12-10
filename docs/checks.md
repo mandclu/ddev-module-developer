@@ -248,7 +248,7 @@ ddev composer require --dev drupal/core-dev -W
 
 The `-W` flag (`--with-all-dependencies`) is needed to allow Composer to adjust the versions of shared packages (such as `sebastian/diff`) to satisfy `phpunit`'s constraints alongside those of `drupal/core`.
 
-If your project has a `phpunit.xml` or `phpunit.xml.dist` in the project root, `ddev phpunit` uses it as-is. Without one, the command runs PHPUnit as Drupal GitLab CI's default `phpunit` job does, through core's `run-tests.sh`:
+If your project has a `phpunit.xml` or `phpunit.xml.dist` in the project root, `ddev phpunit` uses it as-is, with only CI's group and options added (see [Which tests PHPUnit runs](#which-tests-phpunit-runs)). Without one, the command runs PHPUnit as Drupal GitLab CI's default `phpunit` job does, through core's `run-tests.sh`:
 
 - with core's `web/core/phpunit.xml.dist` (its strict settings, such as `failOnRisky` and `failOnWarning`, and its deprecation reporting);
 - on Drupal 11.5 and later, with `--fail-on-deprecation`, so a test that triggers a deprecation fails. `--fail-on-phpunit-deprecation`, which also fails a test that uses PHPUnit features PHPUnit has deprecated (such as `@group` annotations on PHPUnit 11), is added only when `PHPUNIT_FAIL_ON_PHPUNIT_DEPRECATION` is true: the Drupal GitLab Templates set it to `0`;
@@ -279,3 +279,19 @@ By default, `ddev phpunit` passes `--display-all-issues` to PHPUnit so that depr
 web_environment:
   - PHPUNIT_DISPLAY_ALL_ISSUES=0
 ```
+
+## Which tests PHPUnit runs
+
+`ddev phpunit` (and so `ddev checks`, on the site and against builds) follows the variables CI's `phpunit` job uses to choose and run its tests. They are read from your `.gitlab-ci.yml` as the deprecation settings are, but without the environment step: the variant's `phpunit (…)` job for a build, then `phpunit:`, then the top level, then the templates' default. Each one that applies is named on stderr.
+
+- **`_PHPUNIT_TESTGROUPS`** (default `--all`). Any other value, such as `my_module, other` (CI removes the spaces), adds `--group my_module,other`. It isn't added when you choose the tests yourself: with `--group`, `--filter`, `--testsuite` or a test file among the arguments.
+- **`_PHPUNIT_CONCURRENT`** (default `1`). With `1`, CI runs core's `run-tests.sh`, which always runs PHPUnit with core's `phpunit.xml.dist`, so a module's own `phpunit.xml(.dist)` isn't used against a build either. With `0`, CI runs the `phpunit` binary, and so does `ddev phpunit`: with the module's own config against a build when it has one, otherwise with core's config less its `<source>` (as CI's copy of it is), and without `run-tests.sh`'s deprecation flags.
+- **`_PHPUNIT_EXTRA`**, with `_PHPUNIT_CONCURRENT: 0`, is added to PHPUnit's arguments as it is.
+- **`_RUNTESTS_EXTRA`**, with `_PHPUNIT_CONCURRENT: 1`. When it is blank and `_PHPUNIT_EXTRA` isn't, CI copies `_PHPUNIT_EXTRA` into it without the PHPUnit-only options, and so does `ddev phpunit`; `_RUNTESTS_EXTRA: '-'` stops that. `ddev phpunit` can't run `run-tests.sh`, so it translates the options that change which tests run or what fails:
+  - `--types PHPUnit-Unit,PHPUnit-Kernel,…` runs only the tests in those `tests/src/` directories (`Unit`, `Kernel`, `Functional`, `FunctionalJavascript`, `Build`). A directory you name inside one of them runs as given;
+  - `--suppress-deprecations` drops the deprecation flags, as `run-tests.sh` does;
+  - `--phpunit-configuration <file>` becomes `--configuration <file>`.
+
+  Options that only change how `run-tests.sh` runs and reports (`--concurrency`, `--repeat`, `--xml`, `--verbose`, …) are left out. `--module`, `--class`, `--file`, `--directory` and test names have no PHPUnit equivalent here, and a note says they weren't applied: the tests they leave out in CI run locally.
+
+As CI's job does, `ddev phpunit` exits 1 without running anything when `_PHPUNIT_EXTRA` has `run-tests.sh` options and `_PHPUNIT_CONCURRENT` is `0`, or `_RUNTESTS_EXTRA` has PHPUnit options and it is `1`. With a project-root `phpunit.xml`, the group and options apply but `--types` doesn't.

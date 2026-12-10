@@ -809,19 +809,33 @@ _build_check() {
 # Record the `-` line for the test classes a build's phpunit run leaves out
 # (FunctionalJavascript, when no WebDriver answers; see
 # ddev_module_developer_webdriver), with "<suffix>" as the label's build
-# part. The same count phpunit makes for TARGET. It runs TARGET as given when
-# it is inside a tests/src/FunctionalJavascript directory, and runs
-# everything the module's own phpunit.xml(.dist) says when it has one.
+# part, for <variant>'s phpunit job. The same count phpunit makes for TARGET.
+# It runs TARGET as given when it is inside a tests/src/<type> directory,
+# and runs everything the module's own phpunit.xml(.dist) says when it has
+# one and CI's phpunit job uses it (_PHPUNIT_CONCURRENT 0). With CI's
+# --types (_RUNTESTS_EXTRA), FunctionalJavascript classes count only when
+# it keeps them. A selection CI's job would refuse gives no line (phpunit
+# failed on it).
+#
+# Usage: _not_run_line <suffix> <variant>
 _not_run_line() {
-  local count="" types="" root
+  local count="" types="" root yml
   # Checked here, so the reason is set in this shell, not only in the
   # command substitution below.
   ddev_module_developer_webdriver || true
   root="$(ddev_module_developer_variants_module_root "${TARGET}")"
-  if [ ! -f "${root}/phpunit.xml" ] && [ ! -f "${root}/phpunit.xml.dist" ]; then
-    case "$(realpath -m "${TARGET}")/" in
-      */tests/src/FunctionalJavascript/*) ;;
-      *) read -r count types <<<"$(ddev_module_developer_tests_not_run "${TARGET}")" ;;
+  yml="$(ddev_module_developer_find_ci_yml "${root:-${TARGET}}")"
+  ddev_module_developer_ci_phpunit_selection "${yml}" "${2}" || return 0
+  if [ "${MD_PU_CONCURRENT}" != "0" ] || { [ ! -f "${root}/phpunit.xml" ] && [ ! -f "${root}/phpunit.xml.dist" ]; }; then
+    case "/$(realpath -m "${TARGET}")/" in
+      */tests/src/?*) ;;
+      *)
+        if [ "${MD_PU_TYPES_SET}" = "1" ]; then
+          read -r count types <<<"$(ddev_module_developer_tests_not_run "${TARGET}" "${MD_PU_TYPES}")"
+        else
+          read -r count types <<<"$(ddev_module_developer_tests_not_run "${TARGET}")"
+        fi
+        ;;
     esac
   fi
   if [ -n "${count}" ]; then
@@ -956,7 +970,7 @@ _variant_jobs() {
       phpunit)
         run_check "${tool_label} (${label})${suffix}" "$(_variant_phpunit_allow "${job}" "${v}")" phpunit "${TARGET}"
         PHPUNIT_BUILDS_RAN+=("${v}")
-        _not_run_line "$(_variant_label "${v}")"
+        _not_run_line "$(_variant_label "${v}")" "${v}"
         ;;
     esac
     RUN_ENV=()
@@ -1197,7 +1211,7 @@ elif [ -n "${BUILD_DIR}" ]; then
   # The build's own bootstrap and mink are checked by phpunit's build branch.
   _build_check "${PHPUNIT_LABEL}" "$(_allow_failure phpunit _PHPUNIT_ALLOW_FAILURE 0 0)" phpunit "${TARGET}"
   PHPUNIT_BUILDS_RAN+=(current)
-  _not_run_line "current build"
+  _not_run_line "current build" current
 elif [ ! -f "${BOOTSTRAP}" ] && ddev_module_developer_core_tests_from_dist; then
   results+=("  -  PHPUnit  (skipped — core/tests missing: drupal/core was installed from dist; run 'ddev phpunit' for how to fix)")
   skip_count=$((skip_count + 1))

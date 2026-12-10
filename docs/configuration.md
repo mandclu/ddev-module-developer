@@ -73,6 +73,7 @@ These are the Drupal GitLab Templates' own variables, so setting one changes CI 
 | `_STYLELINT_EXTRA` | `stylelint` | |
 | `_CSPELL_WORDS`, `_CSPELL_FLAGWORDS`, `_CSPELL_MINWORDLENGTH`, `_CSPELL_IGNORE_PATHS`, `_CSPELL_IGNORE_STANDARD_FILES`, `_CSPELL_DICTIONARY`, `_CSPELL_EXTRA`, `_CSPELL_SHOW_PROGRESS` | `cspell` | [Accepting cspell words](#accepting-cspell-words-into-the-project-dictionary) |
 | `SYMFONY_DEPRECATIONS_HELPER`, `DRUPAL_DEPRECATION_FILTER_CONFIG`, `PHPUNIT_FAIL_ON_PHPUNIT_DEPRECATION` | `phpunit` | [PHPUnit prerequisites](checks.md#phpunit-prerequisites) |
+| `_PHPUNIT_TESTGROUPS` (default `--all`), `_PHPUNIT_CONCURRENT` (default `1`), `_PHPUNIT_EXTRA`, `_RUNTESTS_EXTRA` | `phpunit` | [Which tests PHPUnit runs](checks.md#which-tests-phpunit-runs) |
 
 **CI variants and builds:**
 
@@ -118,12 +119,12 @@ CI variants, builds and the tools run against a build (`ddev variants`, `--fresh
 
 Within that file, a variable's value depends on the command, because the Drupal GitLab Templates give some jobs variables of their own:
 
-**`phpcs`, `phpstan` and `phpunit`'s deprecation settings** (`_PHPCS_EXTRA`, `_PHPSTAN_LEVEL`, `_PHPSTAN_EXTRA`, `_PHPSTAN_BASELINE_FILENAME`, `SYMFONY_DEPRECATIONS_HELPER`, `DRUPAL_DEPRECATION_FILTER_CONFIG`, `PHPUNIT_FAIL_ON_PHPUNIT_DEPRECATION`), first match wins:
+**`phpcs`, `phpstan` and `phpunit`'s settings** (`_PHPCS_EXTRA`, `_PHPSTAN_LEVEL`, `_PHPSTAN_EXTRA`, `_PHPSTAN_BASELINE_FILENAME`, `SYMFONY_DEPRECATIONS_HELPER`, `DRUPAL_DEPRECATION_FILTER_CONFIG`, `PHPUNIT_FAIL_ON_PHPUNIT_DEPRECATION`, `_PHPUNIT_TESTGROUPS`, `_PHPUNIT_CONCURRENT`, `_PHPUNIT_EXTRA`, `_RUNTESTS_EXTRA`), first match wins:
 
 1. `variables:` on the variant's own job, when running against a build (`phpstan (next minor):`, `phpunit (max PHP version):`);
 2. `variables:` on the tool's job (`phpcs:`, `phpstan:`, `phpunit:`);
 3. the top-level `variables:`;
-4. for the three phpunit settings only, the environment (`web_environment`), as a local override;
+4. for the three phpunit deprecation settings only, the environment (`web_environment`), as a local override;
 5. the Drupal GitLab Templates' default (downloaded and cached; for example `PHPUNIT_FAIL_ON_PHPUNIT_DEPRECATION: '0'`).
 
 `$VAR` references in these values are expanded, as GitLab does. For all of these commands, a variable set to `''` in the file counts as set, as it does in CI: `_ESLINT_EXTRA: ''` turns off the default `--quiet`, so ESLint shows warnings. (The three phpunit settings are the exception: an empty value there falls through to the environment.)

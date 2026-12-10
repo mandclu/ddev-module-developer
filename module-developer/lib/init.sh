@@ -499,24 +499,41 @@ ddev_module_developer_webdriver() {
   [ -z "${DDEV_MODULE_DEVELOPER_WEBDRIVER_WHY}" ]
 }
 
+# Print the tests/src/<type> directories at or below <dir>, one a line
+# (<type> defaults to FunctionalJavascript).
+#
+# Usage: ddev_module_developer_type_test_dirs <dir> [<type>]
+ddev_module_developer_type_test_dirs() {
+  find -L "$1" \( -name vendor -o -name node_modules -o -name .git \) -prune \
+    -o -type d -path "*/tests/src/${2:-FunctionalJavascript}" -print -prune 2>/dev/null | sort
+}
+
 # Print the FunctionalJavascript test directories at or below <dir>, one a
 # line.
 #
 # Usage: ddev_module_developer_js_test_dirs <dir>
 ddev_module_developer_js_test_dirs() {
-  find -L "$1" \( -name vendor -o -name node_modules -o -name .git \) -prune \
-    -o -type d -path '*/tests/src/FunctionalJavascript' -print -prune 2>/dev/null | sort
+  ddev_module_developer_type_test_dirs "$1" FunctionalJavascript
 }
 
 # Print the number of test classes (*Test.php under a tests/src/ directory)
 # at or below <dir>; with "js", only FunctionalJavascript ones; with "other",
-# all but those.
+# all but those. With <types> (the tests/src/<directory> names CI's --types
+# keeps, space-separated; may be empty), only classes in those directories.
 #
-# Usage: ddev_module_developer_test_count <dir> [js|other]
+# Usage: ddev_module_developer_test_count <dir> [js|other|all] [<types>]
 ddev_module_developer_test_count() {
-  local files
+  local files type keep=""
   files="$(find -L "$1" \( -name vendor -o -name node_modules -o -name .git \) -prune \
     -o -type f -name '*Test.php' -path '*/tests/src/*' -print 2>/dev/null)"
+  if [ -n "${files}" ] && [ "$#" -ge 3 ]; then
+    for type in $3; do keep+="${keep:+|}${type}"; done
+    if [ -n "${keep}" ]; then
+      files="$(printf '%s\n' "${files}" | grep -E "/tests/src/(${keep})/" || true)"
+    else
+      files=""
+    fi
+  fi
   [ -n "${files}" ] || { echo 0; return 0; }
   case "${2:-}" in
     js)    printf '%s\n' "${files}" | grep -c '/tests/src/FunctionalJavascript/' ;;
@@ -529,11 +546,19 @@ ddev_module_developer_test_count() {
 # Print "<count> FunctionalJavascript" for the test classes at or below <dir>
 # a run against a build leaves out (FunctionalJavascript, when
 # ddev_module_developer_webdriver fails), or nothing when there are none.
+# With <types> (see ddev_module_developer_test_count), only when CI's --types
+# keeps FunctionalJavascript: otherwise CI doesn't run them either.
 #
-# Usage: ddev_module_developer_tests_not_run <dir>
+# Usage: ddev_module_developer_tests_not_run <dir> [<types>]
 ddev_module_developer_tests_not_run() {
   local count
   ! ddev_module_developer_webdriver || return 0
+  if [ "$#" -ge 2 ]; then
+    case " $2 " in
+      *" FunctionalJavascript "*) ;;
+      *) return 0 ;;
+    esac
+  fi
   count="$(ddev_module_developer_test_count "$1" js)"
   [ "${count:-0}" -eq 0 ] || printf '%s FunctionalJavascript\n' "${count}"
 }

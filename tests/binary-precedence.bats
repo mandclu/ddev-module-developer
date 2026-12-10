@@ -431,8 +431,9 @@ _site_shims() {
   ddev exec "mysql --no-defaults -h db -u root --password=root -e 'DROP DATABASE IF EXISTS variant_clean_module__current'"
 }
 
-@test "build: phpunit uses a copy of the module's phpunit.xml.dist at the build root, then removes it" {
+@test "build: phpunit uses a copy of the module's phpunit.xml.dist at the build root with _PHPUNIT_CONCURRENT 0, then removes it; run-tests.sh doesn't" {
   printf '<phpunit bootstrap="web/core/tests/bootstrap.php"/>\n' > "${FAKE_MODULE}/phpunit.xml.dist"
+  printf 'phpunit:\n  variables:\n    _PHPUNIT_CONCURRENT: "0"\n' > "${FAKE_MODULE}/.gitlab-ci.yml"
   ddev mutagen sync >/dev/null 2>&1 || true
   fake_build current
   run in_container_run "${FAKE_MODULE}" "SHIM_EXIT=3" variants run current phpunit src
@@ -441,6 +442,14 @@ _site_shims() {
   assert_line 'CONFIG:file <phpunit bootstrap="web/core/tests/bootstrap.php"/>'
   run ddev exec "ls -A ${FAKE_BUILD}/current"
   refute_output --partial ".module-developer-phpunit-"
+
+  # CI's default, run-tests.sh, runs PHPUnit with core's config only.
+  rm -f "${FAKE_MODULE}/.gitlab-ci.yml"
+  ddev mutagen sync >/dev/null 2>&1 || true
+  run in_container_run "${FAKE_MODULE}" "" variants run current phpunit src
+  assert_success
+  assert_output --partial "the module's phpunit.xml.dist isn't used: run-tests.sh (_PHPUNIT_CONCURRENT 1) runs PHPUnit with core's phpunit.xml.dist"
+  refute_line --partial 'CONFIG:file <phpunit bootstrap="web/core/tests/bootstrap.php"/>'
 }
 
 # Core's phpunit.xml.dist (with a <source> and core's own suites), its
@@ -559,6 +568,118 @@ core-pattern"
   assert_output --partial "Not run against a build: 1 FunctionalJavascript test classes"
   assert_output --partial "There are no other tests to run."
   refute_output --partial "BUILD_PHPUNIT"
+}
+
+@test "build: _PHPUNIT_TESTGROUPS and _RUNTESTS_EXTRA's --types and --suppress-deprecations choose and run the tests as CI does" {
+  _module_tests
+  fake_build current
+  _core_config current 11.5.0-dev
+  printf 'variables:\n  _PHPUNIT_TESTGROUPS: "my_group, other"\n  _RUNTESTS_EXTRA: "--types PHPUnit-Unit,PHPUnit-Kernel --suppress-deprecations --concurrency 4 --class Foo"\n' > "${FAKE_MODULE}/.gitlab-ci.yml"
+  ddev mutagen sync >/dev/null 2>&1 || true
+  run in_container_run "${FAKE_MODULE}" "" variants run current phpunit
+  assert_success
+  # The group (spaces removed, as CI does); no deprecation flags.
+  assert_line --regexp "^ARGS:--configuration=${FAKE_BUILD}/current/web/core/\.module-developer-phpunit-[A-Za-z0-9]+\.xml --bootstrap=[^ ]+ --display-all-issues --group my_group,other\$"
+  assert_line "SYMFONY_DEPRECATIONS_HELPER:disabled"
+  # Unit and Kernel only: Functional and FunctionalJavascript are left out,
+  # and FunctionalJavascript isn't reported as needing a WebDriver.
+  assert_output --partial "<testsuite name=\"module-developer\"><directory>${FAKE_BUILD}/current/${FAKE_MODULE}</directory><exclude>${FAKE_BUILD}/current/${FAKE_MODULE}/tests/src/Functional</exclude><exclude>${FAKE_BUILD}/current/${FAKE_MODULE}/tests/src/FunctionalJavascript</exclude></testsuite>"
+  refute_output --partial "Not run against a build"
+  assert_output --partial "only the tests in tests/src/Unit, tests/src/Kernel run, as in CI."
+  assert_output --partial "Not applied here from _RUNTESTS_EXTRA (no PHPUnit equivalent): --class Foo."
+  refute_output --partial "--concurrency"
+
+  # A named test file runs as given, without CI's group.
+  run in_container_run "${FAKE_MODULE}" "" variants run current phpunit tests/src/Functional/SomeFunctionalTest.php
+  assert_success
+  assert_output --partial "CI's --group my_group,other isn't added: the arguments choose the tests"
+  assert_line --regexp "^ARGS:--configuration=[^ ]+ --bootstrap=[^ ]+ --display-all-issues\$"
+  assert_output --partial "<file>${FAKE_BUILD}/current/${FAKE_MODULE}/tests/src/Functional/SomeFunctionalTest.php</file>"
+
+  # Only FunctionalJavascript: nothing CI runs, so nothing runs.
+  printf 'variables:\n  _RUNTESTS_EXTRA: "--types PHPUnit-FunctionalJavascript"\n' > "${FAKE_MODULE}/.gitlab-ci.yml"
+  ddev mutagen sync >/dev/null 2>&1 || true
+  run in_container_run "${FAKE_MODULE}" "" variants run current phpunit
+  assert_success
+  assert_output --partial "Not run against a build: 1 FunctionalJavascript test classes"
+  refute_output --partial "BUILD_PHPUNIT"
+}
+
+@test "build: _PHPUNIT_CONCURRENT 0 runs as CI's phpunit binary mode: _PHPUNIT_EXTRA as is, no run-tests.sh flags, core's config without <source>" {
+  _module_tests
+  fake_build current
+  _core_config current 11.5.0-dev
+  printf 'phpunit:\n  variables:\n    _PHPUNIT_CONCURRENT: "0"\n    _PHPUNIT_TESTGROUPS: g\n    _PHPUNIT_EXTRA: "--testdox --stop-on-failure"\n' > "${FAKE_MODULE}/.gitlab-ci.yml"
+  ddev mutagen sync >/dev/null 2>&1 || true
+  run in_container_run "${FAKE_MODULE}" "" variants run current phpunit
+  assert_success
+  assert_line --regexp "^ARGS:--configuration=[^ ]+ --bootstrap=[^ ]+ --display-all-issues --group g --testdox --stop-on-failure\$"
+  refute_output --partial "<source"
+  assert_output --partial "<testsuite name=\"module-developer\">"
+}
+
+@test "build and site: an _PHPUNIT_EXTRA or _RUNTESTS_EXTRA for the wrong runner fails as CI's job does; _PHPUNIT_EXTRA is copied for run-tests.sh" {
+  _module_tests
+  fake_build current
+  _core_config current 11.5.0-dev
+  printf 'variables:\n  _PHPUNIT_CONCURRENT: "0"\n  _PHPUNIT_EXTRA: "--types PHPUnit-Unit"\n' > "${FAKE_MODULE}/.gitlab-ci.yml"
+  ddev mutagen sync >/dev/null 2>&1 || true
+  run in_container_run "${FAKE_MODULE}" "" variants run current phpunit
+  assert_failure 1
+  assert_output --partial "ERROR: _PHPUNIT_EXTRA ('--types PHPUnit-Unit') contains run-tests.sh option(s), not supported by the 'phpunit' binary."
+  refute_output --partial "BUILD_PHPUNIT"
+
+  printf 'variables:\n  _RUNTESTS_EXTRA: "--filter Foo"\n' > "${FAKE_MODULE}/.gitlab-ci.yml"
+  ddev mutagen sync >/dev/null 2>&1 || true
+  make_shim vendor/bin/phpunit SITE_PHPUNIT
+  run in_container_run "" "" phpunit "${FAKE_MODULE}"
+  assert_failure 1
+  assert_output --partial "ERROR: _RUNTESTS_EXTRA ('--filter Foo') contains 'phpunit' binary option(s), not supported by run-tests.sh."
+  refute_output --partial "SITE_PHPUNIT"
+
+  # CI's backwards-compatible copy: phpunit-only options dropped, --types kept.
+  printf 'variables:\n  _PHPUNIT_EXTRA: "--testdox --types PHPUnit-Unit"\n' > "${FAKE_MODULE}/.gitlab-ci.yml"
+  ddev mutagen sync >/dev/null 2>&1 || true
+  run in_container_run "${FAKE_MODULE}" "" variants run current phpunit
+  assert_success
+  assert_output --regexp "so CI copies it to _RUNTESTS_EXTRA as ' ?--types PHPUnit-Unit'"
+  assert_output --partial "<exclude>${FAKE_BUILD}/current/${FAKE_MODULE}/tests/src/Kernel</exclude>"
+  refute_line --regexp "^ARGS:.*--testdox"
+}
+
+@test "site: CI's --group and --types apply, through a copy of core's config that is removed afterwards" {
+  _module_tests
+  mkdir -p web/core/tests web/core/lib vendor/behat/mink vendor/bin
+  echo '<?php' > web/core/tests/bootstrap.php
+  printf '<?xml version="1.0"?>\n<phpunit><source><include><directory>./lib</directory></include></source></phpunit>\n' > web/core/phpunit.xml.dist
+  printf '<?php\nclass Drupal {\n  const VERSION = \x2711.5.2\x27;\n}\n' > web/core/lib/Drupal.php
+  cat > vendor/bin/phpunit <<'SHIM'
+#!/usr/bin/env bash
+echo "SITE_PHPUNIT"
+echo "ARGS:$*"
+for a in "$@"; do
+  case "$a" in --configuration=*) echo "CONFIG:file $(tr -d '\n' < "${a#--configuration=}")" ;; esac
+done
+SHIM
+  chmod +x vendor/bin/phpunit
+  printf 'variables:\n  _PHPUNIT_TESTGROUPS: my_group\n  _RUNTESTS_EXTRA: "--types PHPUnit-Unit"\n' > "${FAKE_MODULE}/.gitlab-ci.yml"
+  ddev mutagen sync >/dev/null 2>&1 || true
+  run in_container_run "" "" phpunit "${FAKE_MODULE}"
+  assert_success
+  assert_line --regexp "^ARGS:--configuration=/var/www/html/web/core/\.module-developer-phpunit-[A-Za-z0-9]+\.xml --bootstrap=/var/www/html/web/core/tests/bootstrap.php --display-all-issues --fail-on-deprecation --group my_group\$"
+  assert_output --partial "<source>"
+  assert_output --partial "<directory>/var/www/html/${FAKE_MODULE}</directory>"
+  assert_output --partial "<exclude>/var/www/html/${FAKE_MODULE}/tests/src/Kernel</exclude>"
+  assert_output --partial "<exclude>/var/www/html/${FAKE_MODULE}/modules/sub/tests/src/Kernel</exclude>"
+  run ddev exec "ls -A /var/www/html/web/core"
+  refute_output --partial ".module-developer-phpunit-"
+
+  # Without --types, core's config in place, as before, with the group.
+  printf 'variables:\n  _PHPUNIT_TESTGROUPS: my_group\n' > "${FAKE_MODULE}/.gitlab-ci.yml"
+  ddev mutagen sync >/dev/null 2>&1 || true
+  run in_container_run "" "" phpunit "${FAKE_MODULE}"
+  assert_success
+  assert_line "ARGS:--configuration=/var/www/html/web/core/phpunit.xml.dist --bootstrap=/var/www/html/web/core/tests/bootstrap.php --display-all-issues --fail-on-deprecation --group my_group ${FAKE_MODULE}"
 }
 
 @test "site: without a project phpunit.xml, phpunit uses core's phpunit.xml.dist and run-tests.sh's deprecation flags" {

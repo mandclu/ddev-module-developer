@@ -108,40 +108,111 @@ _md_deprecations() {
   [ "${fail_phpunit}" = "0" ] || FAIL_FLAGS+=(--fail-on-phpunit-deprecation)
 }
 
-# Split a build run's arguments into the tests it can run and the rest:
-# TEST_PATHS (existing files and directories), EXCLUDES (when no WebDriver
-# answers, the FunctionalJavascript directories below a directory that isn't
-# in one itself), OTHER_ARGS (flags and anything that isn't a path), NOT_RUN
-# (how many test classes EXCLUDES leaves out, or nothing) and RUNNABLE (how
-# many are left in the directories, plus the files).
-_md_build_tests() {
-  local arg dir found
+# CI's test selection for <variant>'s phpunit job (current for the site), as
+# ddev_module_developer_ci_phpunit_selection resolves it from <ci yml>, with
+# its notes on stderr: CI_ARGS gets `--group <groups>` (_PHPUNIT_TESTGROUPS)
+# and the PHPUnit options (_PHPUNIT_EXTRA, or what _RUNTESTS_EXTRA
+# translates to), to go before <args>. Exits 1 where CI's job would. The
+# group is left out when <args> choose the tests themselves (--group,
+# --filter, --testsuite, or a test file).
+_md_ci_selection() {
+  local yml="$1" variant="$2" note arg
+  shift 2
+  CI_ARGS=()
+  ddev_module_developer_ci_versions_ensure "${yml}"
+  if ! ddev_module_developer_ci_phpunit_selection "${yml}" "${variant}"; then
+    echo "ERROR: ${MD_PU_ERROR}" >&2
+    exit 1
+  fi
+  for note in "${MD_PU_NOTES[@]}"; do
+    echo "CI's phpunit job: ${note}" >&2
+  done
+  if [ -n "${MD_PU_GROUP}" ]; then
+    for arg in "$@"; do
+      case "${arg}" in
+        --group | --group=* | --filter | --filter=* | --testsuite | --testsuite=*) ;;
+        *) [ -f "${arg}" ] || continue ;;
+      esac
+      echo "CI's --group ${MD_PU_GROUP} isn't added: the arguments choose the tests (${arg})." >&2
+      MD_PU_GROUP=""
+      break
+    done
+    [ -z "${MD_PU_GROUP}" ] || CI_ARGS+=(--group "${MD_PU_GROUP}")
+  fi
+  CI_ARGS+=("${MD_PU_ARGS[@]}")
+}
+
+# run-tests.sh adds the deprecation flags (_md_deprecations); CI's phpunit
+# binary mode (_PHPUNIT_CONCURRENT 0) doesn't, and run-tests.sh's
+# --suppress-deprecations replaces them with SYMFONY_DEPRECATIONS_HELPER
+# disabled.
+_md_ci_fail_flags() {
+  [ "${MD_PU_CONCURRENT}" = "1" ] || FAIL_FLAGS=()
+  if [ "${MD_PU_SUPPRESS}" = "1" ]; then
+    FAIL_FLAGS=()
+    export SYMFONY_DEPRECATIONS_HELPER=disabled
+  fi
+}
+
+# Split a run's arguments into the tests it can run and the rest:
+# TEST_PATHS (existing files and directories, made absolute), EXCLUDES (--exclude=<dir> for
+# the tests/src/<type> directories below a directory argument that isn't in
+# one itself: the types CI's --types leaves out (MD_PU_TYPES, when
+# MD_PU_TYPES_SET is 1) and, with <webdriver> 1 and no WebDriver answering,
+# FunctionalJavascript), OTHER_ARGS (flags and anything that isn't a path),
+# NOT_RUN (how many FunctionalJavascript classes are left out for want of a
+# WebDriver, or nothing) and RUNNABLE (how many classes are left in the
+# directories, plus the files).
+#
+# Usage: _md_split_tests <webdriver 0|1> <args>…
+_md_split_tests() {
+  local check_js="$1" arg dir type keep js_out found
+  shift
   TEST_PATHS=() EXCLUDES=() OTHER_ARGS=() NOT_RUN="" RUNNABLE=0
   for arg in "$@"; do
     case "${arg}" in
       -*) OTHER_ARGS+=("${arg}"); continue ;;
     esac
+    # Absolute, as the config is written in core/; links are kept.
+    [ ! -e "${arg}" ] || arg="$(realpath -s "${arg}")"
     if [ -f "${arg}" ]; then
       TEST_PATHS+=("${arg}")
       RUNNABLE=$((RUNNABLE + 1))
     elif [ -d "${arg}" ]; then
       TEST_PATHS+=("${arg}")
-      case "${arg%/}/" in
-        */tests/src/FunctionalJavascript/*)
+      # A directory in a tests/src/<type> directory runs as given.
+      case "/$(realpath -m "${arg}")/" in
+        */tests/src/?*)
           RUNNABLE=$((RUNNABLE + $(ddev_module_developer_test_count "${arg}")))
           continue
           ;;
       esac
-      if ddev_module_developer_webdriver; then
-        RUNNABLE=$((RUNNABLE + $(ddev_module_developer_test_count "${arg}")))
-        continue
+      keep="${_MD_PU_ALL_TYPE_DIRS}"
+      [ "${MD_PU_TYPES_SET:-0}" = "0" ] || keep="${MD_PU_TYPES}"
+      js_out=0
+      if [ "${check_js}" = "1" ] && [[ " ${keep} " == *" FunctionalJavascript "* ]] && ! ddev_module_developer_webdriver; then
+        js_out=1
+        keep=" ${keep} "
+        keep="${keep/ FunctionalJavascript / }"
       fi
-      found="$(ddev_module_developer_js_test_dirs "${arg}")"
-      while IFS= read -r dir; do
-        [ -z "${dir}" ] || EXCLUDES+=("--exclude=${dir}")
-      done <<<"${found}"
-      NOT_RUN=$((${NOT_RUN:-0} + $(ddev_module_developer_test_count "${arg}" js)))
-      RUNNABLE=$((RUNNABLE + $(ddev_module_developer_test_count "${arg}" other)))
+      for type in ${_MD_PU_ALL_TYPE_DIRS}; do
+        [[ " ${keep} " != *" ${type} "* ]] || continue
+        found="$(ddev_module_developer_type_test_dirs "${arg}" "${type}")"
+        while IFS= read -r dir; do
+          [ -z "${dir}" ] || EXCLUDES+=("--exclude=${dir}")
+        done <<<"${found}"
+      done
+      if [ "${js_out}" = "1" ]; then
+        NOT_RUN=$((${NOT_RUN:-0} + $(ddev_module_developer_test_count "${arg}" js)))
+      fi
+      if [ "${MD_PU_TYPES_SET:-0}" = "0" ] && [ "${js_out}" = "0" ]; then
+        RUNNABLE=$((RUNNABLE + $(ddev_module_developer_test_count "${arg}")))
+      elif [ "${MD_PU_TYPES_SET:-0}" = "0" ]; then
+        RUNNABLE=$((RUNNABLE + $(ddev_module_developer_test_count "${arg}" other)))
+      else
+        # shellcheck disable=SC2086
+        RUNNABLE=$((RUNNABLE + $(ddev_module_developer_test_count "${arg}" all "$(echo ${keep})")))
+      fi
     else
       OTHER_ARGS+=("${arg}")
     fi
@@ -183,6 +254,10 @@ if [ -n "${DDEV_MODULE_DEVELOPER_BUILD}" ]; then
   cd "${BUILD}"
 
   BUILD_CI_YML="$(ddev_module_developer_find_ci_yml "${DDEV_MODULE_DEVELOPER_BUILD_SOURCE}")"
+  set +eu
+  _md_ci_selection "${BUILD_CI_YML}" "${DDEV_MODULE_DEVELOPER_BUILD_VARIANT}" "$@"
+  set -eu
+  set -- "${CI_ARGS[@]}" "$@"
 
   # Everything a run changes in the build is undone, and the server stopped,
   # on every exit path; INT and TERM exit through the EXIT trap. So nothing
@@ -303,8 +378,13 @@ if [ -n "${DDEV_MODULE_DEVELOPER_BUILD}" ]; then
     set -eu
   fi
 
+  # CI's phpunit binary mode (_PHPUNIT_CONCURRENT 0) uses the module's own
+  # phpunit.xml(.dist); run-tests.sh always runs PHPUnit with core's.
   for config in phpunit.xml phpunit.xml.dist; do
-    if [ -L "${config}" ]; then
+    if [ "${MD_PU_CONCURRENT}" != "0" ] && { [ -L "${config}" ] || [ -f "${config}" ]; }; then
+      echo "CI's phpunit job: the module's ${config} isn't used: run-tests.sh (_PHPUNIT_CONCURRENT 1) runs PHPUnit with core's phpunit.xml.dist. With _PHPUNIT_CONCURRENT: 0, CI uses it." >&2
+      break
+    elif [ -L "${config}" ]; then
       # The module's config is linked at the build root. PHPUnit resolves a
       # config file's relative paths from its real location, which would be
       # the live module, so a copy at the build root is used, as CI has.
@@ -336,7 +416,8 @@ if [ -n "${DDEV_MODULE_DEVELOPER_BUILD}" ]; then
 
   set +eu
   _md_deprecations "${BUILD_WEB}" "${BUILD_CI_YML}" "${DDEV_MODULE_DEVELOPER_BUILD_VARIANT}"
-  _md_build_tests "$@"
+  _md_ci_fail_flags
+  _md_split_tests 1 "$@"
   set -eu
 
   # CI appends core's .deprecation-ignore.txt to the project's. The build
@@ -357,6 +438,9 @@ if [ -n "${DDEV_MODULE_DEVELOPER_BUILD}" ]; then
       echo "There are no other tests to run." >&2
       exit 0
     fi
+  elif [ "${MD_PU_TYPES_SET}" = "1" ] && [ "${RUNNABLE}" -eq 0 ] && [ "${#TEST_PATHS[@]}" -gt 0 ]; then
+    echo "There are no tests of the types CI's --types runs." >&2
+    exit 0
   fi
   if [ "${#TEST_PATHS[@]}" -eq 0 ]; then
     # Nothing recognisable as tests: let PHPUnit say so, with core's config.
@@ -365,10 +449,13 @@ if [ -n "${DDEV_MODULE_DEVELOPER_BUILD}" ]; then
   fi
 
   # A copy of core's config whose one suite is TEST_PATHS less EXCLUDES,
-  # next to the original so its relative paths resolve.
+  # next to the original so its relative paths resolve; without <source> in
+  # CI's phpunit binary mode, as its prepare-phpunit-xml.php leaves it.
   TMP_CONFIG="$(mktemp "${BUILD_WEB}/core/.module-developer-phpunit-XXXXXX.xml")"
+  NO_SOURCE=()
+  [ "${MD_PU_CONCURRENT}" = "1" ] || NO_SOURCE=(--no-source)
   "${DDEV_MODULE_DEVELOPER_PHP_CMD}" "${DDEV_MODULE_DEVELOPER_DIR}/lib/phpunit-config.php" \
-    "${CORE_CONFIG}" "${TMP_CONFIG}" "${EXCLUDES[@]}" "${TEST_PATHS[@]}" || exit 1
+    "${CORE_CONFIG}" "${TMP_CONFIG}" "${NO_SOURCE[@]}" "${EXCLUDES[@]}" "${TEST_PATHS[@]}" || exit 1
   # shellcheck disable=SC2086
   _md_build_run --configuration="${TMP_CONFIG}" --bootstrap="${BOOTSTRAP}" \
     ${DISPLAY_FLAGS} "${FAIL_FLAGS[@]}" "${OTHER_ARGS[@]}"
@@ -378,10 +465,18 @@ fi
 RUN=("${PHPUNIT}")
 [ -z "${DDEV_MODULE_DEVELOPER_PHP_CMD}" ] || RUN=("${DDEV_MODULE_DEVELOPER_PHP_CMD}" "$(command -v "${PHPUNIT}")")
 
+# CI's test selection for the current codebase's phpunit job, before the
+# arguments.
+set +eu
+_md_ci_selection "$(ddev_module_developer_find_ci_yml_for_args "$@")" current "$@"
+set -eu
+set -- "${CI_ARGS[@]}" "$@"
+
 # Use project-level phpunit.xml if present — it already has all the
 # Drupal-specific bootstrap and environment settings configured.
 for config in phpunit.xml phpunit.xml.dist; do
   if [ -f "${DDEV_APPROOT}/${config}" ]; then
+    [ "${MD_PU_TYPES_SET}" = "0" ] || echo "CI's phpunit job: _RUNTESTS_EXTRA's --types isn't applied: the site's ${config} chooses the tests." >&2
     exec "${RUN[@]}" "$@"
   fi
 done
@@ -425,11 +520,44 @@ export BROWSERTEST_OUTPUT_DIRECTORY="${BROWSERTEST_OUTPUT_DIRECTORY:-${DDEV_APPR
 # configuration.
 CONFIG_ARGS=()
 FAIL_FLAGS=()
-if [ -f "${DDEV_APPROOT}/${DDEV_DOCROOT}/core/phpunit.xml.dist" ] && ! _md_has_config_arg "$@"; then
-  CONFIG_ARGS=(--configuration="${DDEV_APPROOT}/${DDEV_DOCROOT}/core/phpunit.xml.dist")
+CORE_CONFIG="${DDEV_APPROOT}/${DDEV_DOCROOT}/core/phpunit.xml.dist"
+if [ -f "${CORE_CONFIG}" ] && ! _md_has_config_arg "$@"; then
+  CONFIG_ARGS=(--configuration="${CORE_CONFIG}")
   set +eu
   _md_deprecations "${DDEV_APPROOT}/${DDEV_DOCROOT}" "$(ddev_module_developer_find_ci_yml_for_args "$@")"
+  _md_ci_fail_flags
   set -eu
+
+  # With CI's --types, or in its phpunit binary mode (core's config without
+  # <source>), a copy of core's config whose one suite is the path arguments
+  # less the test types CI leaves out, next to the original so its relative
+  # paths resolve, and removed on every exit path. The site's
+  # FunctionalJavascript tests run whether a WebDriver answers or not, as
+  # before.
+  if [ "${MD_PU_TYPES_SET}" = "1" ] || [ "${MD_PU_CONCURRENT}" = "0" ]; then
+    set +eu
+    _md_split_tests 0 "$@"
+    set -eu
+    if [ "${#TEST_PATHS[@]}" -gt 0 ]; then
+      if [ "${MD_PU_TYPES_SET}" = "1" ] && [ "${RUNNABLE}" -eq 0 ]; then
+        echo "There are no tests of the types CI's --types runs." >&2
+        exit 0
+      fi
+      NO_SOURCE=()
+      [ "${MD_PU_CONCURRENT}" = "1" ] || NO_SOURCE=(--no-source)
+      TMP_CONFIG="$(mktemp "${DDEV_APPROOT}/${DDEV_DOCROOT}/core/.module-developer-phpunit-XXXXXX.xml")"
+      trap 'rm -f "${TMP_CONFIG}"' EXIT
+      trap 'exit 130' INT
+      trap 'exit 143' TERM
+      "${DDEV_MODULE_DEVELOPER_PHP_CMD:-php}" "${DDEV_MODULE_DEVELOPER_DIR}/lib/phpunit-config.php" \
+        "${CORE_CONFIG}" "${TMP_CONFIG}" "${NO_SOURCE[@]}" "${EXCLUDES[@]}" "${TEST_PATHS[@]}" || exit 1
+      rc=0
+      # shellcheck disable=SC2086
+      "${RUN[@]}" --configuration="${TMP_CONFIG}" --bootstrap="${BOOTSTRAP}" ${DISPLAY_FLAGS} \
+        "${FAIL_FLAGS[@]}" "${OTHER_ARGS[@]}" || rc=$?
+      exit "${rc}"
+    fi
+  fi
 fi
 
 # shellcheck disable=SC2086

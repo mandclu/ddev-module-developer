@@ -402,7 +402,7 @@ network costs about 2s at most. A cached run adds about 0.15s.
   `_variant_jobs phpunit` (so after the site PHPUnit), is above 0: the
   site's gate, chosen by the maintainer for variants too (CI has none).
   Variant phpunit results don't gate each other. Each phpunit run is
-  followed by `_not_run_line <variant label>` (`-  PHPUnit
+  followed by `_not_run_line <variant label> <variant>` (`-  PHPUnit
   FunctionalJavascript (<variant>)  (not run — N test classes need
   Selenium: …)`, or `need a WebDriver; the one at <url> … isn't answering`,
   from `DDEV_MODULE_DEVELOPER_WEBDRIVER_WHY`; the same helper the current
@@ -828,14 +828,16 @@ PHPUnit report `@trigger_error()` deprecations from core's `includes/`
 (verified on 11.5: without it `drupal_requirements_severity()` was not
 reported).
 
-**Against a build** (no module `phpunit.xml(.dist)`), `_md_build_tests`
-keeps every existing file and directory argument. When
-`ddev_module_developer_webdriver` (init.sh) fails, it also excludes the
-`tests/src/FunctionalJavascript` directories below each directory that isn't
-in one itself (`ddev_module_developer_js_test_dirs`, `find -L`, so the
-build's links are followed), and counts their classes
-(`ddev_module_developer_test_count <dir> js`), which are reported on stderr
-with `DDEV_MODULE_DEVELOPER_WEBDRIVER_WHY` and not run.
+**Against a build** (no module `phpunit.xml(.dist)` in use; see "CI's test
+selection"), `_md_split_tests 1` keeps every existing file and directory
+argument, made absolute (`realpath -s`). It excludes the
+`tests/src/<type>` directories below each directory that isn't in a
+`tests/src/<type>` itself (`ddev_module_developer_type_test_dirs`, `find
+-L`, so the build's links are followed) for the types CI's `--types`
+leaves out, and, when `ddev_module_developer_webdriver` (init.sh) fails,
+FunctionalJavascript, whose classes it counts
+(`ddev_module_developer_test_count <dir> js`) and reports on stderr with
+`DDEV_MODULE_DEVELOPER_WEBDRIVER_WHY`, not run.
 `lib/phpunit-config.php` writes a copy of core's config with one
 `module-developer` test suite of those paths and `<exclude>`s (its
 `--exclude=<dir>` arguments), at
@@ -849,6 +851,47 @@ web container's `MINK_DRIVER_ARGS_WEBDRIVER` with `jq` and needs
 Selenium add-on's service; checked once per process, so `checks` calls it
 in its own shell before the command substitution that counts). A module `.deprecation-ignore.txt` is merged
 with core's at the build root (CI's `cat … >>`), replacing the link to it.
+
+### CI's test selection
+
+`ddev_module_developer_ci_phpunit_selection <yml> <variant>` (ci-versions.sh;
+`.phpunit-check-extra-variable` and `.phpunit-base-script` at 36d594cc)
+reads `_PHPUNIT_CONCURRENT`, `_PHPUNIT_TESTGROUPS`, `_PHPUNIT_EXTRA` and
+`_RUNTESTS_EXTRA` with `ddev_module_developer_ci_tool_var` (no environment
+step) and sets `MD_PU_*`: CI's backwards-compatible copy of `_PHPUNIT_EXTRA`
+into a blank `_RUNTESTS_EXTRA` (both `sed`s, verbatim), `-` as empty, and
+CI's two wrong-runner checks (its regexes, verbatim), which return 1 with
+`MD_PU_ERROR` (the command exits 1, as the job does). `_PHPUNIT_TESTGROUPS`
+(spaces removed; not `--all` or blank) becomes `--group`. `0`:
+`_PHPUNIT_EXTRA` word-split. `1`: `_RUNTESTS_EXTRA` translated, from
+run-tests.sh's option list (core 11.4's
+`TestRunner/Configuration.php`): `--types` to the `tests/src/<dir>` names
+(`_MD_PU_TYPE_DIRS`, PhpUnitTestDiscovery's map; Unit-Component is
+core's), `--suppress-deprecations` (no deprecation flags,
+`SYMFONY_DEPRECATIONS_HELPER=disabled`, as `prepareCommand()`),
+`--phpunit-configuration` to `--configuration`; run-only options dropped;
+`--module`, `--class`, `--file`, `--directory`, `--list*`, `--clean` and
+positional words noted as not applied. Another `_PHPUNIT_CONCURRENT` value
+runs as `1`, with a note (CI runs nothing).
+
+`phpunit`'s `_md_ci_selection` prints the notes to stderr and puts CI's
+`--group` and options before the arguments (`CI_ARGS`), leaving out the
+group when the arguments have `--group`, `--filter`, `--testsuite` or a
+test file. `_md_ci_fail_flags` empties `FAIL_FLAGS` for `0` (binary mode
+has no run-tests.sh) and for `--suppress-deprecations`. Against a build,
+the module's `phpunit.xml(.dist)` is used only with `0`: run-tests.sh
+passes core's config (`Config::get('phpunit-configuration')`, default
+`<root>/core`; verified on core 11.1, 11.3 and 11.4). With `0`,
+`phpunit-config.php --no-source` drops `<source>` and `<coverage>`, as
+CI's `prepare-phpunit-xml.php`. On the site, `--types` or `0` makes
+`_md_split_tests 0` (no WebDriver check) and a temp copy of core's config
+at `<web>/core/.module-developer-phpunit-XXXXXX.xml` (EXIT trap; no
+`exec`); otherwise core's config in place, as before; a project-root
+`phpunit.xml` gets `CI_ARGS` only. `checks`' `_not_run_line` follows the
+same rules (`ddev_module_developer_tests_not_run <dir> <types>`), but not
+`--group` (Decisions: the count is informational). Tests:
+`tests/binary-precedence.bats` (the build and site shims) and the not-run
+line in `tests/checks-variants.bats`.
 
 
 ## cspell specifics
@@ -1266,9 +1309,11 @@ exit code passes straight through. Nothing here builds.
   the lock). Those files are mostly the build's own (Composer installed
   them), so they take the backup path; restore moves the backups back.
   Nothing outside the build is touched.
-- **phpunit** (`.phpunit-base-script`, `_PHPUNIT_CONCURRENT: 0`): `cd <build>`
+- **phpunit** (`.phpunit-base-script`): `cd <build>`
   (CI's `$CI_PROJECT_DIR`, not the module folder, so a root `phpunit.xml` is
-  found), `php${V} <build>/vendor/bin/phpunit`. A module
+  found), `php${V} <build>/vendor/bin/phpunit`, with CI's test selection
+  (see "CI's test selection" under "phpunit specifics"). With
+  `_PHPUNIT_CONCURRENT: 0`, a module
   `phpunit.xml(.dist)` is linked at the build root, and PHPUnit `realpath()`s
   its config, which would resolve its relative paths against the live module.
   So a `cp -L` copy, `<build>/.module-developer-phpunit-XXXXXX.xml`, is passed

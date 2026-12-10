@@ -1241,6 +1241,16 @@ _drop_build_dbs() {
   assert_line --index 11 "  ✓  PHPUnit (next minor · 11.9.1 · PHP 8.3)"
   assert_line --index 12 "  -  PHPUnit FunctionalJavascript (next minor)  (not run — 1 test classes need Selenium: 'ddev add-on get ddev/ddev-selenium-standalone-chrome && ddev restart'; see TROUBLESHOOTING.md)"
 
+  # When CI's --types leaves FunctionalJavascript out (next minor's phpunit
+  # job here), CI doesn't run them either, so there is no line for it.
+  _ci_yml '  OPT_IN_TEST_NEXT_MINOR: "1"' '  OPT_IN_TEST_PREVIOUS_MINOR: "1"' \
+    'phpunit (next minor):' '  variables:' '    _RUNTESTS_EXTRA: "--types PHPUnit-Unit,PHPUnit-Functional"'
+  run _fc_checks ""
+  assert_success
+  assert_output --partial "  -  PHPUnit FunctionalJavascript (previous minor)  (not run"
+  refute_output --partial "  -  PHPUnit FunctionalJavascript (next minor)"
+  _ci_yml '  OPT_IN_TEST_NEXT_MINOR: "1"' '  OPT_IN_TEST_PREVIOUS_MINOR: "1"'
+
   # A WebDriver that doesn't answer is named.
   run _fc_checks "$(_mink 1)"
   assert_success

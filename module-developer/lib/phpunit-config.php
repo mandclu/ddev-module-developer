@@ -4,7 +4,7 @@
  * @file
  * Writes a copy of core's phpunit.xml.dist limited to given tests. #ddev-generated
  *
- * Usage: php phpunit-config.php <core phpunit.xml.dist> <output> [--exclude=<dir>…] <path>…
+ * Usage: php phpunit-config.php <core phpunit.xml.dist> <output> [--no-source] [--exclude=<dir>…] <path>…
  *
  * Drupal GitLab CI's default phpunit job runs core's run-tests.sh, which runs
  * PHPUnit with core's phpunit.xml.dist as it is. The copy keeps everything in
@@ -12,18 +12,27 @@
  * report @trigger_error() deprecations. It only replaces the test suites with
  * one suite of the given directories and files, less the --exclude
  * directories (a module's FunctionalJavascript tests when there is no
- * WebDriver). Write <output> next to the original (in core/), so the relative
- * paths in it resolve as they do there.
+ * WebDriver, or the test types CI's --types leaves out). Write <output> next
+ * to the original (in core/), so the relative paths in it resolve as they do
+ * there.
+ *
+ * With --no-source, <source> and <coverage> are removed too, as CI's
+ * prepare-phpunit-xml.php does for its phpunit binary mode
+ * (_PHPUNIT_CONCURRENT: 0).
  */
 
 if ($argc < 4) {
-  fwrite(STDERR, "Usage: php phpunit-config.php <core phpunit.xml.dist> <output> [--exclude=<dir>…] <path>…\n");
+  fwrite(STDERR, "Usage: php phpunit-config.php <core phpunit.xml.dist> <output> [--no-source] [--exclude=<dir>…] <path>…\n");
   exit(2);
 }
 [, $input, $output] = $argv;
 $paths = $excludes = [];
+$no_source = FALSE;
 foreach (array_slice($argv, 3) as $arg) {
-  if (str_starts_with($arg, '--exclude=')) {
+  if ($arg === '--no-source') {
+    $no_source = TRUE;
+  }
+  elseif (str_starts_with($arg, '--exclude=')) {
     $excludes[] = substr($arg, strlen('--exclude='));
   }
   else {
@@ -39,6 +48,15 @@ if (!@$xml->load($input)) {
 $root = $xml->documentElement;
 
 $root->removeAttribute('defaultTestSuite');
+if ($no_source) {
+  foreach (['source', 'coverage'] as $name) {
+    $elements = $root->getElementsByTagName($name);
+    while ($elements->length) {
+      $element = $elements->item(0);
+      $element->parentNode->removeChild($element);
+    }
+  }
+}
 $suites = $root->getElementsByTagName('testsuites');
 while ($suites->length) {
   $element = $suites->item(0);

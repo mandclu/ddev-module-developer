@@ -1012,6 +1012,145 @@ ddev_module_developer_ci_job_env_var() {
   ddev_module_developer_ci_versions_var "" "$3"
 }
 
+# The test types run-tests.sh's --types takes, as the tests/src/<directory>
+# a module's test classes of that type are in (PhpUnitTestDiscovery: a
+# class's type is its namespace's segment after Drupal\Tests\<module>).
+# PHPUnit-Unit-Component is core's alone.
+declare -gA _MD_PU_TYPE_DIRS=(
+  [PHPUnit-Unit]=Unit
+  [PHPUnit-Unit-Component]=""
+  [PHPUnit-Kernel]=Kernel
+  [PHPUnit-Functional]=Functional
+  [PHPUnit-FunctionalJavascript]=FunctionalJavascript
+  [PHPUnit-Build]=Build
+)
+_MD_PU_ALL_TYPE_DIRS="Unit Kernel Functional FunctionalJavascript Build"
+
+# Resolve how CI's phpunit job of <variant> (current for the site) chooses
+# and runs its tests, from _PHPUNIT_CONCURRENT, _PHPUNIT_TESTGROUPS,
+# _PHPUNIT_EXTRA and _RUNTESTS_EXTRA as that job sees them
+# (ddev_module_developer_ci_tool_var), mirroring main.yml's
+# .phpunit-check-extra-variable and .phpunit-base-script (read at 36d594cc).
+# Sets:
+#   MD_PU_CONCURRENT  "0" (CI runs the phpunit binary) or "1" (run-tests.sh;
+#                     any other value too, with a note)
+#   MD_PU_GROUP       the groups for --group (spaces removed), or nothing
+#                     (--all, or blank: CI's parallel matrix decides)
+#   MD_PU_ARGS        PHPUnit arguments: _PHPUNIT_EXTRA word-split (0), or
+#                     the translated _RUNTESTS_EXTRA options (1)
+#   MD_PU_TYPES_SET   1 when _RUNTESTS_EXTRA has --types
+#   MD_PU_TYPES       the tests/src/<directory> names --types keeps
+#   MD_PU_SUPPRESS    1 for run-tests.sh's --suppress-deprecations
+#   MD_PU_NOTES       lines for stderr: what was applied, and what wasn't
+# Returns 1, with MD_PU_ERROR set to CI's message, when CI's job would exit 1
+# because the variable for the runner it uses has the other one's options.
+# Needs ddev_module_developer_ci_versions_load.
+#
+# Usage: ddev_module_developer_ci_phpunit_selection <ci yml> <variant>
+ddev_module_developer_ci_phpunit_selection() {
+  local yml="$1" variant="${2:-current}" groups extra runtests word name value i
+  local phpunit_only runtests_only untranslated=() unknown=() types=() words dirs
+  MD_PU_CONCURRENT=1 MD_PU_GROUP="" MD_PU_ARGS=() MD_PU_TYPES_SET=0 MD_PU_TYPES=""
+  MD_PU_SUPPRESS=0 MD_PU_NOTES=() MD_PU_ERROR=""
+
+  MD_PU_CONCURRENT="$(ddev_module_developer_ci_tool_var "${yml}" phpunit "${variant}" _PHPUNIT_CONCURRENT)"
+  groups="$(ddev_module_developer_ci_tool_var "${yml}" phpunit "${variant}" _PHPUNIT_TESTGROUPS)"
+  extra="$(ddev_module_developer_ci_tool_var "${yml}" phpunit "${variant}" _PHPUNIT_EXTRA)"
+  runtests="$(ddev_module_developer_ci_tool_var "${yml}" phpunit "${variant}" _RUNTESTS_EXTRA)"
+  case "${MD_PU_CONCURRENT}" in
+    0 | 1) ;;
+    "") MD_PU_CONCURRENT=1 ;;
+    *)
+      MD_PU_NOTES+=("_PHPUNIT_CONCURRENT is '${MD_PU_CONCURRENT}', which CI's phpunit job doesn't run any tests for (only 0 and 1); running as with 1.")
+      MD_PU_CONCURRENT=1
+      ;;
+  esac
+  # CI removes every space, so "a, b" is "a,b"; --group splits on commas.
+  groups="${groups// /}"
+  [ "${groups}" = "--all" ] || MD_PU_GROUP="${groups}"
+
+  # main.yml's two lists, verbatim.
+  local fixed='(--(testdox|group|no-coverage|no-configuration|process-isolation|debug|stop-on-[a-z]+|fail-on-[a-z-]+))'
+  local values='(-c|--(filter|exclude-group|testsuite|exclude-testsuite|coverage-[a-z-]+|configuration|bootstrap|log-junit|order-by|random-order-seed|colors))[=[:space:]]+[[:graph:]]+'
+  phpunit_only="[[:space:]]*${fixed}|[[:space:]]*${values}"
+  runtests_only='(--sqlite|--dburl|--concurrency|--keep-results(-table)?|--non-html|--die-on-fail|--debug-discovery|--list-files(-json)?|--ci-parallel-node-(total|index)|--phpunit-configuration|--suppress-deprecations|--types|--module|--class|--file|--clean|--directory|--xml)'
+
+  if [ "${MD_PU_CONCURRENT}" = "1" ] && [ -z "${runtests}" ] && [ -n "${extra}" ]; then
+    # CI's copy for backwards compatibility, -c/--configuration renamed and
+    # phpunit-only options removed (its unquoted echo collapses spaces).
+    # shellcheck disable=SC2086
+    runtests="$(echo ${extra} | sed -E "s/(-c|--configuration)[=[:space:]]+/--phpunit-configuration /gi")"
+    # shellcheck disable=SC2086
+    runtests="$(echo ${runtests} | sed -E "s/${phpunit_only}//gi")"
+    MD_PU_NOTES+=("_PHPUNIT_EXTRA is set but _PHPUNIT_CONCURRENT is 1 and _RUNTESTS_EXTRA is blank, so CI copies it to _RUNTESTS_EXTRA as '${runtests}' (set _RUNTESTS_EXTRA, or '-' for none, to stop it).")
+  fi
+  [ "${runtests}" != "-" ] || runtests=""
+
+  if [ -n "${extra}" ] && [ "${MD_PU_CONCURRENT}" = "0" ] && [[ ${extra} =~ ${runtests_only} ]]; then
+    MD_PU_ERROR="_PHPUNIT_EXTRA ('${extra}') contains run-tests.sh option(s), not supported by the 'phpunit' binary. CI's phpunit job exits 1 here."
+    return 1
+  fi
+  if [ -n "${runtests}" ] && [ "${MD_PU_CONCURRENT}" = "1" ] && [[ ${runtests} =~ ${phpunit_only} ]]; then
+    MD_PU_ERROR="_RUNTESTS_EXTRA ('${runtests}') contains 'phpunit' binary option(s), not supported by run-tests.sh. CI's phpunit job exits 1 here."
+    return 1
+  fi
+
+  if [ "${MD_PU_CONCURRENT}" = "0" ]; then
+    read -ra MD_PU_ARGS <<<"${extra}"
+  else
+    read -ra words <<<"${runtests}"
+    for ((i = 0; i < ${#words[@]}; i++)); do
+      word="${words[i]}"
+      name="${word%%=*}"
+      value=""
+      case "${name}" in
+        --phpunit-configuration | --types | --url | --sqlite | --dburl | --php | --concurrency | --module | --directory | --repeat | --xml | --ci-parallel-node-index | --ci-parallel-node-total)
+          if [ "${word}" != "${name}" ]; then
+            value="${word#*=}"
+          else
+            i=$((i + 1))
+            value="${words[i]:-}"
+          fi
+          ;;
+      esac
+      case "${name}" in
+        --types)
+          MD_PU_TYPES_SET=1
+          types+=("${value//,/ }")
+          ;;
+        --phpunit-configuration) MD_PU_ARGS+=("--configuration=${value}") ;;
+        --suppress-deprecations) MD_PU_SUPPRESS=1 ;;
+        # How run-tests.sh runs and reports; not which tests, or the result.
+        --url | --sqlite | --dburl | --php | --concurrency | --repeat | --xml | --ci-parallel-node-index | --ci-parallel-node-total | \
+          --color | --verbose | --keep-results | --keep-results-table | --non-html | --die-on-fail | --debug-discovery | --all)
+          ;;
+        --module | --class | --file | --directory | --list | --list-files | --list-files-json | --clean | --help)
+          untranslated+=("${word}${value:+ ${value}}")
+          ;;
+        *) untranslated+=("${word}") ;;
+      esac
+    done
+    if [ "${MD_PU_TYPES_SET}" = "1" ]; then
+      for word in ${types[*]}; do
+        if [ -n "${_MD_PU_TYPE_DIRS[${word}]+set}" ]; then
+          [ -z "${_MD_PU_TYPE_DIRS[${word}]}" ] || MD_PU_TYPES+="${MD_PU_TYPES:+ }${_MD_PU_TYPE_DIRS[${word}]}"
+        else
+          unknown+=("${word}")
+        fi
+      done
+      dirs="$(printf 'tests/src/%s, ' ${MD_PU_TYPES})"
+      MD_PU_NOTES+=("_RUNTESTS_EXTRA's --types: only the tests in ${dirs%, } run, as in CI.")
+      [ -n "${MD_PU_TYPES}" ] || MD_PU_NOTES[-1]="_RUNTESTS_EXTRA's --types names no test type a module has, so no tests run, as in CI."
+      [ "${#unknown[@]}" -eq 0 ] || MD_PU_NOTES+=("_RUNTESTS_EXTRA's --types has test types run-tests.sh doesn't know: ${unknown[*]}.")
+    fi
+    [ "${MD_PU_SUPPRESS}" = "0" ] || MD_PU_NOTES+=("_RUNTESTS_EXTRA's --suppress-deprecations: deprecations don't fail the run, as in CI.")
+    [ "${#untranslated[@]}" -eq 0 ] || MD_PU_NOTES+=("Not applied here from _RUNTESTS_EXTRA (no PHPUnit equivalent): ${untranslated[*]}. Tests CI leaves out because of them run here.")
+  fi
+  [ -z "${MD_PU_GROUP}" ] || MD_PU_NOTES+=("_PHPUNIT_TESTGROUPS: only the ${MD_PU_GROUP} group(s) run (--group ${MD_PU_GROUP}), as in CI.")
+  [ "${MD_PU_CONCURRENT}" = "1" ] || [ -z "${extra}" ] || MD_PU_NOTES+=("_PHPUNIT_EXTRA (_PHPUNIT_CONCURRENT is 0): ${extra}")
+  return 0
+}
+
 # Print a one-line description of where the upstream versions came from.
 ddev_module_developer_ci_versions_source() {
   local when="" age failure="OFFLINE"

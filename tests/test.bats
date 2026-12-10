@@ -53,8 +53,10 @@ teardown() {
 @test "install: the add-on's old web-build/Dockerfile is removed, or kept as .old without the marker" {
   set -eu -o pipefail
   # A copy from before the #ddev-generated marker: DDEV wouldn't overwrite it.
+  # The old Dockerfiles are fixtures (from commits 3bd32e6 and f28d97a), not
+  # read from git history: CI's checkout is shallow.
   mkdir -p .ddev/web-build
-  git -C "${DIR}" show 3bd32e6:web-build/Dockerfile > .ddev/web-build/Dockerfile
+  cp "${DIR}/tests/testdata/old-dockerfile/Dockerfile.unmarked" .ddev/web-build/Dockerfile
   printf 'FROM scratch\n' > .ddev/web-build/Dockerfile.mine
   run ddev add-on get "${DIR}"
   assert_success
@@ -65,7 +67,7 @@ teardown() {
   rm .ddev/web-build/module-developer-Dockerfile.old .ddev/web-build/Dockerfile.mine
 
   # A marked copy is simply removed; a project's own Dockerfile is left alone.
-  git -C "${DIR}" show f28d97a:web-build/Dockerfile > .ddev/web-build/Dockerfile
+  cp "${DIR}/tests/testdata/old-dockerfile/Dockerfile.marked" .ddev/web-build/Dockerfile
   run ddev add-on get "${DIR}"
   assert_success
   assert_output --partial "Removed .ddev/web-build/Dockerfile"

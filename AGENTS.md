@@ -974,12 +974,16 @@ are removed on every path, including INT/TERM, which records `failed`
 **The stamp** (`stamp.json`): `status` (`building`, `built`, `failed`),
 `variant`, `module`, `inputs` (`source`, sha256 of `composer.json`,
 `composer.lock` and the patches file, `core`, `php`, `stability`, `lenient`,
-`composer_extra`, `web_root`, `project_folder`, `templates`, sha256 of both
-upstream scripts), `input_hash`, `started_at`, and for `built`
+`composer_extra`, `ignore_core` (`IGNORE_PROJECT_DRUPAL_CORE_VERSION`),
+`composer_symlink` (`_COMPOSER_SYMLINK`), `composer_vars` (sha256 of
+`_mdv_composer_vars`), `web_root`, `project_folder`, `templates`, sha256 of
+both upstream scripts), `input_hash`, `started_at`, and for `built`
 `installed_core`, `core_ref`, `drush`, `php_binary`, `built_at`; for `failed`
 `failed_step` and `error`. `ddev_module_developer_variant_status` compares
-the stamp's inputs with the current ones: `fresh`, `stale` with
-`_mdv_stale_reasons`, `failed`, or `building` (a `building` stamp whose lock
+the stamp's inputs with the current ones (all but `templates`, which is
+recorded only: every value the build takes from the templates is an input of
+its own, and a pinned sha and `default-ref` naming the same commit must not
+read as stale): `fresh`, `stale` with `_mdv_stale_reasons`, `failed`, or `building` (a `building` stamp whose lock
 isn't held reads as `failed`, `interrupted`). The script hashes are compared
 only when the scripts are known (cache or download). A `built` build of a
 `-dev` core (`inputs.core` or `installed_core` matching `-dev`, `dev-` or

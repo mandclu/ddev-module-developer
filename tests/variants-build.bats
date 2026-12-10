@@ -484,6 +484,35 @@ _assert_row() {
   _assert_row current '.* +stale +11\.9\.1 .* +expand_composer_json\.php changed upstream$'
 }
 
+@test "list: the templates ref's name doesn't make a build stale; IGNORE_PROJECT_DRUPAL_CORE_VERSION, _COMPOSER_SYMLINK and COMPOSER_* variables do" {
+  run _variants "" build current
+  assert_success
+
+  # The same templates under another name (a pinned commit for default-ref).
+  local up="${TESTDIR}/${UPSTREAM_DIR}/project/gitlab_templates/-/raw"
+  rm -rf "${up}/36d594cc"
+  cp -R "${up}/default-ref" "${up}/36d594cc"
+  _ci_yml 'include:' "  - project: 'project/gitlab_templates'" "    ref: '36d594cc'" "    file: ['/includes/include.drupalci.main.yml']"
+  run _variants "" list
+  assert_output --partial "Templates:        project/gitlab_templates @ 36d594cc"
+  _assert_row current 'yes +~11\.0 +8\.3 +- +fresh +11\.9\.1 '
+  run _stamp current '.inputs.templates'
+  assert_output "project/gitlab_templates@default-ref"
+
+  _ci_yml 'variables:' '  _COMPOSER_SYMLINK: "0"'
+  run _variants "" list
+  _assert_row current '.* +stale +11\.9\.1 .* +_COMPOSER_SYMLINK - → 0$'
+
+  _ci_yml "'composer':" '  variables:' '    IGNORE_PROJECT_DRUPAL_CORE_VERSION: "0"'
+  run _variants "" list
+  _assert_row current '.* +stale +11\.9\.1 .* +IGNORE_PROJECT_DRUPAL_CORE_VERSION 1 → 0$'
+
+  _ci_yml 'variables:' '  COMPOSER_NO_AUDIT: "1"'
+  run _variants "" list
+  _assert_row current '.* +stale +11\.9\.1 .* +COMPOSER_\* variables changed$'
+  rm -rf "${up}/36d594cc"
+}
+
 # ---------------------------------------------------------------------------
 # clean
 # ---------------------------------------------------------------------------

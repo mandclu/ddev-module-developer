@@ -229,10 +229,20 @@ _mdv_patches_input() {
 # Inputs and status
 # ---------------------------------------------------------------------------
 
+# Print the COMPOSER_* variables <variant>'s composer job passes to Composer
+# (see _mdv_composer_env), sorted, without COMPOSER_HOME and COMPOSER_AUTH,
+# which are local, not CI's.
+_mdv_composer_vars() {
+  _mdv_composer_env "$1" /x | grep -v -e '^COMPOSER_HOME=' -e '^COMPOSER_AUTH=' | sort
+}
+
 # Print the build inputs for <variant> of the module at <root> as a JSON
 # object. A build whose stamp has different inputs is stale. The script
 # hashes come from DDEV_MODULE_DEVELOPER_SCRIPTS_DIR (blank when unknown, and
-# then not compared).
+# then not compared). `templates` (repo@ref, as written) is recorded but not
+# compared: every value the build takes from the templates is an input of its
+# own, and two names for the same commit (`default-ref` and a pinned sha)
+# would otherwise read as stale.
 #
 # Usage: _mdv_inputs <root> <variant>
 _mdv_inputs() {
@@ -257,6 +267,9 @@ _mdv_inputs() {
     --arg composer_extra "$(ddev_module_developer_ci_versions_var "${variant}" COMPOSER_EXTRA)" \
     --arg web_root "${MDV_WEB_ROOT}" \
     --arg project_folder "${MDV_PROJECT_FOLDER}" \
+    --arg ignore_core "$(ddev_module_developer_ci_versions_var "${variant}" IGNORE_PROJECT_DRUPAL_CORE_VERSION)" \
+    --arg composer_symlink "$(ddev_module_developer_ci_versions_var "${variant}" _COMPOSER_SYMLINK)" \
+    --arg composer_vars "$(_mdv_composer_vars "${variant}" | sha256sum | cut -d' ' -f1)" \
     --arg templates "${DDEV_MODULE_DEVELOPER_TEMPLATES_REPO}@${DDEV_MODULE_DEVELOPER_TEMPLATES_REF}" \
     --arg expand_script "${expand}" \
     --arg symlink_script "${symlink}" \
@@ -280,7 +293,9 @@ _mdv_stale_reasons() {
       (if $old.lenient != $new.lenient then "_LENIENT_ALLOW_LIST changed" else empty end),
       (if $old.composer_extra != $new.composer_extra then "COMPOSER_EXTRA changed" else empty end),
       (if $old.web_root != $new.web_root or $old.project_folder != $new.project_folder then "project folder changed" else empty end),
-      (if $old.templates != $new.templates then "templates " + ($old.templates | show) + " → " + ($new.templates | show) else empty end),
+      (if $old.ignore_core != $new.ignore_core then "IGNORE_PROJECT_DRUPAL_CORE_VERSION " + ($old.ignore_core | show) + " → " + ($new.ignore_core | show) else empty end),
+      (if $old.composer_symlink != $new.composer_symlink then "_COMPOSER_SYMLINK " + ($old.composer_symlink | show) + " → " + ($new.composer_symlink | show) else empty end),
+      (if $old.composer_vars != $new.composer_vars then "COMPOSER_* variables changed" else empty end),
       (if $new.expand_script != "" and $old.expand_script != $new.expand_script then "expand_composer_json.php changed upstream" else empty end),
       (if $new.symlink_script != "" and $old.symlink_script != $new.symlink_script then "symlink_project.php changed upstream" else empty end)
     ] | join("; ")'
@@ -1594,7 +1609,7 @@ _mdv_dcms_package_files() {
 # The COMPOSER_* CI variables the job sees, as sorted NAME=value lines (not
 # COMPOSER_HOME / COMPOSER_AUTH, which are local).
 _mdv_dcms_composer_vars() {
-  _mdv_composer_env drupal-cms /x | grep -v -e '^COMPOSER_HOME=' -e '^COMPOSER_AUTH=' | sort
+  _mdv_composer_vars drupal-cms
 }
 
 # Print the drupal-cms build's inputs for the module at <root> as a JSON

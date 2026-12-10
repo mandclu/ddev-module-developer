@@ -59,6 +59,8 @@ there.
   — 3214553 cspell's `prepare-cspell.php` and default `.cspell.json` come from the upstream cache (`ddev_module_developer_ci_file`, the generalised `ci_asset`, with a content check), not a hard-coded `default-ref` URL; offline it uses the cached copies.
 - [x] Scripts and assets from `_CURL_TEMPLATES_REF` (2026-12-10, agreed with the maintainer)
   — 497d13e scripts and assets come from `_CURL_TEMPLATES_REPO`/`_CURL_TEMPLATES_REF` (top-level, single `$VAR` expanded), else `project/gitlab_templates` at `default-ref`, as main.yml's `.calculate-gitlab-ref` and upstream's `docs/info/templates-version.md`; includes still come from the include's ref; `variants list` shows a `Scripts, assets:` line when they differ and notes a pinned include without `_CURL_TEMPLATES_*`.
+- [x] Unbuildable variants (2026-12-10, from the Later list, as proposed to the maintainer)
+  — 2769bc8 an opted-in variant CI runs on a PHP the web container lacks keeps its `-` lines (Decisions unchanged), and `checks` adds a `⚠` under `── Environment vs CI ──` naming its jobs and which fail the pipeline by CI's allow_failure (`phpunit (previous major)` does; `_unrunnable_variant_lines`); a variant only named in `--variants` and jobs CI skips get none. `variants run` against a build the preflight refused no longer points at a `build.log` that doesn't exist, and names the TROUBLESHOOTING.md entry (`_mdv_failed_hint`, also for `run drupal-cms`).
 
 ---
 
@@ -890,13 +892,6 @@ git submodule update --init
   Drupal 10 refuses a class without an `@group` annotation
   (`MissingGroupException`, which stops the whole run); it runs one process
   per class and reports per class; its exit codes differ (2 for errors).
-- Unbuildable variants are easy to miss. In `checks` an opted-in variant
-  that can't run here (`PHP 8.1 not in image`) is a `-` line like
-  `not built`, although CI runs it, and possibly with `allow_failure:
-  false`. It could be a `⚠` in `── Environment vs CI ──`, naming the job and
-  pointing at TROUBLESHOOTING.md. `ddev variants run` calls a preflight
-  refusal a failed build and points at a `build.log` that doesn't exist
-  (only `stamp.json` is written).
 - A MySQL 8 sidecar for exact database parity.
 - CI's `.phpunit-tests-exist-rule` (`**/tests/**/*Test.php`) skips the
   phpunit jobs of a module with no tests; `checks` runs phpunit anyway

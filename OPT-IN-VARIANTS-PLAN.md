@@ -52,6 +52,8 @@ there.
   — commit 4e07c98 "Build and run CI's Drupal CMS job as the drupal-cms variant"; upstream re-read at `default-ref` (36d594cc, unchanged; drupal_cms `site-templates.ci.yml` 2.2.10); choices agreed with the maintainer: the build is the job's composer steps, each run resets `sites/default`, installs the site template on SQLite, enables the module, serves it with `drush serve` on php${V} (random port, own process group, watchdog) and visits `PAGES`; the steps are mirrored from 2.2.10 and a different included file is a note, not staleness; a failed composer step counts by allow_failure as an MR pipeline sees it (manual unless `_AUTORUN_DRUPAL_CMS` is `all` or `*mr`), a preflight refusal is `-`, and a failed build reads as stale once its inputs change or it ages; the build always ages by `MODULE_DEVELOPER_DEV_BUILD_MAX_AGE`; the checks line is last, gated like variant PHPUnit, in the prompt and `--variants`; every `ddev variants` subcommand takes `drupal-cms`. Smart Date 4.3.x: `ddev checks --variants=drupal-cms` ✓ (drupal_cms_starter 2.2.10, Drupal 11.4.14, PHP 8.3, both pages 200), identical to the job script run by hand. Full suite: every test passes except the known `install from release` (tests/test.bats).
 - [x] Follow-ups from the Later list (2026-12-09), agreed with the maintainer:
   — 3ef82d0 a build's templates ref is recorded only, not compared (its values and the scripts' hashes are inputs already); `IGNORE_PROJECT_DRUPAL_CORE_VERSION`, `_COMPOSER_SYMLINK` and the `COMPOSER_*` variables became inputs. 094e554 phpunit's deprecation variables are read as CI's job sees them (the variant's `phpunit (…)` job, `phpunit:`, top level; then the environment; then upstream's defaults, so `PHPUNIT_FAIL_ON_PHPUNIT_DEPRECATION: '0'` applies). 22bdd12 the module's `$_PHPSTAN_BASELINE_FILENAME` is included with the bundled config, on site and build runs. 9403b3a phpcs reads `_PHPCS_EXTRA` (and `--report-width=120`), phpstan `_PHPSTAN_LEVEL` and `_PHPSTAN_EXTRA`; the phpcs standard is the module's config, then the site root's, then CI's `assets/phpcs.xml.dist` cached in the volume, then the bundled copy, and nothing is downloaded into the project. c8e7d54 `ddev variants run current phpcs` and `checks --fresh-current` run the build's phpcs; otherwise an environment line compares Coder and PHP_CodeSniffer with the current build's (a `-` line without one); Coder isn't pinned in the image.
+- [x] User documentation (2026-12-10, raised by the maintainer)
+  — 16971d7 the README keeps install, the commands and a first `ddev checks`; `docs/checks.md`, `docs/variants.md`, `docs/configuration.md` (settings reference, where settings go, precedence) and `docs/ci-differences.md` hold the rest; TROUBLESHOOTING.md stays at the root (command messages name it) and takes the README's troubleshooting entries; AGENTS.md says which page a change belongs on.
 
 ---
 
@@ -958,22 +960,6 @@ git submodule update --init
   `.gitlab-ci.yml`, while `--fresh-current` builds from the module root's
   (as `ddev variants build` and the tools do). They differ only when a
   subdirectory of the module has its own `.gitlab-ci.yml`. Found in Step 8.
-- **Documentation for users (raised by the maintainer, 2026-12-10).** The
-  README (945 lines, 36 sections) now carries nine `MODULE_DEVELOPER_*`
-  settings, their flags, the `.gitlab-ci.yml` variables the commands read,
-  and several precedence rules, spread across sections. Likely direction: a
-  `docs/` folder, with the README cut back to what it is, install, a quick
-  start and the command list, linking out. Candidate pages: a configuration
-  reference (every flag, `web_environment` variable and `.gitlab-ci.yml`
-  variable, with its default, and the precedence rules in one place: flag
-  over variable over default; a variant job over `phpunit:`/`phpstan:` over
-  top level over the environment over upstream's defaults; the phpcs
-  standard order; the config cascade; which `.gitlab-ci.yml` is active);
-  `ddev checks`; CI variants and builds (`variants`, `run`, `--fresh-current`,
-  the Drupal CMS job); and the known differences from CI kept on purpose.
-  TROUBLESHOOTING.md could move there too, but seven messages in the
-  commands name it, so they would change with it (or it stays a stub). AGENTS.md
-  stays as the contributors' reference. Not decided yet.
 - **Follow up: stylelint can't find `stylelint-order` in the bats test
   projects.** Found while doing Step 1 (December 2026); it was already failing
   before Step 1 (reproduced at `9453abc`). Five tests fail with

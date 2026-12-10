@@ -50,6 +50,8 @@ there.
   — commit a1625db "Serve variant builds for Functional tests; run FunctionalJavascript through a WebDriver"; upstream re-read at `default-ref` (36d594cc, unchanged); choices agreed with the maintainer: the build is served under `/<web root>/`, as CI's Apache serves `http://localhost/$_WEB_ROOT` (a router of the add-on's, `lib/php-server-router.php`, which also redirects `/web` to `/web/` and gives 404s a page: without that, core's `initFrontPage()` landed on Chrome's own error page and every FunctionalJavascript test failed with `invalid cookie domain`); FunctionalJavascript runs when the WebDriver in `MINK_DRIVER_ARGS_WEBDRIVER` answers `<url>/status` (any WebDriver, not only the add-on's service), with CI's browser options (the module's `MINK_DRIVER_ARGS_WEBDRIVER`, else main.yml's default or, for core up to 11.0, legacy one) sent to the local WebDriver's URL; PHP's built-in server on the build's PHP, a random port in 20000–29999 retried when the bind fails, `PHP_CLI_SERVER_WORKERS` (default 4; 1–8 gave the same results), stopped by phpunit's EXIT trap and, when the run is SIGKILLed, by `setpriv --pdeathsig`; verified that `web` resolves from the Selenium container and nothing firewalls it, and that Functional tests leave the build's database as they found it; the not-run line names only FunctionalJavascript, with the Selenium hint or the WebDriver that isn't answering; `browser_output` is emptied at the start of a run and the server's log kept; Smart Date's MR 254 (pipeline 1089968): every Functional and FunctionalJavascript class matches CI on current, max PHP, previous minor, next minor and next major, and each run's exit status matches its job's. Full suite: every test passes except the known `install from release` (tests/test.bats); it ran in two parts, because another project's Selenium briefly held port 7900, and ci-yml-lookup, host-path-args and variants-build were also run on their own.
 - [x] Step 13: the Drupal CMS job
   — commit 4e07c98 "Build and run CI's Drupal CMS job as the drupal-cms variant"; upstream re-read at `default-ref` (36d594cc, unchanged; drupal_cms `site-templates.ci.yml` 2.2.10); choices agreed with the maintainer: the build is the job's composer steps, each run resets `sites/default`, installs the site template on SQLite, enables the module, serves it with `drush serve` on php${V} (random port, own process group, watchdog) and visits `PAGES`; the steps are mirrored from 2.2.10 and a different included file is a note, not staleness; a failed composer step counts by allow_failure as an MR pipeline sees it (manual unless `_AUTORUN_DRUPAL_CMS` is `all` or `*mr`), a preflight refusal is `-`, and a failed build reads as stale once its inputs change or it ages; the build always ages by `MODULE_DEVELOPER_DEV_BUILD_MAX_AGE`; the checks line is last, gated like variant PHPUnit, in the prompt and `--variants`; every `ddev variants` subcommand takes `drupal-cms`. Smart Date 4.3.x: `ddev checks --variants=drupal-cms` ✓ (drupal_cms_starter 2.2.10, Drupal 11.4.14, PHP 8.3, both pages 200), identical to the job script run by hand. Full suite: every test passes except the known `install from release` (tests/test.bats).
+- [x] Follow-ups from the Later list (2026-12-09), agreed with the maintainer:
+  — 3ef82d0 a build's templates ref is recorded only, not compared (its values and the scripts' hashes are inputs already); `IGNORE_PROJECT_DRUPAL_CORE_VERSION`, `_COMPOSER_SYMLINK` and the `COMPOSER_*` variables became inputs. 094e554 phpunit's deprecation variables are read as CI's job sees them (the variant's `phpunit (…)` job, `phpunit:`, top level; then the environment; then upstream's defaults, so `PHPUNIT_FAIL_ON_PHPUNIT_DEPRECATION: '0'` applies). 22bdd12 the module's `$_PHPSTAN_BASELINE_FILENAME` is included with the bundled config, on site and build runs. 9403b3a phpcs reads `_PHPCS_EXTRA` (and `--report-width=120`), phpstan `_PHPSTAN_LEVEL` and `_PHPSTAN_EXTRA`; the phpcs standard is the module's config, then the site root's, then CI's `assets/phpcs.xml.dist` cached in the volume, then the bundled copy, and nothing is downloaded into the project. c8e7d54 `ddev variants run current phpcs` and `checks --fresh-current` run the build's phpcs; otherwise an environment line compares Coder and PHP_CodeSniffer with the current build's (a `-` line without one); Coder isn't pinned in the image.
 
 ---
 
@@ -872,9 +874,6 @@ git submodule update --init
 
 - Environment warnings in `checks-fixes` and the standalone commands. Versions
   affect what phpcbf and rector rewrite.
-- The drupal/coder version difference between the site and CI.
-- CI variables that `phpcs` and `phpstan` ignore today (e.g. `_PHPSTAN_LEVEL`,
-  `_PHPCS_EXTRA`).
 - `run-tests.sh` (CI's default) versus the plain phpunit binary. Since the
   Smart Date comparison (2026-12-09), phpunit uses core's `phpunit.xml.dist`
   and `run-tests.sh`'s deprecation flags, which made the local results
@@ -890,30 +889,7 @@ git submodule update --init
   pointing at TROUBLESHOOTING.md. `ddev variants run` calls a preflight
   refusal a failed build and points at a `build.log` that doesn't exist
   (only `stamp.json` is written).
-- **Revisit: a templates ref spelled differently makes builds stale.** A
-  build's `inputs.templates` is the ref as written
-  (`project/gitlab_templates@<ref>`), so switching between branches that
-  name the same templates commit differently reads as stale. Seen
-  2026-12-09 with Smart Date: its MR branch pins
-  `ref: '36d594cc8b6f87c47685cbcdd5e5629b07c795ab'` and 4.3.x uses
-  `default-ref`, which resolves to that same commit, so every build on 4.3.x
-  said `stale build — templates project/gitlab_templates@36d594cc… →
-  project/gitlab_templates@default-ref`, and `ddev checks` offered to
-  rebuild them all. The upstream files and scripts are identical, and the
-  script hashes are already compared separately. A fix might compare the
-  commit each ref resolves to (or only the hashes of the downloaded
-  upstream files and scripts) instead of the name, and still say which ref
-  is used. Offline, a name that can't be resolved should keep today's
-  behaviour.
 - A MySQL 8 sidecar for exact database parity.
-- **Upstream sets `PHPUNIT_FAIL_ON_PHPUNIT_DEPRECATION: '0'`** in
-  `include.drupalci.variables.yml`, so CI's `run-tests.sh` doesn't add
-  `--fail-on-phpunit-deprecation`, while `_md_deprecations` adds it when the
-  variable is unset (it reads only `.gitlab-ci.yml` and the environment, not
-  the upstream defaults). A PHPUnit deprecation fails locally but not in CI.
-  Found in Step 11, for site and build runs alike.
-- `_md_deprecations` reads the `phpunit:` job's and the top-level
-  variables, not a variant's `phpunit (<v>)` job's. Found in Step 11.
 - CI's `.phpunit-tests-exist-rule` (`**/tests/**/*Test.php`) skips the
   phpunit jobs of a module with no tests; `checks` runs phpunit anyway
   (site and builds). Found in Step 11.
@@ -957,9 +933,6 @@ git submodule update --init
   `.info` and `.test` files are skipped locally. Found in Step 7 and kept
   as is, for site and build runs alike, at the maintainer's choice. CI also
   passes `--exclude $_WEB_ROOT` and `--no-progress`.
-- The phpstan job's default config includes `$_PHPSTAN_BASELINE_FILENAME`
-  (`phpstan-baseline.neon`) when the module has no `phpstan.neon`; neither
-  site nor build runs include it. Found in Step 7.
 - Site-mode `ddev phpstan --no-progress` (flags only) and
   `ddev phpunit --stop-on-failure` pass no path, unlike CI; build runs add
   one since Step 7.
@@ -981,9 +954,6 @@ git submodule update --init
 - CI's `composer-lint` job also runs `composer validate` on the generated
   and the module's `composer.json`; `ddev checks` (and `--fresh-current`)
   only runs parallel-lint. Found in Step 8.
-- With `--fresh-current`, phpcs, eslint, stylelint and cspell still run on
-  the site, so the drupal/coder version difference above still applies to
-  phpcs. Found in Step 8.
 - `checks` reads `SKIP_*` and allow_failure from the target's
   `.gitlab-ci.yml`, while `--fresh-current` builds from the module root's
   (as `ddev variants build` and the tools do). They differ only when a

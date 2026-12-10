@@ -847,6 +847,27 @@ NM_SOURCE="/var/www/html/${FAKE_MODULE}"
   refute_output --partial "BUILD_PHPSTAN"
   assert_line "  -  PHPStan (next minor · 11.5.x-dev · PHP 8.3)  (skipped — SKIP_PHPSTAN)"
 
+  # As GitLab's rules see job variables: on the variant's own job, only
+  # that job is skipped; on phpstan:, which every variant job extends, the
+  # site's and the variants' are.
+  _ci_yml '  OPT_IN_TEST_NEXT_MINOR: "1"' 'phpstan (next minor):' '  variables:' '    SKIP_PHPSTAN: "1"'
+  run _fc_checks ""
+  assert_success
+  assert_line "  ✓  PHPStan"
+  assert_line "  -  PHPStan (next minor · 11.5.x-dev · PHP 8.3)  (skipped — SKIP_PHPSTAN)"
+  _ci_yml '  OPT_IN_TEST_NEXT_MINOR: "1"' 'phpstan:' '  variables:' '    SKIP_PHPSTAN: "1"'
+  run _fc_checks ""
+  assert_success
+  assert_line "  -  PHPStan  (skipped — SKIP_PHPSTAN)"
+  assert_line "  -  PHPStan (next minor · 11.5.x-dev · PHP 8.3)  (skipped — SKIP_PHPSTAN)"
+  # A variant job's '' beats phpstan:'s "1", as in GitLab.
+  _ci_yml '  OPT_IN_TEST_NEXT_MINOR: "1"' 'phpstan:' '  variables:' '    SKIP_PHPSTAN: "1"' \
+    'phpstan (next minor):' '  variables:' "    SKIP_PHPSTAN: ''"
+  run _fc_checks ""
+  assert_success
+  assert_line "  -  PHPStan  (skipped — SKIP_PHPSTAN)"
+  assert_line "  ✓  PHPStan (next minor · 11.9.1 · PHP 8.3)"
+
   _ci_yml '  OPT_IN_TEST_MAX_PHP: "1"' "  CORE_PHP_MAX: '8.3'"
   _fake_build max-php
   run _fc_checks ""

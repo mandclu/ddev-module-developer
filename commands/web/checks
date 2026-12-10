@@ -147,15 +147,39 @@ fi
 # respects. Empty when there is none.
 CI_YML="$(ddev_module_developer_find_ci_yml "${TARGET}")"
 
-# Return the value of a top-level variable from the active .gitlab-ci.yml, or
-# an empty string when the file or variable is absent.
-_ci_var() {
-  ddev_module_developer_ci_var "${CI_YML}" "${1}"
+# Return <NAME> as CI's <job> sees it in the active .gitlab-ci.yml, or an
+# empty string when nothing sets it: the job's `variables:`, then those of
+# <parent> (which a variant job `extends:`, so `phpunit:`'s reach
+# `phpunit (next minor)`), then the top level, with $VAR references
+# expanded. GitLab evaluates the templates' `rules: if:` (SKIP_*,
+# _*_ALLOW_FAILURE) with the job's own variables. A value set to '' counts
+# as set, as in GitLab. Either job may be empty.
+# Usage: _ci_job_var <job> <parent> <NAME>
+_ci_job_var() {
+  local job value
+  for job in ${1:+"$1"} ${2:+"$2"}; do
+    value="$(ddev_module_developer_ci_job_var "${CI_YML}" "${job}" "${3}")"
+    if [ -n "${value}" ] || _md_file_sets "${CI_YML}" "${job}" "${3}"; then
+      _md_expand "" "${value}"
+      return 0
+    fi
+  done
+  _md_expand "" "$(ddev_module_developer_ci_var "${CI_YML}" "${3}")"
 }
 
-# Echo "1" when the SKIP_* variable for a job is set to a truthy value.
+# The upstream job each SKIP_* variable belongs to.
+declare -A SKIP_JOB=(
+  [SKIP_COMPOSER_LINT]=composer-lint [SKIP_PHPCS]=phpcs [SKIP_PHPSTAN]=phpstan
+  [SKIP_ESLINT]=eslint [SKIP_STYLELINT]=stylelint [SKIP_CSPELL]=cspell
+  [SKIP_PHPUNIT]=phpunit
+)
+
+# Echo "1" when <SKIP_VAR> is "1" for <job> (default: the variable's own
+# job; a variant job gives its parent too), else "0".
+# Usage: _is_skip <SKIP_VAR> [<job> <parent>]
 _is_skip() {
-  local val; val="$(_ci_var "${1}")"
+  local val
+  val="$(_ci_job_var "${2:-${SKIP_JOB[${1}]:-}}" "${3:-}" "${1}")"
   [ "${val}" = "1" ] && echo 1 || echo 0
 }
 
@@ -179,13 +203,13 @@ _is_skip() {
 _allow_failure() {
   local job="${1}" var="${2}" default="${3}" use_global="${4:-1}" parent="${5:-}" strict="${6:-${STRICT}}" val
   if [ -n "${var}" ]; then
-    val="$(_ci_var "${var}")"
+    val="$(_ci_job_var "${job}" "${parent}" "${var}")"
     case "${val}" in
       1|0) echo "${val}:${var}"; return ;;
     esac
   fi
   if [ "${use_global}" = "1" ]; then
-    val="$(_ci_var _ALL_VALIDATE_ALLOW_FAILURE)"
+    val="$(_ci_job_var "${job}" "${parent}" _ALL_VALIDATE_ALLOW_FAILURE)"
     case "${val}" in
       1|0) echo "${val}:_ALL_VALIDATE_ALLOW_FAILURE"; return ;;
     esac
@@ -306,7 +330,7 @@ while IFS=$'\t' read -r _v_name _v_job _v_opted _v_core _v_php _v_stability _v_r
     # named in --variants runs even when CI's max PHP check would skip it.
     if [[ "${_v_reason}" == CORE_*" is blank" ]]; then
       _v_note="not run in CI — ${_v_reason}"
-    elif [ "$(_is_skip "${_v_skip}")" = "1" ]; then
+    elif [ "$(_is_skip "${_v_skip}" "${_v_ci_job}" "${_v_tool}")" = "1" ]; then
       _v_note="skipped — ${_v_skip}"
     elif [ "${_v_reason}" = "upstream versions unavailable" ]; then
       _v_note="versions unknown — upstream files unavailable"
@@ -1168,7 +1192,7 @@ if [ "${DDEV_MODULE_DEVELOPER_UPSTREAM_STATUS}" = "offline-cache" ] && [ "${#var
   printf "CI variant versions: %s\n" "${_v_source%%; *}"
 fi
 # _PHPUNIT_ALLOW_FAILURE has no counterpart in the Drupal GitLab Templates.
-if [ -n "$(_ci_var _PHPUNIT_ALLOW_FAILURE)" ]; then
+if [ -n "$(_ci_job_var phpunit "" _PHPUNIT_ALLOW_FAILURE)" ]; then
   printf "Deprecated: _PHPUNIT_ALLOW_FAILURE is not a Drupal GitLab CI variable. Set 'allow_failure: true' on the 'phpunit:' job in .gitlab-ci.yml instead.\n"
 fi
 if [ "${#variants_not_opted[@]}" -gt 0 ]; then

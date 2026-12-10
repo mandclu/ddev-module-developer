@@ -325,6 +325,67 @@ _checks_with_env() {
 }
 
 # ---------------------------------------------------------------------------
+# Job variables: SKIP_* and _*_ALLOW_FAILURE as the job's rules see them
+# ---------------------------------------------------------------------------
+
+@test "job variables: SKIP_PHPCS under phpcs: skips it; a job's value beats the top level" {
+  _failing_phpcs
+  {
+    _vars_except SKIP_PHPCS
+    printf 'phpcs:\n  variables:\n    SKIP_PHPCS: "1"\n'
+  } > .gitlab-ci.yml
+  run ddev checks "${MODULE}"
+  assert_success
+  assert_output --partial "  -  PHP CodeSniffer  (skipped — SKIP_PHPCS)"
+  refute_output --partial "FAILING_PHPCS"
+
+  # Skipped at the top level, run by the job's own "0".
+  {
+    _vars_except ""
+    printf 'phpcs:\n  variables:\n    SKIP_PHPCS: "0"\n'
+  } > .gitlab-ci.yml
+  run ddev checks "${MODULE}"
+  assert_output --partial "FAILING_PHPCS"
+  assert_output --partial "⚠  PHP CodeSniffer"
+}
+
+@test "job variables: _PHPCS_ALLOW_FAILURE under phpcs: and a \$VAR reference both apply" {
+  _failing_phpcs
+  {
+    _vars_except SKIP_PHPCS
+    printf 'phpcs:\n  variables:\n    _PHPCS_ALLOW_FAILURE: "0"\n'
+  } > .gitlab-ci.yml
+  run ddev checks "${MODULE}"
+  assert_failure
+  assert_output --partial "  ✗  PHP CodeSniffer"
+
+  _vars_except SKIP_PHPCS '  STRICT_LINT: "0"' '  _PHPCS_ALLOW_FAILURE: $STRICT_LINT' > .gitlab-ci.yml
+  run ddev checks "${MODULE}"
+  assert_failure
+  assert_output --partial "  ✗  PHP CodeSniffer"
+
+  # _ALL_VALIDATE_ALLOW_FAILURE under the job counts too.
+  {
+    _vars_except SKIP_PHPCS
+    printf 'phpcs:\n  variables:\n    _ALL_VALIDATE_ALLOW_FAILURE: "0"\n'
+  } > .gitlab-ci.yml
+  run ddev checks "${MODULE}"
+  assert_failure
+  assert_output --partial "  ✗  PHP CodeSniffer"
+}
+
+@test "job variables: a variant job's SKIP_PHPUNIT doesn't skip the plain phpunit" {
+  _failing_phpunit
+  {
+    _vars_except SKIP_PHPUNIT
+    printf "'phpunit (next minor)':\n  variables:\n    SKIP_PHPUNIT: \"1\"\n"
+  } > .gitlab-ci.yml
+  run ddev checks "${MODULE}"
+  assert_failure
+  assert_output --partial "  ✗  PHPUnit"
+}
+
+# ---------------------------------------------------------------------------
 # --strict
 # ---------------------------------------------------------------------------
 

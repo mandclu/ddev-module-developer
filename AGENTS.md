@@ -256,7 +256,14 @@ The two files are never merged. `checks` prints the file it used
 "Reading `.gitlab-ci.yml`" below.
 
 **SKIP variables** — a job with its `SKIP_*` variable set to `"1"` is skipped entirely
-and shown as `-` in the summary. Does not affect the exit status.
+and shown as `-` in the summary. Does not affect the exit status. Like the
+`_*_ALLOW_FAILURE` variables (steps 1 and 2 below), they are read with
+`_ci_job_var <job> <parent> <NAME>`: the job's `variables:`, then its
+parent's (every variant job `extends:` the plain `phpstan`/`phpunit`, and
+GitLab's `rules: if:` sees job variables), then the top level, expanded
+(`_md_expand`), `''` counting as set (`_md_file_sets`). `_is_skip <VAR>
+[<job> <parent>]` takes the job from `SKIP_JOB`; the variant entries pass
+`<tool> (<variant>)` and `<tool>`.
 
 | Variable              | Skips            |
 | --------------------- | ---------------- |

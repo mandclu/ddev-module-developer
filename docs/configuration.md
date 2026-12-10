@@ -148,7 +148,7 @@ Within that file, a variable's value depends on the command, because the Drupal 
 
 So a top-level `DRUPAL_CORE` changes no variant: set it on the job. `$VAR` references are expanded and `$$` is a literal `$`. Variables set in the GitLab UI, or at instance level on drupal.org, aren't visible locally.
 
-**`SKIP_*` and `_*_ALLOW_FAILURE`** are read from the top-level `variables:` only, as `ddev checks` describes in [Warnings and allow_failure](checks.md#warnings-and-allow_failure), which also gives the order in which a variable, `_ALL_VALIDATE_ALLOW_FAILURE`, a job's `allow_failure:` and the template default decide whether a failure is a warning.
+**`SKIP_*` and `_*_ALLOW_FAILURE`** (and `_ALL_VALIDATE_ALLOW_FAILURE`), first match wins: `variables:` on the variant's own job (`phpstan (next minor):`), then on the plain job it extends (`phpstan:`, `phpunit:`; `composer-lint:`, `phpcs:` and so on for the site's checks), then the top level, with `$VAR` references expanded and `''` counting as set. No environment step and no upstream default apply. `ddev checks` describes them in [Warnings and allow_failure](checks.md#warnings-and-allow_failure), which also gives the order in which a variable, `_ALL_VALIDATE_ALLOW_FAILURE`, a job's `allow_failure:` and the template default decide whether a failure is a warning.
 
 ### Which config file a tool uses
 

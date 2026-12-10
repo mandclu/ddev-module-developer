@@ -71,7 +71,7 @@ Bonus checks run after the CI checks and do not affect the phpunit gate. They ar
 | `SKIP_CSPELL: "1"` | Skips `cspell` |
 | `SKIP_PHPUNIT: "1"` | Skips `phpunit` |
 
-`SKIP_PHPSTAN` and `SKIP_PHPUNIT` also skip the opted-in variants' jobs, and `OPT_IN_TEST_CURRENT: "0"` skips the site PHPStan and PHPUnit (see [Variants in `ddev checks`](variants.md#variants-in-ddev-checks)).
+As in CI, a variable counts where the job sees it: under the job's own `variables:` (`phpcs:`, `phpunit:`) or at the top level, with `$VAR` references expanded. `SKIP_PHPSTAN` and `SKIP_PHPUNIT` also skip the opted-in variants' jobs, which extend `phpstan:` and `phpunit:`; set them under a variant's job (`phpunit (next minor):`) to skip only that one. `OPT_IN_TEST_CURRENT: "0"` skips the site PHPStan and PHPUnit (see [Variants in `ddev checks`](variants.md#variants-in-ddev-checks)).
 
 
 ## Warnings and allow_failure

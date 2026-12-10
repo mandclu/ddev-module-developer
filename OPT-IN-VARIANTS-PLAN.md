@@ -62,6 +62,8 @@ there.
 - [x] Unbuildable variants (2026-12-10, from the Later list, as proposed to the maintainer)
   — 2769bc8 an opted-in variant CI runs on a PHP the web container lacks keeps its `-` lines (Decisions unchanged), and `checks` adds a `⚠` under `── Environment vs CI ──` naming its jobs and which fail the pipeline by CI's allow_failure (`phpunit (previous major)` does; `_unrunnable_variant_lines`); a variant only named in `--variants` and jobs CI skips get none. `variants run` against a build the preflight refused no longer points at a `build.log` that doesn't exist, and names the TROUBLESHOOTING.md entry (`_mdv_failed_hint`, also for `run drupal-cms`).
 
+- [x] Composer lint (2026-12-10, agreed with the maintainer: option A and a command)
+  — c944c2e `ddev composer-lint` runs CI's `composer-lint` job: `composer validate` on the generated `composer.json` (build only: `--fresh-current`, `variants run current composer-lint`), `composer validate --no-check-lock` on the module's (CI restores the original into `$DRUPAL_PROJECT_FOLDER` and moves its lock aside), then parallel-lint; every step runs, exit 1 when any failed. `checks`' first line is now "Composer lint" (was "PHP Lint"); a missing parallel-lint is a note on it, not a skip. Verified with Composer 2.11.4: no `description` exits 2, a capitalised `name` 1, no `license` only warns.
 ---
 
 ## Background: what upstream does
@@ -343,6 +345,12 @@ change the exit code.
 
 Known limits: patches to core test files don't apply, and a file a patch
 deletes comes back.
+
+**Composer lint (2026-12-10).** CI's `composer-lint` job is one line,
+"Composer lint" (it was "PHP Lint"), run by a `ddev composer-lint` command:
+`composer validate` on the generated `composer.json` (against a build only),
+then on the module's own, then parallel-lint. Unlike CI, every step runs
+even after one fails, so one run shows every problem.
 
 **PHP 8.1** is not added to the Dockerfile. Previous major reports "PHP 8.1 not
 in image" until upstream moves `CORE_PREVIOUS_PHP_MIN` to 8.3.
@@ -954,9 +962,6 @@ git submodule update --init
 - Drupal CMS: the run waits until `drush serve` answers (up to 30s) where CI
   sleeps 2 seconds; a slow server fails in CI and passes here. Found in
   Step 13.
-- CI's `composer-lint` job also runs `composer validate` on the generated
-  and the module's `composer.json`; `ddev checks` (and `--fresh-current`)
-  only runs parallel-lint. Found in Step 8.
 - `checks` reads `SKIP_*` and allow_failure from the target's
   `.gitlab-ci.yml`, while `--fresh-current` builds from the module root's
   (as `ddev variants build` and the tools do). They differ only when a

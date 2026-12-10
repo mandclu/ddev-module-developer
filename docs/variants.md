@@ -153,7 +153,7 @@ Serving the build at http://web:24817/web with PHP's built-in server (php8.3, 4 
 - **The host** is `web`, the web container's name on your project's DDEV network, and the server listens on all interfaces, so the Selenium container reaches it at the same URL.
 - **Workers.** `PHP_CLI_SERVER_WORKERS` (default 4) is how many requests it handles at once; a browser loads a page's files in parallel. Set it under `web_environment` to change it.
 - **It stops when the run ends**, also when phpunit fails or the run is interrupted (Ctrl-C); when the run is killed outright, the kernel stops it. Its log (CI keeps Apache's) is left in the build, at `.module-developer/php-server.log`.
-- **Output.** `BROWSERTEST_OUTPUT_DIRECTORY` is CI's, `web/sites/simpletest/browser_output` in the build, emptied at the start of each run. `ddev variants copy <variant> web/sites/simpletest/browser_output` copies it out to look at. The Selenium add-on's `BROWSERTEST_OUTPUT_BASE_URL` (your site's URL) doesn't apply.
+- **Output.** `BROWSERTEST_OUTPUT_DIRECTORY` is CI's, `web/sites/simpletest/browser_output` in the build, emptied at the start of each run. Two runs against the same build at once (`ddev checks` and `ddev variants run`, say) share it, so one can empty the other's output. `ddev variants copy <variant> web/sites/simpletest/browser_output` copies it out to look at. The Selenium add-on's `BROWSERTEST_OUTPUT_BASE_URL` (your site's URL) doesn't apply.
 - **FunctionalJavascript** tests run when the WebDriver in the web container's `MINK_DRIVER_ARGS_WEBDRIVER` (the [Selenium add-on](../TROUBLESHOOTING.md#functionaljavascript-tests-dont-run-against-a-build) sets it) answers. The browser gets CI's options: your module's `MINK_DRIVER_ARGS_WEBDRIVER`, when its `.gitlab-ci.yml` sets one (on the variant's `phpunit (…)` job, `phpunit:`, or top-level), else CI's default (its legacy one for core 11.0 and earlier), sent to the local WebDriver's URL instead of CI's.
 
 
@@ -195,7 +195,7 @@ ddev variants list               # its row: template, PHP, status
 - **Settings.** `_DCMS_SITE_TEMPLATE_NAME`, `_DCMS_SITE_TEMPLATE_VERSION`, `PAGES` and `PHP_VERSION` are read from your `.gitlab-ci.yml` (top-level, or under `variables:` on the `Drupal CMS:` job), as CI reads them.
 - **Stale.** The build goes stale when your `composer.json`, the files at the top of your module, the template, its version, PHP, or a `COMPOSER_*` setting changes. Because CI always installs the latest releases, a drupal-cms build also goes stale after `MODULE_DEVELOPER_DEV_BUILD_MAX_AGE` days (default 7), whatever it installed.
 - **Which steps.** The add-on follows the job as written in Drupal CMS's `site-templates.ci.yml` 2.2.10, the version the templates include today. When the templates include a different version, `ddev variants list` and `ddev variants build` say so, because the job may then do something the add-on doesn't.
-- `ddev variants shell drupal-cms` opens a shell in the Drupal project (`drupal/`), and `copy` and `clean` work as for any variant. The drupal-cms build has no database on the server (it uses SQLite), so `clean` drops none.
+- `ddev variants shell drupal-cms` opens a shell in the Drupal project (`drupal/`), and `copy` and `clean` work as for any variant. Composer links your module into the project by its absolute path in the volume, as CI's does, so a copied `drupal/` doesn't work elsewhere. The drupal-cms build has no database on the server (it uses SQLite), so `clean` drops none.
 
 
 ## Variants in `ddev checks`

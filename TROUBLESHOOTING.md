@@ -11,6 +11,7 @@ work, see the [README](README.md) and [`docs/`](docs/).
 - [PHPStan cannot find Drupal classes](#phpstan-cannot-find-drupal-classes)
 - [A variant needs a PHP version the web container doesn't have](#a-variant-needs-a-php-version-the-web-container-doesnt-have)
 - [FunctionalJavascript tests don't run against a build](#functionaljavascript-tests-dont-run-against-a-build)
+- [FunctionalJavascript tests crash or crawl](#functionaljavascript-tests-crash-or-crawl)
 - [A build's tests use SQLite instead of the database server](#a-builds-tests-use-sqlite-instead-of-the-database-server)
 - [The drupal-cms build is refused: no name or type](#the-drupal-cms-build-is-refused-no-name-or-type)
 - [The module-developer volume isn't writable](#the-module-developer-volume-isnt-writable)
@@ -183,6 +184,25 @@ ddev exec -s selenium-chrome curl -sI http://web:<port>/web/
 ```
 
 To watch the browser, open the add-on's noVNC page with `ddev launch :7900`.
+
+## FunctionalJavascript tests crash or crawl
+
+**Symptoms.** FunctionalJavascript tests fail with `tab crashed`, then
+`Could not open connection`, or a run takes many times longer than usual.
+Functional tests are unaffected.
+
+**Cause.** The browser in the Selenium container has run out of memory. Each
+FunctionalJavascript run drives Chrome there, and two or three runs at once
+(`ddev checks` and `ddev variants run` together, or two modules) can exhaust a
+small Docker VM, the more so with other DDEV projects running. On a 4 GB VM
+with three projects up, two runs at once got the container OOM-killed, and
+three took 27 minutes instead of 70 seconds. `ddev checks` runs its builds
+one after another, so a single `ddev checks` doesn't do this.
+
+**Fix.** Run one FunctionalJavascript run at a time, stop projects you aren't
+using (`ddev stop <project>`), or give Docker more memory (in Docker Desktop's
+or OrbStack's settings, or `colima start --memory 8`). After an OOM kill,
+`ddev restart` starts the Selenium container again.
 
 ## A build's tests use SQLite instead of the database server
 

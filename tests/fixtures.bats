@@ -335,9 +335,12 @@ JSON
 variables:
   SKIP_PHPSTAN: "1"
 YAML
-  run ddev checks web/modules/custom/clean_module
+  # --strict: a lint failure CI allows (eslint, stylelint, cspell, phpcs)
+  # would otherwise be a ⚠ and still exit 0.
+  run ddev checks --strict web/modules/custom/clean_module
   assert_success
   assert_output --partial "Result: passed"
+  refute_output --partial "Result: passed with warnings"
 }
 
 @test "checks: a module composer.json composer validate rejects fails Composer lint hard, as in CI" {

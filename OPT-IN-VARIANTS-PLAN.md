@@ -72,6 +72,8 @@ there.
   — 83492ee `checks`' `_ci_job_var <job> <parent> <NAME>`: the job's `variables:`, then the job it extends (every `phpstan (…)` / `phpunit (…)` job `extends:` the plain one, at 36d594cc), then the top level, `$VAR` expanded, `''` counting as set. `_is_skip` (job from `SKIP_JOB`; variant entries pass their job and tool) and `_allow_failure` steps 1–2 use it, as does the `_PHPUNIT_ALLOW_FAILURE` notice. GitLab's job-rules docs use a job variable in `rules:if`; whether a `$VAR` value is expanded there isn't documented, and it is expanded here, as the tool options are.
 - [x] `ddev add-on remove` drops the build databases (2026-12-10, from the Later list, at the maintainer's request)
   — (committed with this entry) a `removal_actions` entry before the volume's runs `module-developer/scripts/drop-build-databases.sh`: with the project running, `ddev exec` calls `ddev_module_developer_variant_db_drop_all` (MySQL/MariaDB/PostgreSQL, grants revoked); stopped, `ddev stop` has removed the containers, so it prints how to drop them (or `ddev delete`).
+- [x] CI fixes and small Later items (2026-12-10, at the maintainer's request)
+  — 5ef18b0 the workflow's `--filter-tags !release` is unquoted (the add-on test action runs `$TEST_COMMAND` unquoted, and bats 1.14 fails an empty suite, so every push and PR run failed). d3c455a the old add-on Dockerfiles are fixtures, not `git show` (CI's checkout is shallow). (committed with this entry) the stylelint-order follow-up is gone: the five tests pass, and "checks: exits 0 on clean_module…" now runs with `--strict` and refuses `passed with warnings`; a TROUBLESHOOTING entry for browser tests running out of memory; documented: test sites left in a build's database, a shared `browser_output`, the Drupal CMS build's absolute path, Nightwatch, and the target's versus the module root's `.gitlab-ci.yml`. Left for later as not small: CI's `.phpunit-tests-exist-rule` (clean_module has no tests, so five test files' PHPUnit expectations change), a path for flags-only site runs, the Selenium version in the env lines.
 ---
 
 ## Background: what upstream does
@@ -940,7 +942,8 @@ git submodule update --init
   prefixes, ports and `sites/simpletest/<id>`). `checks` runs builds one
   after another; `checks` and `ddev variants run` at once don't. A
   TROUBLESHOOTING entry, or a hint when Selenium stops answering mid-run,
-  could help. Found in Step 12.
+  could help. Found in Step 12. A TROUBLESHOOTING entry exists since
+  2026-12-10; the hint doesn't.
 - CI's Selenium is `selenium/standalone-chrome:127.0`; the add-on's is
   `selenium/standalone-chromium:155.0`, so the browser version differs. The
   environment warnings could name it. Found in Step 12.
@@ -954,16 +957,17 @@ git submodule update --init
   this; dropping them at the start of a run would be unsafe while another
   run uses the build. A run that is SIGKILLed also leaves
   `.module-developer/php-server-XXXXXX.log` (the server itself is stopped by
-  `--pdeathsig`). Found in Step 12.
+  `--pdeathsig`). Found in Step 12. Documented in docs/ci-differences.md
+  (2026-12-10).
 - Two runs against the same build at once share
   `sites/simpletest/browser_output`, which each run empties when it starts.
-  Found in Step 12.
+  Found in Step 12. Documented in docs/variants.md (2026-12-10).
 - CI's phpunit job runs as `www-data` through `sudo -u www-data -H -E`, with
   the project `chown`ed to it; local runs and the build's server run as the
   web user. Found in Step 12.
 - Previous major's PHP 8.1, expected to resolve itself when upstream moves to
   Drupal 12.
-- Nightwatch variants.
+- Nightwatch variants. Documented in docs/ci-differences.md (2026-12-10).
 - `ddev parallel-lint` lints `php,module,install,theme,inc,profile`; CI's
   `DRUPAL_PHP_FILE_TYPES` (`hidden-variables.yml`) is
   `engine,inc,info,install,module,php,profile,test,theme`, so `.engine`,
@@ -984,7 +988,8 @@ git submodule update --init
   directory), which isn't done here. Found in Step 13.
 - Drupal CMS: Composer's `repository add … path` links the package with an
   absolute path to the package directory in the build, as CI's does; the
-  build can't be copied elsewhere. Found in Step 13.
+  build can't be copied elsewhere. Found in Step 13. Documented in
+  docs/variants.md (2026-12-10).
 - Drupal CMS: the run waits until `drush serve` answers (up to 30s) where CI
   sleeps 2 seconds; a slow server fails in CI and passes here. Found in
   Step 13.
@@ -992,20 +997,4 @@ git submodule update --init
   `.gitlab-ci.yml`, while `--fresh-current` builds from the module root's
   (as `ddev variants build` and the tools do). They differ only when a
   subdirectory of the module has its own `.gitlab-ci.yml`. Found in Step 8.
-- **Follow up: stylelint can't find `stylelint-order` in the bats test
-  projects.** Found while doing Step 1 (December 2026); it was already failing
-  before Step 1 (reproduced at `9453abc`). Five tests fail with
-  `ConfigurationError: Could not find "stylelint-order"`: in `fixtures.bats`,
-  "stylelint: clean CSS passes and exits 0", "checks: exits 0 on clean_module
-  when all applicable CI checks pass" and "checks-fixes: exits 0 on
-  clean_module with all three fixers passing"; plus "stylelint: no pattern
-  from clean module ignores dirty sibling module" and "checks-fixes: no path
-  from clean module targets the current module and exits 0". The Dockerfile
-  installs `stylelint-order` globally, and it is present in an existing
-  project's image, so suspect the test projects' image or how the bundled
-  config's staged `node_modules` symlink resolves plugins. In the same runs,
-  `checks` also reported "parallel-lint not installed", which points to a stale
-  image in the test projects.
-  Since Step 2, "checks: exits 0 on clean_module when all applicable CI
-  checks pass" passes again, but only because the stylelint failure is now a
-  default ⚠; it should fail again (or run with `--strict`) once this is looked at.
+  Documented in docs/ci-differences.md (2026-12-10).

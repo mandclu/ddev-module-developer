@@ -31,6 +31,7 @@ Two differences from CI's `stylelint` job are known, and kept:
   - runs each test class in a process of its own, and reports per class;
   - exits 2 for errors.
 - CI skips the phpunit jobs of a module with no tests (no `tests/**/*Test.php`). `ddev checks` runs PHPUnit anyway.
+- CI's `nightwatch` jobs run a module's Nightwatch tests (`tests/src/Nightwatch/**/*.js`), unless `SKIP_NIGHTWATCH` is `"1"`. The add-on doesn't run them, on your site or on a build.
 - The `-  PHPUnit FunctionalJavascript (…)  (not run — …)` line counts the module's FunctionalJavascript classes whatever `_PHPUNIT_TESTGROUPS` says, so with a group it can name classes CI wouldn't run either. It does follow `--types`.
 - With only flags and no path (`ddev phpunit --stop-on-failure`, `ddev phpstan --no-progress`), the site's tools get no path, where CI always passes the module. Runs against a build add the module's path.
 - A build's tests are served by PHP's built-in server (see [The build's web server](variants.md#the-builds-web-server)); CI uses Apache. CI runs the tests as `www-data`; here they run as the web container's user.
@@ -40,11 +41,13 @@ Two differences from CI's `stylelint` job are known, and kept:
 
 - Variables set in the GitLab UI, or at instance level on drupal.org, aren't visible locally.
 - `SKIP_*`, `_*_ALLOW_FAILURE` and the tool options are read as CI's jobs see them (see [Precedence](configuration.md#a-gitlab-ciyml-variables-value)), but a value that refers to a variable set only in the GitLab UI or by GitLab itself (`$CI_…`) expands to nothing.
+- `ddev checks` reads `SKIP_*` and allow_failure from the `.gitlab-ci.yml` nearest the path it checks, while `--fresh-current` and the variant builds use the module root's, as CI does. They differ only when a directory inside your module has a `.gitlab-ci.yml` of its own and you check that directory.
 - The templates ref is taken as a push or merge-request pipeline sees it. `_GITLAB_TEMPLATES_REF` and `_GITLAB_TEMPLATES_REPO` in `.gitlab-ci.yml` are ignored, as they are in those pipelines (manual, scheduled and triggered pipelines can honour them). `_CURL_TEMPLATES_REF` and `_CURL_TEMPLATES_REPO` are read from the top-level `variables:` only, with a single `$VAR` expanded.
 
 **Builds and jobs**
 
 - CI's `composer-lint` job validates the `composer.json` it generates for its build as well as your module's. `ddev composer-lint` (and the Composer lint line of `ddev checks`) can validate the generated one only against a build: with `--fresh-current`, or `ddev variants run current composer-lint`. CI also stops at the first step that fails; locally every step runs, so one run shows every problem. See [Composer lint](checks.md#composer-lint).
 - A variant CI runs but the web container can't (`PHP 8.1 not in image`) is a `-` line in `ddev checks`, which doesn't change the exit code, while CI may fail on it. An [environment warning](checks.md#environment-warnings) names the jobs and which of them fail the pipeline. See [TROUBLESHOOTING.md](../TROUBLESHOOTING.md#a-variant-needs-a-php-version-the-web-container-doesnt-have).
+- CI throws each phpunit job's database away. A build's database stays between runs, so the test sites that browser tests which errored or were killed leave behind (their `test<id>` tables, and `web/sites/simpletest/<id>` directories) pile up until `ddev variants clean <variant>`. They don't affect later runs: every test site has its own table prefix.
 - Core's test files are added to a build from core's source; a patch to a core test file isn't applied, and a test file a patch deletes comes back. See [Building variants](variants.md#building-variants).
 - The Drupal CMS job: the local run waits up to 30 seconds for `drush serve` to answer, where CI waits 2 seconds, so a slow server can fail in CI only. `PAGES` is split on whitespace as in CI, but its words aren't expanded as file patterns, as CI's shell would.

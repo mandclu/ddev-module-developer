@@ -42,7 +42,7 @@ command running inside the web container.
 | Command        | Tool                                     | Language  |
 | -------------- | ---------------------------------------- | --------- |
 | `checks`       | Orchestrator — runs all CI checks, plus phpstan and phpunit against built opted-in variants (`--variants`), asking first to rebuild stale and build missing ones (`--stale-builds`); `--fresh-current`: four of them against a CI-style `current` build | all       |
-| `checks-fixes` | Orchestrator — runs all auto-fixers      | all       |
+| `checks-fixes` | Orchestrator — runs all auto-fixers, then the PHP, core and PHP_CodeSniffer environment lines | all       |
 | `composer-lint`| CI's `composer-lint` job: `composer validate`, then `parallel-lint` | PHP |
 | `parallel-lint`| php-parallel-lint (PHP syntax)           | PHP       |
 | `phpcs`        | PHP_CodeSniffer                          | PHP       |
@@ -182,6 +182,31 @@ Inside the container, bundled config files are available at both
 from inside the container). Both resolve to the same files. Prefer the
 `${DDEV_APPROOT}/.ddev/` form in new command scripts for consistency with how other
 paths in the scripts are expressed.
+
+### 4. Environment lines after a standalone run
+
+A command whose results depend on versions CI pins declares which
+environment lines it gets, `ddev_module_developer_env_for "<parts>" "$@"`
+(init.sh; `php`, `core`, `db`, `phpcs`), runs its tool with
+`ddev_module_developer_exec` instead of `exec` and leaves through
+`ddev_module_developer_exit <rc>` instead of `exit`. When
+`ddev_module_developer_env_due` (stderr a terminal, no build,
+`MODULE_DEVELOPER_ENV_WARNINGS` not `0`, no `DDEV_MODULE_DEVELOPER_ENV_QUIET`),
+`ddev_module_developer_env_report` prints `ddev_module_developer_env_lines
+<parts> <path>` on stderr under `── Environment vs CI ──`; otherwise `_exec`
+still `exec`s. Those lines are `ddev_module_developer_env_warnings`' PHP,
+core and database lines, filtered, and `ddev_module_developer_phpcs_versions_line`
+for the module root of the first existing argument. The parts: phpcs and
+phpcbf `php phpcs`; phpstan (`analyse`) `php core`; phpunit `php core db`
+(through `_md_run_watched`); parallel-lint and composer-lint `php`
+(composer-lint quiets its parallel-lint); eslint and stylelint `core`;
+rector (`process`, or no arguments) `php core`. `checks` and `checks-fixes`
+export `DDEV_MODULE_DEVELOPER_ENV_QUIET=1` and print their own block once;
+`checks-fixes` prints `php core phpcs` before its summary, with
+`--env-warnings` / `--no-env-warnings` and the variable, as `checks`
+(Decisions: the maintainer chose all three parts, terminal-only for the
+tools). Tests: the `checks-fixes` and standalone tests in
+`tests/env-warnings.bats` (`write_tty_run`, tests/helpers.bash).
 
 ### Reading `.gitlab-ci.yml`
 
@@ -1711,7 +1736,11 @@ corresponding file here.
    `tests/helpers.bash`. The `ddev help` assertion needs no edit: it checks every
    file in `commands/web/` after a directory install, and the commands the
    installed manifest lists after a release install.
-8. Add the command to the README's command list, document it in `docs/` (see "User documentation"), and update the command table in `AGENTS.md`.
+8. If the tool's results depend on PHP, core, the database or
+   PHP_CodeSniffer's version, declare its environment lines and run it
+   through `ddev_module_developer_exec` / `_exit` (see "Environment lines
+   after a standalone run").
+9. Add the command to the README's command list, document it in `docs/` (see "User documentation"), and update the command table in `AGENTS.md`.
 
 
 ## User documentation

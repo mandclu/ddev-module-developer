@@ -265,3 +265,28 @@ in_container_run() {
   shift 3
   ddev exec "cd /var/www/html/${dir} && BASH_ENV= PATH=${FAKE_SHIMS}:\$PATH MODULE_DEVELOPER_TEMPLATES_BASE_URL=${FAKE_BASE_URL} ${env} bash /var/www/html/.ddev/commands/web/${cmd} $*"
 }
+
+# write_tty_run <dir> writes <dir>/tty-run.sh, which runs a command on a
+# pseudo-terminal (util-linux `script`) in the container, typing <answers>:
+#   tty-run.sh <answers> <command> [<args>…]
+write_tty_run() {
+  mkdir -p "$1"
+  cat > "$1/tty-run.sh" <<'SCRIPT'
+#!/usr/bin/env bash
+# tty-run.sh <answers> <command> [<args>…]: <answers> as printf %b, e.g. 'u\ny\n'.
+# `script` exits only once its input ends, and ending the input before the
+# command reads it would answer EOF; so the input stays open until the
+# command, when it ends, removes the marker file. `script -e` then returns 0
+# whatever the command's exit code was, so the code goes through a file.
+answers="$1"
+shift
+open="$(mktemp)"
+code="${open}.rc"
+script -q -c "$(printf '%q ' "$@"); echo \$? > $(printf '%q' "${code}"); rm -f $(printf '%q' "${open}")" /dev/null \
+  < <(printf '%b' "${answers}"; while [ -e "${open}" ]; do sleep 0.2; done) | tr -d '\r'
+rc="$(cat "${code}" 2>/dev/null || echo 125)"
+rm -f "${open}" "${code}"
+exit "${rc}"
+SCRIPT
+  chmod +x "$1/tty-run.sh"
+}

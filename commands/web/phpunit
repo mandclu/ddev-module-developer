@@ -247,7 +247,10 @@ _md_run_watched() {
   if [ "${rc}" -ne 0 ] && ddev_module_developer_webdriver_gone; then
     ddev_module_developer_webdriver_gone_hint >&2
   fi
-  exit "${rc}"
+  # PHP, Drupal core and the database against CI's, after a site run from a
+  # terminal (see "Environment warnings after a standalone run" in init.sh).
+  set +eu
+  ddev_module_developer_exit "${rc}"
 }
 
 # MODULE_DEVELOPER_DRUPAL_ROOT / MODULE_DEVELOPER_PHP (see init.sh). The
@@ -514,6 +517,8 @@ if [ -n "${MINK_DRIVER_ARGS_WEBDRIVER:-}" ]; then
   ddev_module_developer_webdriver || true
   set -eu
 fi
+
+ddev_module_developer_env_for "php core db" "$@"
 
 # CI's test selection for the current codebase's phpunit job, before the
 # arguments.

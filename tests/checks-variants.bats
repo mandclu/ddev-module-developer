@@ -1689,24 +1689,7 @@ _lenient_build() {
 
 _tty_setup() {
   _build_shims
-  cat > "${TESTDIR}/.md-shims/tty-run.sh" <<'SCRIPT'
-#!/usr/bin/env bash
-# tty-run.sh <answers> <command> [<args>…]: <answers> as printf %b, e.g. 'u\ny\n'.
-# `script` exits only once its input ends, and ending the input before the
-# command reads it would answer EOF; so the input stays open until the
-# command, when it ends, removes the marker file. `script -e` then returns 0
-# whatever the command's exit code was, so the code goes through a file.
-answers="$1"
-shift
-open="$(mktemp)"
-code="${open}.rc"
-script -q -c "$(printf '%q ' "$@"); echo \$? > $(printf '%q' "${code}"); rm -f $(printf '%q' "${open}")" /dev/null \
-  < <(printf '%b' "${answers}"; while [ -e "${open}" ]; do sleep 0.2; done) | tr -d '\r'
-rc="$(cat "${code}" 2>/dev/null || echo 125)"
-rm -f "${open}" "${code}"
-exit "${rc}"
-SCRIPT
-  chmod +x "${TESTDIR}/.md-shims/tty-run.sh"
+  write_tty_run "${TESTDIR}/.md-shims"
   ddev mutagen sync >/dev/null 2>&1 || true
   # Cache the upstream scripts, so fake_build's stamps hash them.
   in_container_run "${MODULE}" "" variants list >/dev/null

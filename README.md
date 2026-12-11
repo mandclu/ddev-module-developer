@@ -176,6 +176,8 @@ ddev checks-fixes
 ddev checks-fixes web/modules/custom/mymodule
 ```
 
+What the fixers rewrite depends on your versions, so `checks-fixes` ends with the PHP, Drupal core and PHP_CodeSniffer/Coder lines of [Environment warnings](docs/checks.md#environment-warnings) where they differ from CI's (`--no-env-warnings` hides them).
+
 The individual fixers can also be run directly:
 
 ```sh

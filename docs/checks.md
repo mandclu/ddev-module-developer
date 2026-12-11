@@ -200,6 +200,24 @@ web_environment:
 With [`--fresh-current`](#a-fresh-current-build---fresh-current), the PHP, Drupal core and PHP_CodeSniffer lines are left out, and so is your site's database; the current build's is compared instead (`⚠  Database MariaDB 11.8 for the current build; CI uses MySQL 8 (…)`).
 
 
+### In `checks-fixes` and the tools on their own
+
+`ddev checks-fixes` ends with the lines that change what its fixers rewrite, before its summary: PHP, Drupal core (ESLint and Stylelint use core's configs and `node_modules`) and PHP_CodeSniffer and Coder (phpcbf follows Coder's sniffs). It takes `--env-warnings` and `--no-env-warnings`, and `MODULE_DEVELOPER_ENV_WARNINGS`, as `ddev checks` does.
+
+A tool run on its own prints the lines that matter to it after its output, on stderr, under the same heading. It does this only when stderr is a terminal, so runs from an IDE, an agent, a pipe or a git hook print nothing new:
+
+| Command | Lines |
+| ------- | ----- |
+| `ddev phpcs`, `ddev phpcbf` | PHP, PHP_CodeSniffer and Coder |
+| `ddev phpstan analyse` | PHP, Drupal core |
+| `ddev phpunit` | PHP, Drupal core, database |
+| `ddev parallel-lint`, `ddev composer-lint` | PHP |
+| `ddev eslint`, `ddev stylelint` | Drupal core |
+| `ddev rector process` | PHP, Drupal core (CI has no rector job, but what drupal-rector rewrites depends on both) |
+
+Nothing is printed when everything matches, when the tool ran against a build (`ddev variants run`: CI's versions by construction), or with `MODULE_DEVELOPER_ENV_WARNINGS=0`. The tools take no flag for it, since their arguments go to the tool. Under `ddev checks` and `ddev checks-fixes` they print nothing, and the orchestrator prints the block once.
+
+
 ## A fresh current build (`--fresh-current`)
 
 Composer lint, PHPStan and PHPUnit are the checks whose results depend on the PHP and Drupal core versions (and only a build has the `composer.json` CI generates, which Composer lint validates), and PHP CodeSniffer's depend on the Coder and PHP_CodeSniffer versions Composer installs. `--fresh-current` runs those four against a build of CI's `current` variant instead of your site (see [CI variants](variants.md#ci-variants-and-builds)). It's the codebase CI's `composer` job makes, with CI's PHP. The other checks stay on the site.

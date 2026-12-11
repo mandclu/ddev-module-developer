@@ -9,6 +9,9 @@
 
 # Directory containing the individual tool command scripts.
 COMMANDS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# The checks this runs don't print their own environment lines; this prints
+# them once, before the summary.
+export DDEV_MODULE_DEVELOPER_ENV_QUIET=1
 
 # Normalize absolute host-path arguments before parsing, so an absolute host path
 # given as TARGET becomes a container path here. This matters because TARGET is

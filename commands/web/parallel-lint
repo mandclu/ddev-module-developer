@@ -52,10 +52,14 @@ CI_YML="$(ddev_module_developer_find_ci_yml_for_args "$@")"
 ddev_module_developer_ci_versions_ensure "${CI_YML}"
 _PARALLEL_LINT_EXTRA="$(ddev_module_developer_ci_job_env_var "${CI_YML}" composer-lint _PARALLEL_LINT_EXTRA)"
 
+# PHP against CI's after a run from a terminal (see "Environment warnings
+# after a standalone run" in init.sh).
+ddev_module_developer_env_for "php" "$@"
+
 # Drupal file extensions, matching the Drupal GitLab CI template.
 # --exclude flags prevent scanning vendored and generated code.
 # shellcheck disable=SC2086
-exec "${RUN[@]}" \
+ddev_module_developer_exec "${RUN[@]}" \
   -e php,module,install,theme,inc,profile \
   --exclude vendor \
   --exclude node_modules \

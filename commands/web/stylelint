@@ -119,6 +119,11 @@ if [ "${#PATTERNS[@]}" -eq 0 ]; then
   PATTERNS=('./**/*.css')
 fi
 
+# Drupal core (whose config and node_modules Stylelint uses) against CI's
+# after a run from a terminal (see "Environment warnings after a standalone
+# run" in init.sh).
+ddev_module_developer_env_for "core" "${PATTERNS[@]}"
+
 # Only pass --ignore-path when the file exists. stylelint v16+ treats a missing
 # --ignore-path target as a fatal error (exit 2) rather than silently ignoring it.
 IGNORE_PATH_ARGS=()
@@ -128,4 +133,4 @@ fi
 
 # shellcheck disable=SC2086
 "${STYLELINT}" --allow-empty-input "${IGNORE_PATH_ARGS[@]}" ${STYLELINT_CONFIG} "${FLAGS[@]}" "${PATTERNS[@]}" --formatter verbose --color ${_STYLELINT_EXTRA}
-exit $?
+ddev_module_developer_exit $?

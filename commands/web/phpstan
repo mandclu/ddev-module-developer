@@ -139,6 +139,12 @@ if [ "${NO_ARGS}" = "0" ] && ddev_module_developer_needs_default_path phpstan "$
   set -- "$@" .
 fi
 
+# PHP and Drupal core against CI's after an analysis run from a terminal (see
+# "Environment warnings after a standalone run" in init.sh).
+case "$1" in
+  analyse | analyze) ddev_module_developer_env_for "php core" "${@:2}" ;;
+esac
+
 # With MODULE_DEVELOPER_PHP set, the site's phpstan runs on that PHP.
 RUN=("${PHPSTAN}")
 [ -z "${DDEV_MODULE_DEVELOPER_PHP_CMD}" ] || RUN=("${DDEV_MODULE_DEVELOPER_PHP_CMD}" "$(command -v "${PHPSTAN}")")
@@ -150,7 +156,7 @@ esac
 # If the project root provides its own phpstan config, use it as-is.
 for config in phpstan.neon phpstan.neon.dist phpstan.dist.neon; do
   if [ -f "${DDEV_APPROOT}/${config}" ]; then
-    exec "${RUN[@]}" "$@"
+    ddev_module_developer_exec "${RUN[@]}" "$@"
   fi
 done
 
@@ -362,7 +368,7 @@ if [ -n "${MODULE_CONFIG}" ]; then
   # The module's own config: as it is when nothing needs switching off.
   if [ "${#TMPFILES[@]}" -eq 1 ]; then
     rm -f "${TMPCONFIG}"
-    exec "${RUN[@]}" --configuration="./${MODULE_CONFIG}" --autoload-file="${DDEV_APPROOT}/vendor/autoload.php" "$@"
+    ddev_module_developer_exec "${RUN[@]}" --configuration="./${MODULE_CONFIG}" --autoload-file="${DDEV_APPROOT}/vendor/autoload.php" "$@"
   fi
   # Otherwise included first, then the neutralising files. PHPStan resolves
   # the relative paths in an included file (excludePaths, a baseline include,
@@ -399,4 +405,4 @@ fi
 "${RUN[@]}" --configuration="${TMPCONFIG}" --autoload-file="${DDEV_APPROOT}/vendor/autoload.php" "$@"
 EXIT_CODE=$?
 rm -f "${TMPFILES[@]}"
-exit ${EXIT_CODE}
+ddev_module_developer_exit ${EXIT_CODE}

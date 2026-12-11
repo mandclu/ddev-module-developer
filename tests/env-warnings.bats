@@ -417,6 +417,98 @@ YAML
 }
 
 # ---------------------------------------------------------------------------
+# checks-fixes and the standalone commands
+# ---------------------------------------------------------------------------
+
+# Passing fixer shims for checks-fixes: phpcbf, and eslint and stylelint with
+# project-root configs.
+_fixer_shims() {
+  make_shim vendor/bin/phpcbf SHIM_PHPCBF
+  make_shim node_modules/.bin/eslint SHIM_ESLINT
+  make_shim node_modules/.bin/stylelint SHIM_STYLELINT
+  echo '{}' > .eslintrc.json
+  echo '{}' > .stylelintrc.json
+}
+
+# Run a command script on the module on a pseudo-terminal, so its stderr is
+# a terminal. Usage: _tty_script <script> "<VAR=value …>" [<args>…]
+_tty_script() {
+  local script="${1}" env="${2}"
+  shift 2
+  ddev mutagen sync >/dev/null 2>&1 || true
+  ddev exec "cd /var/www/html && bash ${SHIM_BIN}/tty-run.sh '' env PATH=/var/www/html/${SHIM_BIN}:\$PATH MODULE_DEVELOPER_TEMPLATES_BASE_URL=${BASE_URL} COMPOSER_CACHE_DIR=/var/www/html/${COMPOSER_CACHE} ${MATCH_ENV} ${env} bash .ddev/commands/web/${script} $*"
+}
+
+@test "checks-fixes: PHP, core and PHP_CodeSniffer after the fixers, not the database; the flags and variable as for checks" {
+  _ci_yml
+  _fixer_shims
+  _phpcs_versions 4.0.4 9.0.1 3.13.6 8.3.31
+  local env="FAKE_PHP_VERSION=8.4 FAKE_DRUPAL_VERSION=11.2.1 DDEV_DATABASE=mariadb:11.8"
+  run _run_script checks-fixes "${env}" "${MODULE}"
+  assert_success
+  assert_line "  ⚠  PHP 8.4 here; CI uses 8.3 (_TARGET_PHP)"
+  assert_output --partial "  ⚠  Drupal core 11.2.1 here; CI installs "
+  assert_line "  ⚠  PHP_CodeSniffer 4.0.4 and Coder 9.0.1 here (the site's); CI's current build has PHP_CodeSniffer 3.13.6 and Coder 8.3.31 (--fresh-current uses them)"
+  assert_line "  Local results may differ from CI. --no-env-warnings hides this."
+  refute_output --partial "Database"
+  # Before the summary, once (the fixers don't print their own).
+  [ "$(_line_of '^── Environment vs CI')" -lt "$(_line_of '^═')" ]
+  [ "$(printf '%s\n' "${output}" | grep -c '^── Environment vs CI')" -eq 1 ]
+
+  run _run_script checks-fixes "${env}" --no-env-warnings "${MODULE}"
+  assert_success
+  refute_output --partial "Environment vs CI"
+  run _run_script checks-fixes "${env} MODULE_DEVELOPER_ENV_WARNINGS=0" "${MODULE}"
+  refute_output --partial "Environment vs CI"
+  run _run_script checks-fixes "${env} MODULE_DEVELOPER_ENV_WARNINGS=0" --env-warnings "${MODULE}"
+  assert_line "  ⚠  PHP 8.4 here; CI uses 8.3 (_TARGET_PHP)"
+  rm -rf node_modules .eslintrc.json .stylelintrc.json
+}
+
+@test "standalone: the tool's own lines after a run from a terminal; not otherwise" {
+  _ci_yml
+  write_tty_run "${TESTDIR}/${SHIM_BIN}"
+  local env="FAKE_PHP_VERSION=8.4 FAKE_DRUPAL_VERSION=11.2.1 DDEV_DATABASE=mariadb:11.8"
+
+  # phpstan: PHP and core.
+  run _tty_script phpstan "${env}" analyse "${MODULE}"
+  assert_success
+  assert_output --partial "SHIM_PHPSTAN"
+  assert_line "── Environment vs CI ─────────────────────────────────────────────"
+  assert_line "  ⚠  PHP 8.4 here; CI uses 8.3 (_TARGET_PHP)"
+  assert_output --partial "  ⚠  Drupal core 11.2.1 here; CI installs "
+  assert_line "  Local results may differ from CI. MODULE_DEVELOPER_ENV_WARNINGS=0 hides this."
+  refute_output --partial "Database"
+
+  # phpunit: the database too.
+  run _tty_script phpunit "${env}" "${MODULE}"
+  assert_success
+  assert_output --partial "  ⚠  Database MariaDB 11.8 here; CI uses MySQL 8"
+  assert_line "  ⚠  PHP 8.4 here; CI uses 8.3 (_TARGET_PHP)"
+
+  # parallel-lint: PHP only.
+  run _tty_script parallel-lint "${env}" "${MODULE}"
+  assert_success
+  assert_line "  ⚠  PHP 8.4 here; CI uses 8.3 (_TARGET_PHP)"
+  refute_output --partial "Drupal core"
+
+  # Nothing when everything matches, with MODULE_DEVELOPER_ENV_WARNINGS=0,
+  # or without a terminal.
+  run _tty_script phpstan "" analyse "${MODULE}"
+  assert_success
+  refute_output --partial "Environment vs CI"
+  run _tty_script phpstan "${env} MODULE_DEVELOPER_ENV_WARNINGS=0" analyse "${MODULE}"
+  refute_output --partial "Environment vs CI"
+  run _run_script phpstan "${env}" analyse "${MODULE}"
+  assert_success
+  refute_output --partial "Environment vs CI"
+
+  # checks prints its block once, not one per check.
+  run _tty_script checks "${env}" "${MODULE}"
+  [ "$(printf '%s\n' "${output}" | grep -c '^── Environment vs CI')" -eq 1 ]
+}
+
+# ---------------------------------------------------------------------------
 # Upstream unavailable
 # ---------------------------------------------------------------------------
 

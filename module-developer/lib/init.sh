@@ -402,6 +402,111 @@ ddev_module_developer_ci_versions_ensure() {
   ddev_module_developer_ci_versions_load "$1"
 }
 
+# ---------------------------------------------------------------------------
+# Environment warnings after a standalone run
+# ---------------------------------------------------------------------------
+#
+# `ddev checks` compares the local PHP, Drupal core, database and
+# PHP_CodeSniffer with CI's (ddev_module_developer_env_warnings). A command
+# run on its own prints the lines that matter to its tool after the run, on
+# stderr, only when stderr is a terminal (runs from IDEs, agents and pipes
+# are unchanged), not against a build (CI's versions by construction), not
+# with MODULE_DEVELOPER_ENV_WARNINGS=0, and not under `checks` or
+# `checks-fixes` (DDEV_MODULE_DEVELOPER_ENV_QUIET), which print their own.
+
+# Declare the lines a command's run gets: <parts> is a space-separated list of
+# php, core, db and phpcs; <args> are the command's arguments, whose first
+# existing non-flag one (else the current directory) chooses the
+# .gitlab-ci.yml and module root, as the tools do.
+#
+# Usage: ddev_module_developer_env_for "<parts>" "$@"
+ddev_module_developer_env_for() {
+  local arg
+  DDEV_MODULE_DEVELOPER_ENV_PARTS="$1"
+  DDEV_MODULE_DEVELOPER_ENV_PATH="."
+  shift
+  for arg in "$@"; do
+    case "${arg}" in
+      -*) ;;
+      *) if [ -e "${arg}" ]; then DDEV_MODULE_DEVELOPER_ENV_PATH="${arg}"; break; fi ;;
+    esac
+  done
+}
+
+# Return 0 when the lines are due (see above).
+ddev_module_developer_env_due() {
+  [ -n "${DDEV_MODULE_DEVELOPER_ENV_PARTS:-}" ] && [ -t 2 ] \
+    && [ -z "${DDEV_MODULE_DEVELOPER_ENV_QUIET:-}" ] && [ -z "${DDEV_MODULE_DEVELOPER_BUILD:-}" ] \
+    && [ "${MODULE_DEVELOPER_ENV_WARNINGS:-1}" != "0" ]
+}
+
+# Print the environment lines for <parts> (php, core, db, phpcs) and the
+# code at <path>, as `checks` words them. Nothing when everything matches.
+#
+# Usage: ddev_module_developer_env_lines "<parts>" <path>
+ddev_module_developer_env_lines() {
+  local parts=" $1 " path="$2" yml root line with_db=0
+  yml="$(ddev_module_developer_find_ci_yml "${path}")"
+  ddev_module_developer_ci_versions_ensure "${yml}"
+  [[ ${parts} != *" db "* ]] || with_db=1
+  if [[ ${parts} == *" php "* || ${parts} == *" core "* || ${parts} == *" db "* ]]; then
+    while IFS= read -r line; do
+      case "${line}" in
+        "  ⚠  PHP "*) [[ ${parts} == *" php "* ]] || continue ;;
+        "  ⚠  Drupal core "*) [[ ${parts} == *" core "* ]] || continue ;;
+      esac
+      printf '%s\n' "${line}"
+    done < <(ddev_module_developer_env_warnings "${with_db}" 0 2>/dev/null)
+  fi
+  # PHP_CodeSniffer and Coder against the current build's, as `checks` does.
+  if [[ ${parts} == *" phpcs "* ]] && root="$(ddev_module_developer_module_root "${path}")"; then
+    # shellcheck source=variants.sh
+    source "${DDEV_MODULE_DEVELOPER_DIR}/lib/variants.sh"
+    yml="$(ddev_module_developer_find_ci_yml "${root}")"
+    ddev_module_developer_ci_versions_load "${yml}"
+    ddev_module_developer_variants_project "${root}"
+    line="$(ddev_module_developer_phpcs_versions_line 2>/dev/null)"
+    [ -z "${line}" ] || printf '%s\n' "${line}"
+  fi
+}
+
+# Print the declared lines on stderr when they are due, under the heading
+# `checks` uses. Nothing when everything matches.
+ddev_module_developer_env_report() {
+  ddev_module_developer_env_due || return 0
+  local lines=()
+  mapfile -t lines < <(ddev_module_developer_env_lines "${DDEV_MODULE_DEVELOPER_ENV_PARTS}" "${DDEV_MODULE_DEVELOPER_ENV_PATH}")
+  [ "${#lines[@]}" -gt 0 ] || return 0
+  {
+    printf "\n── %s ─────────────────────────────────────────────\n" "Environment vs CI"
+    printf '%s\n' "${lines[@]}"
+    case "${lines[*]}" in
+      *⚠*) printf "  Local results may differ from CI. MODULE_DEVELOPER_ENV_WARNINGS=0 hides this.\n" ;;
+    esac
+  } >&2
+}
+
+# Run <command> and exit with its exit code, after the declared lines when
+# they are due; otherwise exec it, as the commands always did.
+#
+# Usage: ddev_module_developer_exec <command> [<args>…]
+ddev_module_developer_exec() {
+  ddev_module_developer_env_due || exec "$@"
+  local rc=0
+  "$@" || rc=$?
+  ddev_module_developer_env_report
+  exit "${rc}"
+}
+
+# Exit with <rc>, after the declared lines when they are due.
+#
+# Usage: ddev_module_developer_exit <rc>
+ddev_module_developer_exit() {
+  local rc="$1"
+  ddev_module_developer_env_report
+  exit "${rc}"
+}
+
 # Translate path arguments into the build (after ddev_module_developer_drupal_root
 # found one). An existing path inside the live module root becomes the same
 # path in the build's module folder, whose entries link back to the live

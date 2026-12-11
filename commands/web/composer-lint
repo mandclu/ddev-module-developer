@@ -35,6 +35,9 @@ fi
 # build, Composer runs on the build's PHP with CI's COMPOSER_* variables, and
 # the module is the one the build was made from.
 ddev_module_developer_drupal_root || exit 1
+# PHP against CI's after a run from a terminal (see "Environment warnings
+# after a standalone run" in init.sh).
+ddev_module_developer_env_for "php" "$@"
 
 if [ -z "${COMPOSER_BIN}" ]; then
   echo "composer isn't on PATH in the web container." >&2
@@ -99,11 +102,13 @@ fi
 # 3. PHP syntax. The environment carries the build, if any.
 printf '── PHP lint ──\n'
 rc=0
-bash "${COMMANDS_DIR}/parallel-lint" "$@" || rc=$?
+# Its environment lines come once, at the end.
+DDEV_MODULE_DEVELOPER_ENV_QUIET=1 bash "${COMMANDS_DIR}/parallel-lint" "$@" || rc=$?
 [ "${rc}" -eq 0 ] || FAILED+=("parallel-lint (exit ${rc})")
 
 if [ "${#FAILED[@]}" -gt 0 ]; then
   echo ""
   printf 'composer-lint failed: %s\n' "$(printf '%s; ' "${FAILED[@]}" | sed 's/; $//')"
-  exit 1
+  ddev_module_developer_exit 1
 fi
+ddev_module_developer_exit 0

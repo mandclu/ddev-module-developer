@@ -87,4 +87,7 @@ OPTIONS=(-s)
 read -ra EXTRA <<< "$(ddev_module_developer_ci_tool_var "${CI_YML}" phpcs current _PHPCS_EXTRA)"
 [[ "${EXTRA[*],,}" =~ --report-width ]] || OPTIONS+=(--report-width=120)
 
-exec "${RUN[@]}" "${OPTIONS[@]}" "${EXTRA[@]}" "$@"
+# PHP and PHP_CodeSniffer/Coder against CI's after a run from a terminal
+# (see "Environment warnings after a standalone run" in init.sh).
+ddev_module_developer_env_for "php phpcs" "$@"
+ddev_module_developer_exec "${RUN[@]}" "${OPTIONS[@]}" "${EXTRA[@]}" "$@"

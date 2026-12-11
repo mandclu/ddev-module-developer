@@ -30,4 +30,7 @@ STANDARD="$(ddev_module_developer_phpcs_standard "$@")"
 OPTIONS=()
 [ -z "${STANDARD}" ] || OPTIONS+=(--standard="${STANDARD}")
 
-exec "${PHPCBF}" "${OPTIONS[@]}" "$@"
+# PHP and PHP_CodeSniffer/Coder against CI's after a run from a terminal
+# (see "Environment warnings after a standalone run" in init.sh).
+ddev_module_developer_env_for "php phpcs" "$@"
+ddev_module_developer_exec "${PHPCBF}" "${OPTIONS[@]}" "$@"

@@ -34,7 +34,7 @@ A flag always beats the variable for the run you pass it on. Settings in your `.
 | --- | --- | --- | --- | --- |
 | Bonus checks (PHP Mess Detector, PHP Compatibility) | `--bonus` | none | off | [Bonus checks](checks.md#bonus-checks) |
 | Strict mode: failures CI allows by default fail hard | `--strict`, `--no-strict` | `MODULE_DEVELOPER_STRICT` (`1` turns it on) | off | [Strict mode](checks.md#strict-mode) |
-| Environment warnings | `--env-warnings`, `--no-env-warnings` | `MODULE_DEVELOPER_ENV_WARNINGS` (`0` turns them off) | on | [Environment warnings](checks.md#environment-warnings) |
+| Environment warnings (`checks`, `checks-fixes`, and the tools run on their own from a terminal) | `--env-warnings`, `--no-env-warnings` (`checks`, `checks-fixes`) | `MODULE_DEVELOPER_ENV_WARNINGS` (`0` turns them off) | on | [Environment warnings](checks.md#environment-warnings) |
 | Run four checks against a CI-style current build | `--fresh-current`, `--no-fresh-current` | `MODULE_DEVELOPER_FRESH_CURRENT` (`1` turns it on) | off | [A fresh current build](checks.md#a-fresh-current-build---fresh-current) |
 | Which CI variants `ddev checks` runs | `--variants`, `--variants=a,b`, `--no-variants` | `MODULE_DEVELOPER_VARIANTS` (`1`, `0`, or a list such as `next-minor,max-php`) | `1`: the opted-in variants | [Variants in `ddev checks`](variants.md#variants-in-ddev-checks) |
 | What `ddev checks` does with stale builds | `--stale-builds=prompt\|rebuild\|use\|skip` | `MODULE_DEVELOPER_STALE_BUILDS` | `prompt` (`skip` without a terminal) | [Variants in `ddev checks`](variants.md#variants-in-ddev-checks) |

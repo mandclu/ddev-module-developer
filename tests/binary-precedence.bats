@@ -643,6 +643,7 @@ _runtests_shim() {
     printf '%s\n' '#!/usr/bin/env bash' 'echo RUNTESTS' 'echo \"PWD:\$(pwd)\"' 'echo \"ARGS:\$*\"' \
       'echo \"SYMFONY_DEPRECATIONS_HELPER:\${SYMFONY_DEPRECATIONS_HELPER-unset}\"' \
       'echo \"PHPUNIT_FAIL_ON_PHPUNIT_DEPRECATION:\${PHPUNIT_FAIL_ON_PHPUNIT_DEPRECATION-unset}\"' \
+      'echo \"PATH_PHP:\$(readlink \"\$(command -v php)\")\"' \
       'while [ \$# -gt 0 ]; do [ \"\$1\" != --url ] || url=\"\$2\"; shift; done' \
       'echo \"SERVED:\$(curl -s --max-time 5 \"\$url/\" 2>/dev/null)\"' \
       'exit \${SHIM_EXIT:-0}' > \$S/run-tests.sh
@@ -674,6 +675,8 @@ _module_tests_no_js() {
   # _CONCURRENCY_THREADS (8) capped at 4; the build's database and server.
   assert_line --regexp "^ARGS:--concurrency 4 --repeat 1 --sqlite sites/default/files/\.sqlite --dburl [^ ]+ --url http://web:[0-9]+/web --xml ${B}/web/sites/default/files/simpletest --keep-results --verbose --non-html --directory ${P}\$"
   assert_line "SERVED:SERVED_BY:php8.3 SCRIPT_NAME:/web/index.php"
+  # PHPUnit's '#!/usr/bin/env php' finds the build's PHP first.
+  assert_line --regexp "^PATH_PHP:/.*php8\.3\$"
   # Core up to 11.4: CI's default, so run-tests.sh adds no deprecation flags.
   assert_line "SYMFONY_DEPRECATIONS_HELPER:disabled"
   assert_line "PHPUNIT_FAIL_ON_PHPUNIT_DEPRECATION:0"

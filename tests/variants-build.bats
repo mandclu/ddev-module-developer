@@ -750,11 +750,13 @@ _dbs() {
   assert_output --partial "database variant_clean_module__current (SIMPLETEST_DB=mysql://db:db@db/variant_clean_module__current)"
   assert_output --regexp "Serving the build at http://web:[0-9]+/web with PHP's built-in server \(php[0-9.]+, 4 workers\)\."
   refute_output --partial "Not run against a build"
-  # Core itself may trigger deprecations (11.4's KernelTestBase does), which
-  # only fail a run on core 11.5 and later; none of the tests may fail, or
-  # error.
-  assert_output --regexp "OK \(3 tests, [0-9]+ assertions\)|Tests: 3, Assertions: [0-9]+, "
-  refute_output --regexp "(Failures|Errors): [0-9]+"
+  # Core's run-tests.sh runs them, as CI's job does, one process per class:
+  # each passes, without a deprecation or a non-zero exit code.
+  assert_output --partial "Running core's run-tests.sh"
+  local c
+  for c in Unit Kernel Functional; do
+    assert_line --regexp "ModuleDeveloper${c}Test +1 passed\$"
+  done
   # The Functional test's site was installed with a prefix and dropped; the
   # server's log is kept, with the test's requests in it (the built-in server
   # logs a connection, not its path, for what its router handles; the one
@@ -773,7 +775,9 @@ _dbs() {
   ddev mutagen sync >/dev/null 2>&1 || true
   run ddev exec "cd /var/www/html/${MODULE} && bash /var/www/html/.ddev/commands/web/variants run current phpunit"
   assert_failure
-  assert_output --regexp "Tests: 3, Assertions: [0-9]+, Failures: 3"
+  for c in Unit Kernel Functional; do
+    assert_line --regexp "ModuleDeveloper${c}Test +.*1 failed"
+  done
 
   # clean drops the database and its grant.
   run ddev exec "cd /var/www/html/${MODULE} && bash /var/www/html/.ddev/commands/web/variants clean current"

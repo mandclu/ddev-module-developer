@@ -1465,7 +1465,10 @@ exit code passes straight through. Nothing here builds.
   on a terminal] --keep-results --verbose --non-html RT_DIR
   $MD_PU_RUNTESTS RT_WHAT` (CI's order; `MD_PU_RUNTESTS` and
   `MD_PU_COPY_NOTE` from `ddev_module_developer_ci_phpunit_selection`),
-  through `_md_run_watched`. N is `_CONCURRENCY_THREADS`
+  through `_md_run_watched`, with `<build>/.module-developer/bin` (a
+  `php` link to `php${V}`) first on `PATH`: from 11.4 run-tests.sh starts
+  each class through PHPUnit's `#!/usr/bin/env php`, which would otherwise
+  be the container's default (found by the release test). N is `_CONCURRENCY_THREADS`
   (`ci_tool_var`) capped by `MODULE_DEVELOPER_RUNTESTS_CONCURRENCY`
   (default 4; Decisions: min(CI's, 4)); `PHP_CLI_SERVER_WORKERS` defaults
   to max(4, N). The `.sqlite` and `*.xml` results are removed first.

@@ -543,6 +543,13 @@ if [ -n "${DDEV_MODULE_DEVELOPER_BUILD}" ]; then
     read -ra RUNTESTS_EXTRA <<<"${MD_PU_RUNTESTS}"
     rm -f "${BUILD_WEB}/sites/default/files/.sqlite" "${BUILD_WEB}/sites/default/files/simpletest/"*.xml
     echo "Running core's run-tests.sh, as CI's phpunit job does (_PHPUNIT_CONCURRENT 1), with --concurrency ${CONCURRENCY} (${CI_SHOWN}; at most MODULE_DEVELOPER_RUNTESTS_CONCURRENCY, ${CAP})." >&2
+    # From core 11.4, run-tests.sh starts each test class's PHPUnit through
+    # vendor/phpunit/phpunit/phpunit's '#!/usr/bin/env php', so the first php
+    # on PATH runs the tests. CI's image has one; here it would be the
+    # container's default, so the build's PHP goes first.
+    PHP_LINKS="${DDEV_MODULE_DEVELOPER_BUILD}/.module-developer/bin"
+    mkdir -p "${PHP_LINKS}" && ln -sfn "${DDEV_MODULE_DEVELOPER_PHP_CMD}" "${PHP_LINKS}/php" || exit 1
+    export PATH="${PHP_LINKS}:${PATH}"
     _md_server_start || exit 1
     _md_run_watched "${DDEV_MODULE_DEVELOPER_PHP_CMD}" "${BUILD_WEB}/core/scripts/run-tests.sh" "${PHP_ARG[@]}" \
       --concurrency "${CONCURRENCY}" --repeat 1 --sqlite sites/default/files/.sqlite --dburl "${SIMPLETEST_DB}" \

@@ -44,7 +44,8 @@ A flag always beats the variable for the run you pass it on. Settings in your `.
 | The PHP those tools run on | none (`ddev variants run` sets it) | `MODULE_DEVELOPER_PHP` (`8.3`, or a command or path) | the build's PHP; for the site, the tool's own | [Running tools against a build](variants.md#running-tools-against-a-build) |
 | `ddev phpunit`'s `--display-all-issues` | none | `PHPUNIT_DISPLAY_ALL_ISSUES` (`0` turns it off) | on | [PHPUnit prerequisites](checks.md#phpunit-prerequisites) |
 | Your site's test URL, database and browser output | none | `SIMPLETEST_BASE_URL`, `SIMPLETEST_DB`, `BROWSERTEST_OUTPUT_DIRECTORY` | DDEV's URL, `mysql://db:db@db/db`, `web/sites/simpletest/browser_output` | [PHPUnit prerequisites](checks.md#phpunit-prerequisites) |
-| Requests a build's web server handles at once | none | `PHP_CLI_SERVER_WORKERS` | `4` | [The build's web server](variants.md#the-builds-web-server) |
+| Requests a build's web server handles at once | none | `PHP_CLI_SERVER_WORKERS` | `4`, or the `run-tests.sh` concurrency when that is higher | [The build's web server](variants.md#the-builds-web-server) |
+| Test classes `run-tests.sh` runs at once against a build | none | `MODULE_DEVELOPER_RUNTESTS_CONCURRENCY` (a whole number above 0) | `4` (CI's `_CONCURRENCY_THREADS` when that is lower) | [Running tools against a build](variants.md#running-tools-against-a-build) |
 
 `MODULE_DEVELOPER_STRICT` and `MODULE_DEVELOPER_FRESH_CURRENT` are on only when they are exactly `1`, and `MODULE_DEVELOPER_ENV_WARNINGS` is off only when it is exactly `0`. An unknown `--stale-builds` value exits 2; an unknown `MODULE_DEVELOPER_STALE_BUILDS` value is reported, and `prompt` is used.
 
@@ -73,7 +74,7 @@ These are the Drupal GitLab Templates' own variables, so setting one changes CI 
 | `_STYLELINT_EXTRA` | `stylelint` | |
 | `_CSPELL_WORDS`, `_CSPELL_FLAGWORDS`, `_CSPELL_MINWORDLENGTH`, `_CSPELL_IGNORE_PATHS`, `_CSPELL_IGNORE_STANDARD_FILES`, `_CSPELL_DICTIONARY`, `_CSPELL_EXTRA`, `_CSPELL_SHOW_PROGRESS` | `cspell` | [Accepting cspell words](#accepting-cspell-words-into-the-project-dictionary) |
 | `SYMFONY_DEPRECATIONS_HELPER`, `DRUPAL_DEPRECATION_FILTER_CONFIG`, `PHPUNIT_FAIL_ON_PHPUNIT_DEPRECATION` | `phpunit` | [PHPUnit prerequisites](checks.md#phpunit-prerequisites) |
-| `_PHPUNIT_TESTGROUPS` (default `--all`), `_PHPUNIT_CONCURRENT` (default `1`), `_PHPUNIT_EXTRA`, `_RUNTESTS_EXTRA` | `phpunit` | [Which tests PHPUnit runs](checks.md#which-tests-phpunit-runs) |
+| `_PHPUNIT_TESTGROUPS` (default `--all`), `_PHPUNIT_CONCURRENT` (default `1`), `_PHPUNIT_EXTRA`, `_RUNTESTS_EXTRA`, `_CONCURRENCY_THREADS` (default `8`; builds only, at most `MODULE_DEVELOPER_RUNTESTS_CONCURRENCY`) | `phpunit` | [Which tests PHPUnit runs](checks.md#which-tests-phpunit-runs) |
 
 **CI variants and builds:**
 

@@ -25,7 +25,7 @@ Two differences from CI's `stylelint` job are known, and kept:
 
 **PHPUnit**
 
-- CI's default `phpunit` job runs core's `run-tests.sh`. `ddev phpunit` runs PHPUnit with the same configuration and deprecation flags (see [PHPUnit prerequisites](checks.md#phpunit-prerequisites)), but not `run-tests.sh` itself, which:
+- CI's default `phpunit` job runs core's `run-tests.sh`. Against a build, so does the add-on (see [Running tools against a build](variants.md#running-tools-against-a-build)), except that it runs at most 4 test classes at a time by default where CI runs 8, which changes only how long a run takes. A build run with PHPUnit options or several paths, or with FunctionalJavascript tests and no WebDriver, runs the `phpunit` binary instead. On your site, `ddev phpunit` (and so `ddev checks`' site PHPUnit) always runs PHPUnit with the same configuration and deprecation flags (see [PHPUnit prerequisites](checks.md#phpunit-prerequisites)), but not `run-tests.sh` itself, which:
   - discovers the tests itself, and on Drupal 10 stops the whole run at a test class without an `@group` annotation;
   - takes `_RUNTESTS_EXTRA` options that have no PHPUnit equivalent here: `--module`, `--class`, `--file`, `--directory` and test names aren't applied, so tests they leave out in CI run locally (`--types` and `--suppress-deprecations` are; see [Which tests PHPUnit runs](checks.md#which-tests-phpunit-runs));
   - runs each test class in a process of its own, and reports per class;

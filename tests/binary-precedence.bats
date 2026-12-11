@@ -636,6 +636,103 @@ core-pattern"
   assert_output --partial "<testsuite name=\"module-developer\">"
 }
 
+# A run-tests.sh in <variant>'s build, which prints its arguments and the
+# environment CI's job sets, then exits with SHIM_EXIT.
+_runtests_shim() {
+  ddev exec "set -e; S=${FAKE_BUILD}/$1/web/core/scripts; mkdir -p \$S
+    printf '%s\n' '#!/usr/bin/env bash' 'echo RUNTESTS' 'echo \"PWD:\$(pwd)\"' 'echo \"ARGS:\$*\"' \
+      'echo \"SYMFONY_DEPRECATIONS_HELPER:\${SYMFONY_DEPRECATIONS_HELPER-unset}\"' \
+      'echo \"PHPUNIT_FAIL_ON_PHPUNIT_DEPRECATION:\${PHPUNIT_FAIL_ON_PHPUNIT_DEPRECATION-unset}\"' \
+      'while [ \$# -gt 0 ]; do [ \"\$1\" != --url ] || url=\"\$2\"; shift; done' \
+      'echo \"SERVED:\$(curl -s --max-time 5 \"\$url/\" 2>/dev/null)\"' \
+      'exit \${SHIM_EXIT:-0}' > \$S/run-tests.sh
+    chmod +x \$S/run-tests.sh"
+}
+
+# The module's tests, without FunctionalJavascript (the test project has no
+# WebDriver).
+_module_tests_no_js() {
+  local d
+  for d in tests/src/Unit tests/src/Kernel; do
+    mkdir -p "${FAKE_MODULE}/${d}"
+    printf '<?php\n' > "${FAKE_MODULE}/${d}/Some${d##*/}Test.php"
+  done
+  ddev mutagen sync >/dev/null 2>&1 || true
+}
+
+@test "build: run-tests.sh runs as CI's phpunit job runs it, for the module's folder, at most 4 at a time" {
+  _module_tests_no_js
+  fake_build current
+  _core_config current 11.4.14
+  _runtests_shim current
+  local B="${FAKE_BUILD}/current" P="${FAKE_BUILD}/current/${FAKE_MODULE}"
+  run in_container_run "${FAKE_MODULE}" "" variants run current phpunit
+  assert_success
+  assert_line "RUNTESTS"
+  assert_line "PWD:${B}"
+  # CI's arguments in CI's order: no --php from core 11.4; CI's
+  # _CONCURRENCY_THREADS (8) capped at 4; the build's database and server.
+  assert_line --regexp "^ARGS:--concurrency 4 --repeat 1 --sqlite sites/default/files/\.sqlite --dburl [^ ]+ --url http://web:[0-9]+/web --xml ${B}/web/sites/default/files/simpletest --keep-results --verbose --non-html --directory ${P}\$"
+  assert_line "SERVED:SERVED_BY:php8.3 SCRIPT_NAME:/web/index.php"
+  # Core up to 11.4: CI's default, so run-tests.sh adds no deprecation flags.
+  assert_line "SYMFONY_DEPRECATIONS_HELPER:disabled"
+  assert_line "PHPUNIT_FAIL_ON_PHPUNIT_DEPRECATION:0"
+  assert_output --partial "Running core's run-tests.sh, as CI's phpunit job does (_PHPUNIT_CONCURRENT 1), with --concurrency 4 (CI's _CONCURRENCY_THREADS is 8; at most MODULE_DEVELOPER_RUNTESTS_CONCURRENCY, 4)."
+  refute_line "BUILD_PHPUNIT"
+
+  # The exit code is run-tests.sh's.
+  run in_container_run "${FAKE_MODULE}" "SHIM_EXIT=2" variants run current phpunit
+  assert_failure 2
+
+  # Up to core 11.3: --php; groups without --directory (not --all), after
+  # _RUNTESTS_EXTRA; CI's concurrency when it is lower; the setting lowers it.
+  _core_config current 11.3.5
+  printf 'phpunit:\n  variables:\n    _PHPUNIT_TESTGROUPS: "a, b"\n    _RUNTESTS_EXTRA: "--types PHPUnit-Unit"\n    _CONCURRENCY_THREADS: "2"\n' > "${FAKE_MODULE}/.gitlab-ci.yml"
+  ddev mutagen sync >/dev/null 2>&1 || true
+  run in_container_run "${FAKE_MODULE}" "" variants run current phpunit
+  assert_success
+  assert_line --regexp "^ARGS:--php [^ ]*php8\.3 --concurrency 2 .* --non-html --types PHPUnit-Unit a,b\$"
+  run in_container_run "${FAKE_MODULE}" "MODULE_DEVELOPER_RUNTESTS_CONCURRENCY=1" variants run current phpunit
+  assert_line --regexp "^ARGS:--php [^ ]+ --concurrency 1 "
+  run in_container_run "${FAKE_MODULE}" "MODULE_DEVELOPER_RUNTESTS_CONCURRENCY=x" variants run current phpunit
+  assert_output --partial "MODULE_DEVELOPER_RUNTESTS_CONCURRENCY is 'x', not a whole number above 0; using 4."
+}
+
+@test "build: one file or directory runs run-tests.sh on it; PHPUnit options or two paths run the phpunit binary, with a note" {
+  _module_tests_no_js
+  fake_build current
+  _core_config current 11.4.14
+  _runtests_shim current
+  printf 'phpunit:\n  variables:\n    _PHPUNIT_TESTGROUPS: g\n' > "${FAKE_MODULE}/.gitlab-ci.yml"
+  ddev mutagen sync >/dev/null 2>&1 || true
+  local P="${FAKE_BUILD}/current/${FAKE_MODULE}"
+  run in_container_run "${FAKE_MODULE}" "" variants run current phpunit tests/src/Unit
+  assert_success
+  assert_line --regexp "^ARGS:.* --non-html --directory ${P}/tests/src/Unit\$"
+  assert_output --partial "CI's _PHPUNIT_TESTGROUPS (g) isn't passed to run-tests.sh: the arguments choose the tests (${P}/tests/src/Unit)."
+  run in_container_run "${FAKE_MODULE}" "" variants run current phpunit tests/src/Unit/SomeUnitTest.php
+  assert_line --regexp "^ARGS:.* --non-html --file ${P}/tests/src/Unit/SomeUnitTest.php\$"
+
+  run in_container_run "${FAKE_MODULE}" "" variants run current phpunit --filter testFoo
+  assert_success
+  assert_line "BUILD_PHPUNIT"
+  refute_line "RUNTESTS"
+  assert_output --partial "CI's phpunit job runs core's run-tests.sh (_PHPUNIT_CONCURRENT 1); the phpunit binary runs here instead, because the arguments are PHPUnit's (--filter)."
+  run in_container_run "${FAKE_MODULE}" "" variants run current phpunit tests/src/Unit tests/src/Kernel
+  assert_line "BUILD_PHPUNIT"
+  assert_output --partial "the phpunit binary runs here instead, because run-tests.sh takes one file or directory."
+
+  # FunctionalJavascript tests and no WebDriver: the binary, which leaves
+  # them out.
+  mkdir -p "${FAKE_MODULE}/tests/src/FunctionalJavascript"
+  printf '<?php\n' > "${FAKE_MODULE}/tests/src/FunctionalJavascript/SomeJsTest.php"
+  ddev mutagen sync >/dev/null 2>&1 || true
+  run in_container_run "${FAKE_MODULE}" "" variants run current phpunit
+  assert_line "BUILD_PHPUNIT"
+  assert_output --partial "the phpunit binary runs here instead, so that the FunctionalJavascript tests, which need a WebDriver, can be left out."
+  assert_output --partial "Not run against a build: 1 FunctionalJavascript test classes"
+}
+
 @test "build and site: an _PHPUNIT_EXTRA or _RUNTESTS_EXTRA for the wrong runner fails as CI's job does; _PHPUNIT_EXTRA is copied for run-tests.sh" {
   _module_tests
   fake_build current

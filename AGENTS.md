@@ -980,7 +980,7 @@ into a blank `_RUNTESTS_EXTRA` (both `sed`s, verbatim), `-` as empty, and
 CI's two wrong-runner checks (its regexes, verbatim), which return 1 with
 `MD_PU_ERROR` (the command exits 1, as the job does). `_PHPUNIT_TESTGROUPS`
 (spaces removed; not `--all` or blank) becomes `--group`. `0`:
-`_PHPUNIT_EXTRA` word-split. `1`: `_RUNTESTS_EXTRA` translated, from
+`_PHPUNIT_EXTRA` word-split. `1`: `_RUNTESTS_EXTRA` translated (for the site, and for build runs that use the binary; others run run-tests.sh itself with `MD_PU_RUNTESTS`, see "Running against a variant build"), from
 run-tests.sh's option list (core 11.4's
 `TestRunner/Configuration.php`): `--types` to the `tests/src/<dir>` names
 (`_MD_PU_TYPE_DIRS`, PhpUnitTestDiscovery's map; Unit-Component is
@@ -1439,7 +1439,32 @@ exit code passes straight through. Nothing here builds.
   Nothing outside the build is touched.
 - **phpunit** (`.phpunit-base-script`): `cd <build>`
   (CI's `$CI_PROJECT_DIR`, not the module folder, so a root `phpunit.xml` is
-  found), `php${V} <build>/vendor/bin/phpunit`, with CI's test selection
+  found). With `_PHPUNIT_CONCURRENT` 1, `_md_runtests_target` (Decisions:
+  run-tests.sh in builds only; one path maps to it, PHPUnit options don't)
+  picks **run-tests.sh** (`RT=1`) when the build has
+  `<web>/core/scripts/run-tests.sh` (fake builds don't, so they take the
+  binary silently), the arguments are exactly one existing path, and
+  `_md_split_tests 1 <path>` leaves no FunctionalJavascript class out
+  (`NOT_RUN`); each other case prints why on stderr. The module folder
+  (`realpath -s` of `_BUILD_PROJECT`) gets main.yml's `DIRECTORY_ARGUMENT`
+  (`--directory`, absolute: run-tests.sh `chdir`s into the web root; core
+  `^(11\.([4-9]|[1-3][0-9])|12)` or `--all`) as `RT_DIR` and `WHAT_TO_RUN`
+  (`MD_PU_TESTGROUPS` unless `--all`) as `RT_WHAT`; another directory
+  `--directory`, a file `--file`, without the groups (noted). Then
+  `_md_deprecations` (exports the variables; run-tests.sh adds the flags),
+  and `php${V} <web>/core/scripts/run-tests.sh [--php php${V}] (core
+  `^(8|9|10|11\.[0-3]\.)`) --concurrency N --repeat 1 --sqlite
+  sites/default/files/.sqlite --dburl $SIMPLETEST_DB --url
+  $SIMPLETEST_BASE_URL --xml <web>/sites/default/files/simpletest [--color
+  on a terminal] --keep-results --verbose --non-html RT_DIR
+  $MD_PU_RUNTESTS RT_WHAT` (CI's order; `MD_PU_RUNTESTS` and
+  `MD_PU_COPY_NOTE` from `ddev_module_developer_ci_phpunit_selection`),
+  through `_md_run_watched`. N is `_CONCURRENCY_THREADS`
+  (`ci_tool_var`) capped by `MODULE_DEVELOPER_RUNTESTS_CONCURRENCY`
+  (default 4; Decisions: min(CI's, 4)); `PHP_CLI_SERVER_WORKERS` defaults
+  to max(4, N). The `.sqlite` and `*.xml` results are removed first.
+  Verified on Smart Date (11.4.14 and 11.3.23 builds, every type, 20/20
+  classes). Otherwise `php${V} <build>/vendor/bin/phpunit`, with CI's test selection
   (see "CI's test selection" under "phpunit specifics"). With
   `_PHPUNIT_CONCURRENT: 0`, a module
   `phpunit.xml(.dist)` is linked at the build root, and PHPUnit `realpath()`s

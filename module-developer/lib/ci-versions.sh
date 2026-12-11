@@ -1048,6 +1048,11 @@ _MD_PU_ALL_TYPE_DIRS="Unit Kernel Functional FunctionalJavascript Build"
 #   MD_PU_TYPES       the tests/src/<directory> names --types keeps
 #   MD_PU_SUPPRESS    1 for run-tests.sh's --suppress-deprecations
 #   MD_PU_NOTES       lines for stderr: what was applied, and what wasn't
+#   MD_PU_TESTGROUPS  _PHPUNIT_TESTGROUPS with spaces removed (--all kept),
+#                     for run-tests.sh itself
+#   MD_PU_RUNTESTS    _RUNTESTS_EXTRA as CI passes it (after its copy from
+#                     _PHPUNIT_EXTRA; '-' as empty), for run-tests.sh itself
+#   MD_PU_COPY_NOTE   the note on that copy, or nothing
 # Returns 1, with MD_PU_ERROR set to CI's message, when CI's job would exit 1
 # because the variable for the runner it uses has the other one's options.
 # Needs ddev_module_developer_ci_versions_load.
@@ -1058,6 +1063,7 @@ ddev_module_developer_ci_phpunit_selection() {
   local phpunit_only runtests_only untranslated=() unknown=() types=() words dirs
   MD_PU_CONCURRENT=1 MD_PU_GROUP="" MD_PU_ARGS=() MD_PU_TYPES_SET=0 MD_PU_TYPES=""
   MD_PU_SUPPRESS=0 MD_PU_NOTES=() MD_PU_ERROR=""
+  MD_PU_TESTGROUPS="" MD_PU_RUNTESTS="" MD_PU_COPY_NOTE=""
 
   MD_PU_CONCURRENT="$(ddev_module_developer_ci_tool_var "${yml}" phpunit "${variant}" _PHPUNIT_CONCURRENT)"
   groups="$(ddev_module_developer_ci_tool_var "${yml}" phpunit "${variant}" _PHPUNIT_TESTGROUPS)"
@@ -1073,6 +1079,7 @@ ddev_module_developer_ci_phpunit_selection() {
   esac
   # CI removes every space, so "a, b" is "a,b"; --group splits on commas.
   groups="${groups// /}"
+  MD_PU_TESTGROUPS="${groups}"
   [ "${groups}" = "--all" ] || MD_PU_GROUP="${groups}"
 
   # main.yml's two lists, verbatim.
@@ -1088,9 +1095,11 @@ ddev_module_developer_ci_phpunit_selection() {
     runtests="$(echo ${extra} | sed -E "s/(-c|--configuration)[=[:space:]]+/--phpunit-configuration /gi")"
     # shellcheck disable=SC2086
     runtests="$(echo ${runtests} | sed -E "s/${phpunit_only}//gi")"
-    MD_PU_NOTES+=("_PHPUNIT_EXTRA is set but _PHPUNIT_CONCURRENT is 1 and _RUNTESTS_EXTRA is blank, so CI copies it to _RUNTESTS_EXTRA as '${runtests}' (set _RUNTESTS_EXTRA, or '-' for none, to stop it).")
+    MD_PU_COPY_NOTE="_PHPUNIT_EXTRA is set but _PHPUNIT_CONCURRENT is 1 and _RUNTESTS_EXTRA is blank, so CI copies it to _RUNTESTS_EXTRA as '${runtests}' (set _RUNTESTS_EXTRA, or '-' for none, to stop it)."
+    MD_PU_NOTES+=("${MD_PU_COPY_NOTE}")
   fi
   [ "${runtests}" != "-" ] || runtests=""
+  MD_PU_RUNTESTS="${runtests}"
 
   if [ -n "${extra}" ] && [ "${MD_PU_CONCURRENT}" = "0" ] && [[ ${extra} =~ ${runtests_only} ]]; then
     MD_PU_ERROR="_PHPUNIT_EXTRA ('${extra}') contains run-tests.sh option(s), not supported by the 'phpunit' binary. CI's phpunit job exits 1 here."

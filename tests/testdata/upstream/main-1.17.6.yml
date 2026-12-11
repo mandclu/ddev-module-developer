@@ -1,0 +1,51 @@
+# Fixture for the Drupal CMS tests of templates before 1.17.7: a trimmed copy
+# of includes/include.drupalci.main.yml from
+# https://git.drupalcode.org/project/gitlab_templates at tag 1.17.6, commit
+# 36d594cc8b6f87c47685cbcdd5e5629b07c795ab (December 2026), when the
+# 'Drupal CMS' job's steps came from a remote include of drupal_cms's
+# site-templates.ci.yml. Only the include list, the two browser services and
+# the 'Drupal CMS' job are kept (its anchors written out). main.yml is the
+# same file at 1.17.7.
+
+################
+# Secret detection
+################
+include:
+  - template: Jobs/Secret-Detection.gitlab-ci.yml
+  # The 'Drupal CMS' job definition is maintained in the drupal_cms project.
+  - remote: 'https://git.drupalcode.org/project/drupal_cms/-/raw/2.2.10/site-templates.ci.yml'
+
+.with-chrome-legacy: &with-chrome-legacy
+  name: $_CONFIG_DOCKERHUB_ROOT/$_TARGET_CHROMEDRIVER:$_TARGET_CHROMEDRIVER_TAG
+  alias: chrome
+  entrypoint:
+    - chromedriver
+    - '--no-sandbox'
+    - '--log-path=/tmp/chromedriver.log'
+    - '--verbose'
+    - '--allowed-ips='
+
+.with-chrome: &with-chrome
+  name: selenium/standalone-chrome:127.0
+  alias: selenium
+  variables:
+    JAVA_OPTS: '-Dwebdriver.chrome.logfile=/builds/chromedriver.log'
+    SE_NODE_OVERRIDE_MAX_SESSIONS: 'true'
+    SE_NODE_MAX_SESSIONS: '16'
+    SE_SESSION_RETRY_INTERVAL: '1'
+    SE_SESSION_REQUEST_TIMEOUT: '10'
+
+Drupal CMS:
+  stage: build
+  rules:
+    - if: '$OPT_IN_TEST_DRUPAL_CMS != "1"'
+      when: never
+    - if: $_AUTORUN_DRUPAL_CMS =~ $REGEX_ALL
+      when: always
+    - when: manual
+      allow_failure: true
+  variables:
+    SITE_TEMPLATE: $_DCMS_SITE_TEMPLATE_NAME
+    SITE_TEMPLATE_VERSION: $_DCMS_SITE_TEMPLATE_VERSION
+  script:
+    - !reference [.cms-site-template-base, script]

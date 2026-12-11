@@ -29,7 +29,7 @@
 # its builds are cache/<variant>/, beside cache/upstream/.
 #
 # What a build does mirrors `.composer-base` in includes/include.drupalci.main.yml
-# at the default-ref tag, commit 36d594cc8b6f87c47685cbcdd5e5629b07c795ab
+# at the default-ref tag 1.17.7, commit 293f46e0
 # (December 2026), with these local differences:
 #   - The module's files aren't copied into the build root. Each top-level
 #     entry is a relative symlink back to the live source, except the paths
@@ -658,7 +658,7 @@ _mdv_cleanup() {
 #
 # Usage: ddev_module_developer_variant_build <root> <variant> [<force>]
 ddev_module_developer_variant_build() {
-  local root="$1" variant="$2" force="${3:-0}" block="" note="" rc fd step err line
+  local root="$1" variant="$2" force="${3:-0}" block="" block_step="preflight" block_fields='{}' note="" rc fd step err line extra
   MDV_VARIANT="${variant}"
   MDV_STARTED_AT="$(date +%s)"
   ddev_module_developer_variants_project "${root}"
@@ -688,12 +688,21 @@ ddev_module_developer_variant_build() {
     "CORE_PHP_MAX equals"*) note="CI doesn't run this variant: ${MDV_ROW_REASON}" ;;
   esac
   if [ "${variant}" = "drupal-cms" ]; then
-    # The job needs a composer.json with name and type; site-templates.ci.yml
-    # is only checked against the copy mirrored here, never required.
+    # The job needs a composer.json with name and type. The drupal_cms file
+    # it takes its steps from is only checked against the copy mirrored
+    # here, never required, except that CI's job fails when its
+    # ci/site-templates-ci-test.sh isn't at DCMS_SOURCE (curl's 404 is
+    # ignored, then `chmod +x` fails): a step of the job, not the preflight.
     [ -n "${block}" ] || block="$(_mdv_dcms_package_problem "${root}")"
     if [ -z "${block}" ]; then
       ddev_module_developer_ci_versions_dcms >/dev/null 2>&1 || true
       note="$(ddev_module_developer_ci_versions_dcms_note)"
+      if [ "${DDEV_MODULE_DEVELOPER_DCMS_STATUS}" = "missing" ]; then
+        block="${note}: ${DDEV_MODULE_DEVELOPER_DCMS_NOTE}"
+        block_step="curl ${DDEV_MODULE_DEVELOPER_DCMS_FILE}"
+        block_fields="$(jq -n --arg r "${DDEV_MODULE_DEVELOPER_DCMS_REF}" --arg f "${DDEV_MODULE_DEVELOPER_DCMS_FILE}" \
+          '{drupal_cms_ref: $r, drupal_cms_file: $f}')"
+      fi
     fi
   elif [ -z "${block}" ] && ! ddev_module_developer_ci_versions_scripts; then
     block="the upstream build scripts are unavailable: ${DDEV_MODULE_DEVELOPER_SCRIPTS_NOTE}"
@@ -705,7 +714,8 @@ ddev_module_developer_variant_build() {
     # Record the failure, unless that would hide an existing build.
     if [ ! -f "${MDV_META}/stamp.json" ] || [ "$(jq -r '.status' "${MDV_META}/stamp.json" 2>/dev/null)" != "built" ]; then
       _mdv_rm_build "${MDV_DIR}"
-      _mdv_write_stamp "${MDV_DIR}" failed "$(jq -n --arg e "${block}" '{error: $e, failed_step: "preflight"}')"
+      _mdv_write_stamp "${MDV_DIR}" failed "$(jq -n --arg e "${block}" --arg s "${block_step}" --argjson f "${block_fields}" \
+        '{error: $e, failed_step: $s} + $f')"
     else
       echo "The existing build is left as it was." >&2
     fi
@@ -739,7 +749,7 @@ ddev_module_developer_variant_build() {
     # CI's job has no terminal, so Composer never asks.
     MDV_ENV+=(COMPOSER_NO_INTERACTION=1)
     echo "  CI's 'Drupal CMS' job: site template ${MDV_ROW_TEMPLATE}:${MDV_ROW_TEMPLATE_VERSION}, PHP ${MDV_ROW_PHP} ($(command -v "${MDV_PHP_BIN}"))"
-    echo "  Steps of drupal_cms's site-templates.ci.yml ${_MD_DCMS_MIRRORED_REF}; the templates include drupal_cms ${DDEV_MODULE_DEVELOPER_DCMS_REF:-?} (${DDEV_MODULE_DEVELOPER_DCMS_STATUS:-unknown})"
+    echo "  Steps of drupal_cms's ci/site-templates-ci-test.sh ${_MD_DCMS_MIRRORED_REF} (the same as its site-templates.ci.yml ${_MD_DCMS_MIRRORED_INCLUDE_REF}); $(_mdv_dcms_source_line)"
   else
     echo "  Drupal core ${MDV_ROW_CORE}, PHP ${MDV_ROW_PHP} ($(command -v "${MDV_PHP_BIN}")), stability ${MDV_ROW_STABILITY}"
     if [ "${DDEV_MODULE_DEVELOPER_FILES_REPO}@${DDEV_MODULE_DEVELOPER_FILES_REF}" = "${DDEV_MODULE_DEVELOPER_TEMPLATES_REPO}@${DDEV_MODULE_DEVELOPER_TEMPLATES_REF}" ]; then
@@ -791,7 +801,12 @@ ddev_module_developer_variant_build() {
   [ -n "${err}" ] || err="failed at: ${step:-unknown step}"
   line="${err}"
   [ "${#line}" -le 200 ] || line="${line:0:197}..."
-  _mdv_write_stamp "${MDV_DIR}" failed "$(jq -n --arg e "${line}" --arg s "${step}" '{error: $e, failed_step: $s}')"
+  extra='{}'
+  # A drupal-cms build records the drupal_cms file it checked, failed or not.
+  [ "${variant}" != "drupal-cms" ] || extra="$(jq -n --arg r "${DDEV_MODULE_DEVELOPER_DCMS_REF}" \
+    --arg f "${DDEV_MODULE_DEVELOPER_DCMS_FILE}" '{drupal_cms_ref: $r, drupal_cms_file: $f}')"
+  _mdv_write_stamp "${MDV_DIR}" failed "$(jq -n --arg e "${line}" --arg s "${step}" --argjson x "${extra}" \
+    '{error: $e, failed_step: $s} + $x')"
   _mdv_cleanup
   exec {fd}>&-
   echo "" >&2
@@ -1047,6 +1062,8 @@ _mdv_failed_hint() {
       printf " See \"A variant needs a PHP version the web container doesn't have\" in TROUBLESHOOTING.md." ;;
     *"composer.json"*"CI's Drupal CMS job needs"*)
       printf " See \"The drupal-cms build is refused: no name or type\" in TROUBLESHOOTING.md." ;;
+    *"has no ci/site-templates-ci-test.sh"*)
+      printf " See \"The drupal-cms build fails: drupal_cms has no ci/site-templates-ci-test.sh\" in TROUBLESHOOTING.md." ;;
   esac
 }
 
@@ -1226,7 +1243,7 @@ ddev_module_developer_variant_phpunit_var() {
 }
 
 # CI's browser for FunctionalJavascript tests: main.yml's .test-variables
-# (read at default-ref commit 36d594cc) define both values, and
+# (read at default-ref commit 293f46e0) define both values, and
 # .phpunit-webdriver-variables uses the legacy one for core up to 11.0, the
 # default one otherwise, only when MINK_DRIVER_ARGS_WEBDRIVER is blank. The
 # URLs are CI's service hosts; locally the WebDriver's URL replaces them.
@@ -1256,7 +1273,7 @@ ddev_module_developer_variant_webdriver_args() {
 
 # Print the browser service CI's <variant> phpunit job (current for the
 # site's) sends FunctionalJavascript tests to, for <core>, as one
-# "<kind><TAB><value>" line. main.yml (read at default-ref commit 36d594cc)
+# "<kind><TAB><value>" line. main.yml (read at default-ref commit 293f46e0)
 # starts two services, .with-chrome (selenium/standalone-chrome:<tag>, alias
 # selenium) and .with-chrome-legacy (a chromedriver image, alias chrome); the
 # URL in the job's MINK_DRIVER_ARGS_WEBDRIVER (see
@@ -1502,7 +1519,7 @@ ddev_module_developer_variant_db_drop_all() {
 # ---------------------------------------------------------------------------
 #
 # CI's `phpstan (next major)` and `phpunit (next major)` jobs start with
-# `.amend-core-requirements-next-major` (main.yml @ 36d594cc): every
+# `.amend-core-requirements-next-major` (main.yml @ 293f46e0): every
 # *.info.yml under $DRUPAL_PROJECT_FOLDER (`find -L`) gets
 #   sed -i "/\^$DRUPAL_NEXT_MAJOR/! s/\(core_version_requirement\)\(.*\)/\1: \^$DRUPAL_NEXT_MAJOR/"
 # In a build those files are links to the live module, or are reached through
@@ -1625,7 +1642,7 @@ ddev_module_developer_variant_amend_next_major() {
 }
 
 # CI's `phpunit (next major)` job then runs
-# `.amend-dependents-core-compatibility-next-major` (main.yml @ 36d594cc):
+# `.amend-dependents-core-compatibility-next-major` (main.yml @ 293f46e0):
 # when _LENIENT_ALLOW_LIST is set and _PHPUNIT_LENIENT_COMPATIBILITY is "1",
 # the same expression is applied, from the web root, to
 #   find . -regextype egrep -iregex ".*/($PATTERN)[a-z_]*\.info\.yml" | grep -v '/tests/'
@@ -1702,14 +1719,21 @@ ddev_module_developer_variant_amend_restore() {
 # The Drupal CMS job: `ddev variants build drupal-cms` and `run drupal-cms`
 # ---------------------------------------------------------------------------
 #
-# CI's `Drupal CMS` job (main.yml @ 36d594cc) runs `.cms-site-template-base`
-# from drupal_cms's site-templates.ci.yml, which main.yml includes at a
-# pinned drupal_cms tag. Its steps are mirrored here as read at tag 2.2.10
-# (_MD_DCMS_MIRRORED_REF); ddev_module_developer_ci_versions_dcms_note says
-# when the file main.yml includes now differs. The job is one script; here
+# CI's `Drupal CMS` job (main.yml @ 293f46e0, 1.17.7) resolves DCMS_SOURCE
+# with get-dcms-tag.php and sources drupal_cms's ci/site-templates-ci-test.sh
+# at that ref; before 1.17.7 it ran `.cms-site-template-base` from drupal_cms's
+# site-templates.ci.yml, which main.yml included at a pinned tag (see
+# ddev_module_developer_ci_versions_dcms). The two have the same steps, in the
+# same order. They are mirrored here as read in ci/site-templates-ci-test.sh
+# at tag 2.3.0 (_MD_DCMS_MIRRORED_REF) and site-templates.ci.yml at tag
+# 2.2.10 (_MD_DCMS_MIRRORED_INCLUDE_REF); ddev_module_developer_ci_versions_dcms_note
+# says when the file CI would use now differs. The ref is recorded in the
+# stamp, not compared: the steps don't use it. The job is one script; here
 # it is split in two:
 #
 #   build (`ddev variants build drupal-cms`): the composer steps.
+#     (curl ci/site-templates-ci-test.sh at DCMS_SOURCE: a 404 fails the
+#     build, as CI's job then fails at `chmod +x`)
 #     test -f composer.json
 #     mv ./* $PACKAGE_DIR                    the module's top-level entries,
 #                                            dotfiles left out, linked into
@@ -1773,8 +1797,29 @@ _mdv_dcms_composer_vars() {
   _mdv_composer_vars drupal-cms
 }
 
+# Print, for the build's header, which drupal_cms file CI's job would take
+# its steps from (after ddev_module_developer_ci_versions_dcms), e.g.
+# "CI's job would source drupal_cms 2.3.0's ci/site-templates-ci-test.sh
+# (CMS_STABLE ~2.0; downloaded)".
+_mdv_dcms_source_line() {
+  local ref="${DDEV_MODULE_DEVELOPER_DCMS_REF:-?}" status="${DDEV_MODULE_DEVELOPER_DCMS_STATUS:-unknown}"
+  case "${DDEV_MODULE_DEVELOPER_DCMS_KIND}" in
+    script)
+      case "${ref}" in
+        "~"*) printf "CI's job would source %s from the drupal_cms release %s resolves to (not resolved here; see the note)" \
+                "${DDEV_MODULE_DEVELOPER_DCMS_FILE}" "${DDEV_MODULE_DEVELOPER_DCMS_FROM}" ;;
+        *) printf "CI's job would source drupal_cms %s's %s (%s; %s)" "${ref}" "${DDEV_MODULE_DEVELOPER_DCMS_FILE}" \
+             "${DDEV_MODULE_DEVELOPER_DCMS_FROM}" "${status}" ;;
+      esac ;;
+    include)
+      printf "the templates include drupal_cms %s's site-templates.ci.yml (%s)" "${ref}" "${status}" ;;
+    *) printf "CI's job steps: %s" "${status}" ;;
+  esac
+}
+
 # Print the drupal-cms build's inputs for the module at <root> as a JSON
-# object (see _mdv_inputs).
+# object (see _mdv_inputs). The drupal_cms ref (DCMS_SOURCE) isn't one: the
+# steps don't use it.
 _mdv_dcms_inputs() {
   local root="$1" version
   version="$(ddev_module_developer_ci_versions_var drupal-cms SITE_TEMPLATE_VERSION)"
@@ -1806,16 +1851,26 @@ _mdv_dcms_stale_reasons() {
 
 # Print why the failed drupal-cms build at <dir> (of the module at <root>)
 # is worth trying again: what changed in its inputs since the attempt, and
-# its age past MODULE_DEVELOPER_DEV_BUILD_MAX_AGE. Nothing when neither, or
-# when the build didn't fail in one of CI's steps.
+# its age past MODULE_DEVELOPER_DEV_BUILD_MAX_AGE; for a build that failed
+# because drupal_cms had no ci/site-templates-ci-test.sh at DCMS_SOURCE, also
+# a DCMS_SOURCE that resolves differently now (from the cache). Nothing when
+# none, or when the build didn't fail in one of CI's steps.
 #
 # Usage: ddev_module_developer_dcms_failed_changes <root> <dir>
 ddev_module_developer_dcms_failed_changes() {
-  local root="$1" stamp="$2/.module-developer/stamp.json" inputs reasons age
+  local root="$1" stamp="$2/.module-developer/stamp.json" inputs reasons age step old
   [ "$(jq -r '.status // ""' "${stamp}" 2>/dev/null)" = "failed" ] || return 0
-  case "$(jq -r '.failed_step // ""' "${stamp}" 2>/dev/null)" in "" | preflight | interrupted) return 0 ;; esac
+  step="$(jq -r '.failed_step // ""' "${stamp}" 2>/dev/null)"
+  case "${step}" in "" | preflight | interrupted) return 0 ;; esac
   inputs="$(jq -c '.inputs' "${stamp}" 2>/dev/null)"
   reasons="$(_mdv_dcms_stale_reasons "${inputs}" "$(_mdv_dcms_inputs "${root}")" 2>/dev/null)"
+  if [ "${step}" = "curl ci/site-templates-ci-test.sh" ]; then
+    old="$(jq -r '.drupal_cms_ref // ""' "${stamp}" 2>/dev/null)"
+    ddev_module_developer_ci_versions_dcms 1 >/dev/null 2>&1 || true
+    if [ -n "${DDEV_MODULE_DEVELOPER_DCMS_REF}" ] && [ "${DDEV_MODULE_DEVELOPER_DCMS_REF}" != "${old}" ]; then
+      reasons="${reasons:+${reasons}; }DCMS_SOURCE ${old:--} → ${DDEV_MODULE_DEVELOPER_DCMS_REF}"
+    fi
+  fi
   age="$(_mdv_dev_age_reason <(jq '. + {built_at: .started_at}' "${stamp}" 2>/dev/null))"
   [ -z "${age}" ] || reasons="${reasons:+${reasons}; }${age}"
   printf '%s' "${reasons}"
@@ -1884,7 +1939,8 @@ _mdv_dcms_build_steps() {
 }
 
 # Record a successful drupal-cms build (from ddev_module_developer_variant_build,
-# which holds the lock), with <note> from the site-templates.ci.yml check.
+# which holds the lock), with <note> from the drupal_cms file check. The
+# stamp records the drupal_cms ref, file and sha256 checked (not inputs).
 _mdv_dcms_built() {
   local note="$1" installed template ext type
   installed="$(sed -n 's/^installed_core=//p' "${MDV_META}/result")"
@@ -1893,9 +1949,11 @@ _mdv_dcms_built() {
   type="$(sed -n 's/^package_type=//p' "${MDV_META}/result")"
   _mdv_write_stamp "${MDV_DIR}" built "$(jq -n --arg i "${installed}" --arg t "${template}" --arg e "${ext}" \
     --arg y "${type}" --arg r "${DDEV_MODULE_DEVELOPER_DCMS_REF}" --arg s "${DDEV_MODULE_DEVELOPER_DCMS_SHA}" \
+    --arg f "${DDEV_MODULE_DEVELOPER_DCMS_FILE}" --arg from "${DDEV_MODULE_DEVELOPER_DCMS_FROM}" \
     --arg p "$(command -v "${MDV_PHP_BIN}")" --argjson now "$(date +%s)" \
     '{installed_core: $i, installed_template: $t, extension: $e, package_type: $y,
-      drupal_cms_ref: $r, site_templates_sha: $s, php_binary: $p, built_at: $now}')"
+      drupal_cms_ref: $r, drupal_cms_file: $f, drupal_cms_from: $from, site_templates_sha: $s,
+      php_binary: $p, built_at: $now}')"
   _mdv_cleanup
   echo ""
   echo "Built drupal-cms for ${MDV_PROJECT_NAME}: ${MDV_ROW_TEMPLATE} ${template}, Drupal ${installed}, PHP ${MDV_ROW_PHP}."

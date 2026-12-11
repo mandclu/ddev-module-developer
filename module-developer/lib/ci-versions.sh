@@ -26,14 +26,14 @@
 # jobs in includes/include.drupalci.main.yml (job names, which variable each
 # job sets, the rules that suppress a variant, and which variants have a
 # phpstan and a phpunit job), as read at the default-ref
-# tag, commit 36d594cc8b6f87c47685cbcdd5e5629b07c795ab (December 2026).
+# tag 1.17.7, commit 293f46e0 (December 2026).
 
 # Mount point of the project-scoped builds volume
 # (docker-compose.module-developer.yaml). Overridable for testing.
 : "${DDEV_MODULE_DEVELOPER_DATA_DIR:=/var/lib/module-developer}"
 
 # ---------------------------------------------------------------------------
-# Upstream job shapes (includes/include.drupalci.main.yml @ 36d594cc)
+# Upstream job shapes (includes/include.drupalci.main.yml @ 293f46e0)
 # ---------------------------------------------------------------------------
 
 # Variant names, in the order main.yml defines the composer jobs.
@@ -103,18 +103,27 @@ _md_template_job_vars() {
   printf '%s\t%s\n' IGNORE_PROJECT_DRUPAL_CORE_VERSION 1 COMPOSER_NO_INTERACTION 1
 }
 
-# The `Drupal CMS` job (main.yml @ 36d594cc): not a composer variant but one
-# standalone job, whose script is `.cms-site-template-base` from a remote
-# include of drupal_cms's site-templates.ci.yml. Its rules: never unless
+# The `Drupal CMS` job (main.yml @ 293f46e0, 1.17.7): not a composer variant
+# but one standalone job. From 1.17.7 its script runs the templates'
+# scripts/get-dcms-tag.php to choose DCMS_SOURCE (_DRUPAL_CMS_TAG, else
+# CMS_STABLE; a `~` value becomes the latest stable Drupal CMS release that
+# matches it) and sources drupal_cms's ci/site-templates-ci-test.sh at that
+# ref. Templates before 1.17.7 (36d594cc and earlier) instead include
+# drupal_cms's site-templates.ci.yml at a pinned tag and run its
+# `.cms-site-template-base`. Its rules (both): never unless
 # OPT_IN_TEST_DRUPAL_CMS is "1"; `when: always` when _AUTORUN_DRUPAL_CMS
 # matches; else `when: manual, allow_failure: true`. No SKIP_* variable, no
 # CORE_* check, the default image (PHP_VERSION, so _TARGET_PHP).
 _MD_DCMS_JOB="Drupal CMS"
-# The site-templates.ci.yml whose steps variants.sh mirrors: drupal_cms tag
-# 2.2.10, the ref main.yml pinned at 36d594cc, and its sha256. A different
-# file upstream is reported, not followed.
-_MD_DCMS_MIRRORED_REF="2.2.10"
-_MD_DCMS_MIRRORED_SHA="7938a16803069f59b96b90d1b3658b021da30f93f148ed882138a7c2ef3aa198"
+# The drupal_cms files whose steps variants.sh mirrors, and their sha256:
+# ci/site-templates-ci-test.sh at tag 2.3.0 (what 1.17.7 resolves to on
+# 2026-12-11) and site-templates.ci.yml at tag 2.2.10 (what main.yml
+# included at 36d594cc). Both have the same steps in the same order. A
+# different file upstream is reported, not followed.
+_MD_DCMS_MIRRORED_REF="2.3.0"
+_MD_DCMS_MIRRORED_SHA="2936de94ffac016718dc91ad5fb79c5b2df7eaf56b79eac54b1518c4aae92b82"
+_MD_DCMS_MIRRORED_INCLUDE_REF="2.2.10"
+_MD_DCMS_MIRRORED_INCLUDE_SHA="7938a16803069f59b96b90d1b3658b021da30f93f148ed882138a7c2ef3aa198"
 
 # main.yml's own global `variables:` that the composer jobs inherit.
 _md_template_global_vars() {
@@ -708,6 +717,18 @@ ddev_module_developer_ci_versions_load() {
   done < <(ddev_module_developer_ci_job_vars "${file}" "${_MD_DCMS_JOB}")
 }
 
+# Whether <variant>'s opt-in is upstream's default: the project's
+# .gitlab-ci.yml sets its OPT_IN_TEST_* variable neither at the top level nor
+# on the variant's own job (call after ddev_module_developer_ci_versions_load).
+#
+# Usage: ddev_module_developer_ci_versions_opt_in_is_default <variant>
+ddev_module_developer_ci_versions_opt_in_is_default() {
+  local name="${_MD_VARIANT_OPT_IN[$1]:-}"
+  [ "$1" != "drupal-cms" ] || name="OPT_IN_TEST_DRUPAL_CMS"
+  [ -n "${name}" ] || return 1
+  [ -z "${_MD_PROJECT_VARS["|${name}"]+x}" ] && [ -z "${_MD_PROJECT_VARS["$1|${name}"]+x}" ]
+}
+
 # Print one row per variant, tab-separated:
 #
 #   name  job  opted_in  core  php  stability  skip_reason
@@ -807,134 +828,369 @@ ddev_module_developer_ci_versions_dcms_row() {
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' drupal-cms "${_MD_DCMS_JOB}" "${opt}" "${template}" "${version}" "${php}" "${reason}"
 }
 
-# downloaded | cached | offline-cache | unavailable | absent (main.yml has no
-# drupal_cms include)
+# downloaded | cached | offline-cache | unavailable | missing (no
+# ci/site-templates-ci-test.sh at DCMS_SOURCE: HTTP 404, so CI's job fails) |
+# absent (main.yml gets the job's steps in neither way)
 DDEV_MODULE_DEVELOPER_DCMS_STATUS=""
 DDEV_MODULE_DEVELOPER_DCMS_NOTE=""
-# The include's URL and its drupal_cms ref, and the downloaded file's sha256.
+# How the templates get the job's steps: "script" (get-dcms-tag.php and
+# ci/site-templates-ci-test.sh, 1.17.7 and later), "include" (drupal_cms's
+# site-templates.ci.yml, before), "none", or "" (unknown).
+DDEV_MODULE_DEVELOPER_DCMS_KIND=""
+# The drupal_cms file checked (ci/site-templates-ci-test.sh or
+# site-templates.ci.yml), its URL, its drupal_cms ref (DCMS_SOURCE as
+# resolved, or the include's tag) and the downloaded file's sha256.
+DDEV_MODULE_DEVELOPER_DCMS_FILE=""
 DDEV_MODULE_DEVELOPER_DCMS_URL=""
 DDEV_MODULE_DEVELOPER_DCMS_REF=""
 DDEV_MODULE_DEVELOPER_DCMS_SHA=""
+# "script" only: the variable DCMS_SOURCE came from and its value
+# ("CMS_STABLE ~2.0", "_DRUPAL_CMS_TAG 2.3.0"), and why it couldn't be
+# resolved to a release, when it couldn't.
+DDEV_MODULE_DEVELOPER_DCMS_FROM=""
+DDEV_MODULE_DEVELOPER_DCMS_RESOLVE_NOTE=""
 
-# Print the cache directory for the Drupal CMS job's upstream file.
+# Print the cache directory for what the templates' main.yml says about the
+# Drupal CMS job (per templates ref).
 _md_dcms_cache_dir() {
   printf '%s/drupal-cms' "$(_md_cache_dir)"
 }
 
-# Set DDEV_MODULE_DEVELOPER_DCMS_URL / _REF / _SHA from <dir>'s include-url
-# and site-templates.ci.yml.
-_md_dcms_read() {
-  local dir="$1"
-  DDEV_MODULE_DEVELOPER_DCMS_URL="$(cat "${dir}/include-url" 2>/dev/null)"
-  DDEV_MODULE_DEVELOPER_DCMS_REF=""
-  [[ "${DDEV_MODULE_DEVELOPER_DCMS_URL}" =~ /-/raw/([^/]+)/site-templates\.ci\.yml$ ]] \
-    && DDEV_MODULE_DEVELOPER_DCMS_REF="${BASH_REMATCH[1]}"
-  DDEV_MODULE_DEVELOPER_DCMS_SHA=""
-  [ ! -s "${dir}/site-templates.ci.yml" ] || DDEV_MODULE_DEVELOPER_DCMS_SHA="$(sha256sum "${dir}/site-templates.ci.yml" | cut -d' ' -f1)"
+# Fetch <url> into the cache file <file> (its fetch time in <file>.fetched-at):
+# the cached copy while it is fresh (MODULE_DEVELOPER_UPSTREAM_CACHE_TTL),
+# else a download, else (offline) the cached copy whatever its age. With
+# <cache-only> 1, the cached copy whatever its age and never a download. A
+# download that <check> (a command given the file) rejects is not used.
+# Sets _MD_FETCH_STATUS (cached, downloaded, offline-cache, missing: HTTP 404
+# or no such file, with nothing cached; unavailable), _MD_FETCH_ERR and
+# _MD_FETCH_FILE, the file to read. When the cache can't be written that is
+# a temp file, also in _MD_FETCH_TMP, which the caller removes. Returns 1
+# when there is no file.
+#
+# Usage: _md_fetch_cached <url> <file> [<cache-only>] [<check>]
+_md_fetch_cached() {
+  local url="$1" file="$2" cache_only="${3:-0}" check="${4:-}" now ttl fetched tmp err rc=0
+  _MD_FETCH_STATUS="" _MD_FETCH_ERR="" _MD_FETCH_FILE="" _MD_FETCH_TMP=""
+  now="$(date +%s)"
+  ttl="$(_md_cache_ttl_seconds)"
+  if [ -s "${file}" ]; then
+    fetched="$(cat "${file}.fetched-at" 2>/dev/null)"
+    [[ "${fetched}" =~ ^[0-9]+$ ]] || fetched=0
+    if [ "${cache_only}" = "1" ] || { [ "${ttl}" -gt 0 ] && [ $(( now - fetched )) -lt "${ttl}" ]; }; then
+      _MD_FETCH_STATUS="cached" _MD_FETCH_FILE="${file}"
+      return 0
+    fi
+  fi
+  if [ "${cache_only}" = "1" ]; then
+    _MD_FETCH_STATUS="unavailable" _MD_FETCH_ERR="${url} isn't cached"
+    return 1
+  fi
+  tmp="$(mktemp)"
+  err="$(curl -fsSL --connect-timeout "${DDEV_MODULE_DEVELOPER_CONNECT_TIMEOUT:-5}" \
+    --max-time "${DDEV_MODULE_DEVELOPER_MAX_TIME:-30}" -o "${tmp}" "${url}" 2>&1)" || rc=$?
+  if [ "${rc}" -eq 0 ] && [ -n "${check}" ] && ! "${check}" "${tmp}"; then
+    rc=-1
+    err="${url} isn't a usable ${url##*/}"
+  fi
+  if [ "${rc}" -eq 0 ]; then
+    _MD_FETCH_STATUS="downloaded"
+    if mkdir -p "$(dirname "${file}")" 2>/dev/null && cp "${tmp}" "${file}" 2>/dev/null \
+        && echo "${now}" > "${file}.fetched-at" 2>/dev/null; then
+      rm -f "${tmp}"
+      _MD_FETCH_FILE="${file}"
+    else
+      _MD_FETCH_FILE="${tmp}" _MD_FETCH_TMP="${tmp}"
+      _MD_FETCH_ERR="not cached: ${DDEV_MODULE_DEVELOPER_DATA_DIR} isn't writable (see TROUBLESHOOTING.md)"
+    fi
+    return 0
+  fi
+  rm -f "${tmp}"
+  [ "${rc}" -eq -1 ] || err="could not download ${url}: ${err##*curl: }"
+  _MD_FETCH_ERR="${err}"
+  if [ -s "${file}" ]; then
+    _MD_FETCH_STATUS="offline-cache" _MD_FETCH_FILE="${file}"
+    return 0
+  fi
+  _MD_FETCH_STATUS="unavailable"
+  # curl's 22 is an HTTP error (the code is in its message); 37, a file://
+  # URL with no such file.
+  if { [ "${rc}" -eq 22 ] && [[ "${err}" == *" 404"* ]]; } || [ "${rc}" -eq 37 ]; then
+    _MD_FETCH_STATUS="missing"
+  fi
+  return 1
 }
 
-# Download main.yml for the resolved templates ref into <dir>, find its
-# remote include of drupal_cms's site-templates.ci.yml and download that.
-# Prints the error and returns 1 on failure; returns 2 when main.yml has no
-# such include. MODULE_DEVELOPER_TEMPLATES_BASE_URL (test-only) replaces
-# https://git.drupalcode.org in the include's URL too.
+# Rewrite a https://git.drupalcode.org URL for
+# MODULE_DEVELOPER_TEMPLATES_BASE_URL (test-only).
+_md_dcms_base_url() {
+  local base="${MODULE_DEVELOPER_TEMPLATES_BASE_URL:-https://git.drupalcode.org}"
+  printf '%s' "${base%/}${1#https://git.drupalcode.org}"
+}
+
+# Read what <dir> (see _md_dcms_download) says: DDEV_MODULE_DEVELOPER_DCMS_KIND
+# and, for "include", _URL / _REF / _FILE / _SHA; for "script",
+# _MD_DCMS_SCRIPT_URL, the job's curl URL with $DCMS_SOURCE in it.
+_md_dcms_read() {
+  local dir="$1"
+  DDEV_MODULE_DEVELOPER_DCMS_KIND="$(cat "${dir}/kind" 2>/dev/null)"
+  _MD_DCMS_SCRIPT_URL=""
+  case "${DDEV_MODULE_DEVELOPER_DCMS_KIND}" in
+    include)
+      DDEV_MODULE_DEVELOPER_DCMS_FILE="site-templates.ci.yml"
+      DDEV_MODULE_DEVELOPER_DCMS_URL="$(cat "${dir}/include-url" 2>/dev/null)"
+      [[ "${DDEV_MODULE_DEVELOPER_DCMS_URL}" =~ /-/raw/([^/]+)/site-templates\.ci\.yml$ ]] \
+        && DDEV_MODULE_DEVELOPER_DCMS_REF="${BASH_REMATCH[1]}"
+      [ ! -s "${dir}/site-templates.ci.yml" ] \
+        || DDEV_MODULE_DEVELOPER_DCMS_SHA="$(sha256sum "${dir}/site-templates.ci.yml" | cut -d' ' -f1)"
+      ;;
+    script) _MD_DCMS_SCRIPT_URL="$(cat "${dir}/script-url" 2>/dev/null)" ;;
+  esac
+}
+
+# Download main.yml for the resolved templates ref into <dir> and record in
+# <dir>/kind how its `Drupal CMS` job gets its steps:
+#   - "include": a remote include of drupal_cms's site-templates.ci.yml
+#     (before 1.17.7), whose URL goes to <dir>/include-url and which is
+#     downloaded to <dir>/site-templates.ci.yml;
+#   - "script": the job's script runs get-dcms-tag.php and curls drupal_cms's
+#     ci/site-templates-ci-test.sh (1.17.7 and later); that URL, with
+#     $DCMS_SOURCE in it, goes to <dir>/script-url;
+#   - "none": neither.
+# Prints the error and returns 1 on failure.
 _md_dcms_download() {
-  local dir="$1" url base err
+  local dir="$1" url script err
   _md_download_file "includes/include.drupalci.main.yml" "${dir}/main.yml" || return 1
   url="$(yq -r '.include[]? | select(has("remote")) | .remote' "${dir}/main.yml" 2>/dev/null \
     | grep -E '/drupal_cms/-/raw/[^/]+/site-templates\.ci\.yml$' | head -n 1)"
-  if [ -z "${url}" ]; then
-    rm -f "${dir}/main.yml"
-    return 2
-  fi
-  printf '%s' "${url}" > "${dir}/include-url"
-  base="${MODULE_DEVELOPER_TEMPLATES_BASE_URL:-https://git.drupalcode.org}"
-  url="${base%/}${url#https://git.drupalcode.org}"
-  if ! err="$(curl -fsSL --connect-timeout "${DDEV_MODULE_DEVELOPER_CONNECT_TIMEOUT:-5}" \
-      --max-time "${DDEV_MODULE_DEVELOPER_MAX_TIME:-30}" -o "${dir}/site-templates.ci.yml" "${url}" 2>&1)"; then
-    printf 'could not download %s: %s' "${url}" "${err##*curl: }"
-    return 1
-  fi
+  script="$(yq -r '.["Drupal CMS"].script' "${dir}/main.yml" 2>/dev/null)"
   rm -f "${dir}/main.yml"
+  if [ -n "${url}" ]; then
+    printf '%s' "${url}" > "${dir}/include-url"
+    if ! err="$(curl -fsSL --connect-timeout "${DDEV_MODULE_DEVELOPER_CONNECT_TIMEOUT:-5}" \
+        --max-time "${DDEV_MODULE_DEVELOPER_MAX_TIME:-30}" -o "${dir}/site-templates.ci.yml" "$(_md_dcms_base_url "${url}")" 2>&1)"; then
+      printf 'could not download %s: %s' "$(_md_dcms_base_url "${url}")" "${err##*curl: }"
+      return 1
+    fi
+    echo include > "${dir}/kind"
+    return 0
+  fi
+  url="$(grep -oE 'https://[^ "]+/ci/site-templates-ci-test\.sh' <<< "${script}" | head -n 1)"
+  if [ -n "${url}" ] && grep -q 'get-dcms-tag\.php' <<< "${script}"; then
+    printf '%s' "${url}" > "${dir}/script-url"
+    echo script > "${dir}/kind"
+    return 0
+  fi
+  echo none > "${dir}/kind"
 }
 
-# Find the drupal_cms site-templates.ci.yml main.yml includes for the
-# resolved templates ref (call after ddev_module_developer_ci_versions_load),
-# with the same cache, TTL and offline fallback as the variable files. Sets
-# DDEV_MODULE_DEVELOPER_DCMS_STATUS / _NOTE / _URL / _REF / _SHA. With
-# <cache-only> 1, never downloads (the status is then "cached" or
-# "unavailable"). Returns 1 when nothing is known.
-#
-# Usage: ddev_module_developer_ci_versions_dcms [<cache-only>]
-ddev_module_developer_ci_versions_dcms() {
-  local cache_only="${1:-0}" cache now ttl fetched="" tmp err rc complete=""
+# What the templates' main.yml says (see _md_dcms_download), with the same
+# cache, TTL and offline fallback as the variable files; <cache-only> 1 never
+# downloads. Sets DDEV_MODULE_DEVELOPER_DCMS_KIND (see _md_dcms_read) and
+# _STATUS and _NOTE (used as they are for "include"). Returns 1 when nothing
+# is known.
+_md_dcms_templates() {
+  local cache_only="$1" cache now ttl fetched="" tmp err rc=0 complete=""
   cache="$(_md_dcms_cache_dir)"
   now="$(date +%s)"
   ttl="$(_md_cache_ttl_seconds)"
-  DDEV_MODULE_DEVELOPER_DCMS_NOTE=""
-  DDEV_MODULE_DEVELOPER_DCMS_URL="" DDEV_MODULE_DEVELOPER_DCMS_REF="" DDEV_MODULE_DEVELOPER_DCMS_SHA=""
-
-  if [ -s "${cache}/fetched-at" ]; then
+  # A cache without `kind` is from an older version of the add-on.
+  if [ -s "${cache}/fetched-at" ] && [ -s "${cache}/kind" ]; then
     complete=1
     fetched="$(cat "${cache}/fetched-at" 2>/dev/null)"
     [[ "${fetched}" =~ ^[0-9]+$ ]] || fetched=0
   fi
   if [ -n "${complete}" ] && { [ "${cache_only}" = "1" ] || { [ "${ttl}" -gt 0 ] && [ $(( now - fetched )) -lt "${ttl}" ]; }; }; then
     _md_dcms_read "${cache}"
-    if [ -n "${DDEV_MODULE_DEVELOPER_DCMS_URL}" ]; then DDEV_MODULE_DEVELOPER_DCMS_STATUS="cached"; else DDEV_MODULE_DEVELOPER_DCMS_STATUS="absent"; fi
+    DDEV_MODULE_DEVELOPER_DCMS_STATUS="cached"
     return 0
   fi
   if [ "${cache_only}" = "1" ]; then
-    DDEV_MODULE_DEVELOPER_DCMS_STATUS="unavailable"
     return 1
   fi
 
   tmp="$(mktemp -d)"
-  rc=0
   err="$(_md_dcms_download "${tmp}")" || rc=$?
-  if [ "${rc}" -ne 1 ]; then
-    # Cache the result, an absent include too (as an empty include-url).
-    [ "${rc}" -eq 0 ] || : > "${tmp}/include-url"
-    if mkdir -p "${cache}" 2>/dev/null && rm -f "${cache}/site-templates.ci.yml" \
+  if [ "${rc}" -eq 0 ]; then
+    if mkdir -p "${cache}" 2>/dev/null \
+        && rm -f "${cache:?}/kind" "${cache:?}/include-url" "${cache:?}/script-url" "${cache:?}/site-templates.ci.yml" \
         && cp "${tmp}"/* "${cache}/" 2>/dev/null && echo "${now}" > "${cache}/fetched-at" 2>/dev/null; then
       _md_dcms_read "${cache}"
     else
       DDEV_MODULE_DEVELOPER_DCMS_NOTE="not cached: ${DDEV_MODULE_DEVELOPER_DATA_DIR} isn't writable (see TROUBLESHOOTING.md)"
       _md_dcms_read "${tmp}"
     fi
-    rm -rf "${tmp}"
-    if [ "${rc}" -eq 0 ]; then DDEV_MODULE_DEVELOPER_DCMS_STATUS="downloaded"; else DDEV_MODULE_DEVELOPER_DCMS_STATUS="absent"; fi
+    rm -rf "${tmp:?}"
+    DDEV_MODULE_DEVELOPER_DCMS_STATUS="downloaded"
     return 0
   fi
-  rm -rf "${tmp}"
-
+  rm -rf "${tmp:?}"
   DDEV_MODULE_DEVELOPER_DCMS_NOTE="${err}"
   if [ -n "${complete}" ]; then
     _md_dcms_read "${cache}"
     DDEV_MODULE_DEVELOPER_DCMS_STATUS="offline-cache"
-    [ -n "${DDEV_MODULE_DEVELOPER_DCMS_URL}" ] || DDEV_MODULE_DEVELOPER_DCMS_STATUS="absent"
     return 0
   fi
-  DDEV_MODULE_DEVELOPER_DCMS_STATUS="unavailable"
   return 1
 }
 
+# Whether <file> looks like a release history from updates.drupal.org.
+_md_dcms_releases_ok() {
+  grep -q '<releases>' "$1" && grep -q '<supported_branches>' "$1"
+}
+
+# Resolve DCMS_SOURCE as the job's get-dcms-tag.php does, by running that
+# script (from the templates' scripts/assets ref, as CI's
+# get-file-via-curl.sh fetches it) on the container's php: _DRUPAL_CMS_TAG
+# as the job sees it, else CMS_STABLE; a `~` value becomes the latest stable
+# supported release that matches it, from the release history at its
+# CMS_RELEASES_ENDPOINT, else stays as it is. The release history is fetched
+# here (cache, TTL, offline fallback, timeouts) and the script is pointed at
+# that copy, so it never goes to the network itself.
+# MODULE_DEVELOPER_CMS_RELEASES_URL (test-only; may be file://) replaces the
+# endpoint. Sets DDEV_MODULE_DEVELOPER_DCMS_REF, _FROM and _RESOLVE_NOTE.
+# Returns 1 when the result is a `~` value no release could be looked up for.
+_md_dcms_resolve() {
+  local cache_only="$1" tag stable source script="" tmp endpoint url xml=/nonexistent out cache
+  tag="$(ddev_module_developer_ci_versions_var drupal-cms _DRUPAL_CMS_TAG)"
+  stable="$(ddev_module_developer_ci_versions_var drupal-cms CMS_STABLE)"
+  if [ -n "${tag}" ]; then
+    source="${tag}" DDEV_MODULE_DEVELOPER_DCMS_FROM="_DRUPAL_CMS_TAG ${tag}"
+  else
+    source="${stable}" DDEV_MODULE_DEVELOPER_DCMS_FROM="CMS_STABLE ${stable:-(blank)}"
+  fi
+  DDEV_MODULE_DEVELOPER_DCMS_REF="${source}"
+  _MD_FETCH_TMP=""
+  tmp="$(mktemp -d)"
+  if [ "${cache_only}" = "1" ]; then
+    cache="$(_md_files_cache_dir)/scripts/get-dcms-tag.php"
+    [ ! -s "${cache}" ] || cp "${cache}" "${tmp}/get-dcms-tag.php"
+  else
+    ddev_module_developer_ci_file scripts/get-dcms-tag.php "${tmp}/get-dcms-tag.php" 2>/dev/null || true
+  fi
+  if [ -s "${tmp}/get-dcms-tag.php" ]; then
+    script="${tmp}/get-dcms-tag.php"
+  elif [ "${source:0:1}" = "~" ]; then
+    DDEV_MODULE_DEVELOPER_DCMS_RESOLVE_NOTE="the templates' scripts/get-dcms-tag.php is unavailable"
+  fi
+  if [ -n "${script}" ] && [ "${source:0:1}" = "~" ]; then
+    endpoint="$(sed -n "s/^const CMS_RELEASES_ENDPOINT = '\([^']*\)';\$/\1/p" "${script}")"
+    url="${MODULE_DEVELOPER_CMS_RELEASES_URL:-${endpoint}}"
+    if [ -z "${endpoint}" ]; then
+      DDEV_MODULE_DEVELOPER_DCMS_RESOLVE_NOTE="get-dcms-tag.php has no CMS_RELEASES_ENDPOINT this add-on knows how to point at its cache"
+      script=""
+    elif _md_fetch_cached "${url}" "${DDEV_MODULE_DEVELOPER_DATA_DIR}/cache/upstream/drupal-cms-releases/${url//[^A-Za-z0-9._-]/_}.xml" \
+        "${cache_only}" _md_dcms_releases_ok; then
+      xml="${_MD_FETCH_FILE}"
+    else
+      DDEV_MODULE_DEVELOPER_DCMS_RESOLVE_NOTE="the Drupal CMS releases are unavailable: ${_MD_FETCH_ERR}"
+      script=""
+    fi
+  fi
+  if [ -n "${script}" ]; then
+    # The one line changed: the endpoint, to the copy fetched above.
+    sed -i "s|^const CMS_RELEASES_ENDPOINT = '[^']*';\$|const CMS_RELEASES_ENDPOINT = '${xml//|/\\|}';|" "${script}"
+    (cd "${tmp}" && env -u SCRIPT_VERBOSE CMS_STABLE="${stable}" _DRUPAL_CMS_TAG="${tag}" \
+      php get-dcms-tag.php >/dev/null 2>&1)
+    out="$(head -n 1 "${tmp}/get_dcms_tag_output.txt" 2>/dev/null)"
+    [ -z "${out}" ] || DDEV_MODULE_DEVELOPER_DCMS_REF="${out}"
+  fi
+  [ -z "${_MD_FETCH_TMP}" ] || rm -f "${_MD_FETCH_TMP}"
+  rm -rf "${tmp:?}"
+  if [ "${DDEV_MODULE_DEVELOPER_DCMS_REF:0:1}" = "~" ] && [ -n "${DDEV_MODULE_DEVELOPER_DCMS_RESOLVE_NOTE}" ]; then
+    return 1
+  fi
+  return 0
+}
+
+# Find the drupal_cms file the templates' `Drupal CMS` job takes its steps
+# from, for the resolved templates ref (call after
+# ddev_module_developer_ci_versions_load): from 1.17.7,
+# ci/site-templates-ci-test.sh at DCMS_SOURCE (see _md_dcms_resolve); before,
+# the site-templates.ci.yml main.yml includes. Each has the same cache, TTL
+# and offline fallback as the variable files. Sets
+# DDEV_MODULE_DEVELOPER_DCMS_STATUS / _NOTE / _KIND / _FILE / _URL / _REF /
+# _SHA / _FROM / _RESOLVE_NOTE. With <cache-only> 1, never downloads (the
+# status is then "cached" or "unavailable"). Returns 1 when nothing is known.
+#
+# Usage: ddev_module_developer_ci_versions_dcms [<cache-only>]
+ddev_module_developer_ci_versions_dcms() {
+  local cache_only="${1:-0}" repo path
+  DDEV_MODULE_DEVELOPER_DCMS_STATUS="" DDEV_MODULE_DEVELOPER_DCMS_NOTE="" DDEV_MODULE_DEVELOPER_DCMS_KIND=""
+  DDEV_MODULE_DEVELOPER_DCMS_FILE="" DDEV_MODULE_DEVELOPER_DCMS_URL="" DDEV_MODULE_DEVELOPER_DCMS_REF=""
+  DDEV_MODULE_DEVELOPER_DCMS_SHA="" DDEV_MODULE_DEVELOPER_DCMS_FROM="" DDEV_MODULE_DEVELOPER_DCMS_RESOLVE_NOTE=""
+
+  if ! _md_dcms_templates "${cache_only}"; then
+    DDEV_MODULE_DEVELOPER_DCMS_STATUS="unavailable"
+    return 1
+  fi
+  case "${DDEV_MODULE_DEVELOPER_DCMS_KIND}" in
+    include) return 0 ;;
+    script) ;;
+    *) DDEV_MODULE_DEVELOPER_DCMS_STATUS="absent"; return 0 ;;
+  esac
+
+  DDEV_MODULE_DEVELOPER_DCMS_FILE="ci/site-templates-ci-test.sh"
+  if ! _md_dcms_resolve "${cache_only}"; then
+    DDEV_MODULE_DEVELOPER_DCMS_STATUS="unavailable"
+    return 0
+  fi
+  DDEV_MODULE_DEVELOPER_DCMS_URL="${_MD_DCMS_SCRIPT_URL//\$\{DCMS_SOURCE\}/${DDEV_MODULE_DEVELOPER_DCMS_REF}}"
+  DDEV_MODULE_DEVELOPER_DCMS_URL="${DDEV_MODULE_DEVELOPER_DCMS_URL//\$DCMS_SOURCE/${DDEV_MODULE_DEVELOPER_DCMS_REF}}"
+  repo="project/drupal_cms" path="${DDEV_MODULE_DEVELOPER_DCMS_FILE}"
+  if [[ "${DDEV_MODULE_DEVELOPER_DCMS_URL}" =~ ^https://[^/]+/(.+)/-/raw/[^/]+/(.+)$ ]]; then
+    repo="${BASH_REMATCH[1]}" path="${BASH_REMATCH[2]}"
+  fi
+  DDEV_MODULE_DEVELOPER_DCMS_FILE="${path}"
+  _md_fetch_cached "$(_md_dcms_base_url "${DDEV_MODULE_DEVELOPER_DCMS_URL}")" \
+    "$(_md_cache_key_dir "${repo}" "${DDEV_MODULE_DEVELOPER_DCMS_REF}")/${path}" "${cache_only}"
+  DDEV_MODULE_DEVELOPER_DCMS_STATUS="${_MD_FETCH_STATUS}"
+  DDEV_MODULE_DEVELOPER_DCMS_NOTE="${_MD_FETCH_ERR:-${DDEV_MODULE_DEVELOPER_DCMS_NOTE}}"
+  if [ -n "${_MD_FETCH_FILE}" ]; then
+    DDEV_MODULE_DEVELOPER_DCMS_SHA="$(sha256sum "${_MD_FETCH_FILE}" | cut -d' ' -f1)"
+    [ -z "${_MD_FETCH_TMP}" ] || rm -f "${_MD_FETCH_TMP}"
+  fi
+  return 0
+}
+
+# Print "drupal_cms <ref>" for the file ddev_module_developer_ci_versions_dcms
+# found, or nothing when its ref isn't known (or is a `~` value that wasn't
+# resolved).
+ddev_module_developer_ci_versions_dcms_label() {
+  case "${DDEV_MODULE_DEVELOPER_DCMS_REF}" in
+    "" | "~"*) ;;
+    *) printf 'drupal_cms %s' "${DDEV_MODULE_DEVELOPER_DCMS_REF}" ;;
+  esac
+}
+
 # Print a note when what ddev_module_developer_ci_versions_dcms found differs
-# from the site-templates.ci.yml this add-on mirrors, or can't be checked;
-# nothing when it matches.
+# from the copy this add-on mirrors, or can't be checked; nothing when it
+# matches.
 ddev_module_developer_ci_versions_dcms_note() {
+  local mref="${_MD_DCMS_MIRRORED_REF}" msha="${_MD_DCMS_MIRRORED_SHA}" mfile="ci/site-templates-ci-test.sh"
+  if [ "${DDEV_MODULE_DEVELOPER_DCMS_KIND}" = "include" ]; then
+    mref="${_MD_DCMS_MIRRORED_INCLUDE_REF}" msha="${_MD_DCMS_MIRRORED_INCLUDE_SHA}" mfile="site-templates.ci.yml"
+  fi
   case "${DDEV_MODULE_DEVELOPER_DCMS_STATUS}" in
     absent)
-      printf "the templates at %s include no drupal_cms site-templates.ci.yml; this add-on follows its %s copy" \
-        "${DDEV_MODULE_DEVELOPER_TEMPLATES_REF}" "${_MD_DCMS_MIRRORED_REF}"
+      printf "the templates at %s take the Drupal CMS job's steps from neither drupal_cms's ci/site-templates-ci-test.sh nor its site-templates.ci.yml; this add-on follows its %s %s" \
+        "${DDEV_MODULE_DEVELOPER_TEMPLATES_REF}" "${mfile}" "${mref}"
+      ;;
+    missing)
+      printf "drupal_cms %s has no %s (from %s), so CI's job fails" \
+        "${DDEV_MODULE_DEVELOPER_DCMS_REF}" "${DDEV_MODULE_DEVELOPER_DCMS_FILE}" "${DDEV_MODULE_DEVELOPER_DCMS_FROM}"
       ;;
     unavailable | "")
-      printf "site-templates.ci.yml couldn't be checked against the %s copy this add-on follows" "${_MD_DCMS_MIRRORED_REF}"
+      if [ -n "${DDEV_MODULE_DEVELOPER_DCMS_RESOLVE_NOTE}" ]; then
+        printf "the Drupal CMS release for %s couldn't be resolved (%s), so %s couldn't be checked against the %s copy this add-on follows" \
+          "${DDEV_MODULE_DEVELOPER_DCMS_FROM}" "${DDEV_MODULE_DEVELOPER_DCMS_RESOLVE_NOTE}" "${mfile}" "${mref}"
+      else
+        printf "drupal_cms's %s couldn't be checked against the %s copy this add-on follows" "${mfile}" "${mref}"
+      fi
       ;;
     *)
-      if [ -n "${DDEV_MODULE_DEVELOPER_DCMS_SHA}" ] && [ "${DDEV_MODULE_DEVELOPER_DCMS_SHA}" != "${_MD_DCMS_MIRRORED_SHA}" ]; then
-        printf 'site-templates.ci.yml at drupal_cms %s differs from the %s copy this add-on follows; results may differ from CI' \
-          "${DDEV_MODULE_DEVELOPER_DCMS_REF:-?}" "${_MD_DCMS_MIRRORED_REF}"
+      if [ -n "${DDEV_MODULE_DEVELOPER_DCMS_SHA}" ] && [ "${DDEV_MODULE_DEVELOPER_DCMS_SHA}" != "${msha}" ]; then
+        printf '%s at drupal_cms %s differs from the %s copy this add-on follows; results may differ from CI' \
+          "${DDEV_MODULE_DEVELOPER_DCMS_FILE}" "${DDEV_MODULE_DEVELOPER_DCMS_REF:-?}" "${mref}"
       fi
       ;;
   esac
@@ -1036,7 +1292,7 @@ _MD_PU_ALL_TYPE_DIRS="Unit Kernel Functional FunctionalJavascript Build"
 # and runs its tests, from _PHPUNIT_CONCURRENT, _PHPUNIT_TESTGROUPS,
 # _PHPUNIT_EXTRA and _RUNTESTS_EXTRA as that job sees them
 # (ddev_module_developer_ci_tool_var), mirroring main.yml's
-# .phpunit-check-extra-variable and .phpunit-base-script (read at 36d594cc).
+# .phpunit-check-extra-variable and .phpunit-base-script (read at 293f46e0).
 # Sets:
 #   MD_PU_CONCURRENT  "0" (CI runs the phpunit binary) or "1" (run-tests.sh;
 #                     any other value too, with a note)

@@ -322,7 +322,8 @@ echo ""
 
 # The Drupal CMS job's row, in the shape of ddev_module_developer_ci_versions_rows:
 # no core constraint (CI installs the latest drupal/recommended-project) and
-# the site template in the note, with the site-templates.ci.yml check.
+# the site template and drupal_cms release (DCMS_SOURCE) in the note, with
+# the check of the drupal_cms file CI's job takes its steps from.
 _dcms_list_row() {
   local name job opted template version php reason dcms_note
   IFS=$'\t' read -r name job opted template version php reason < <(ddev_module_developer_ci_versions_dcms_row)
@@ -331,9 +332,12 @@ _dcms_list_row() {
     *) ddev_module_developer_ci_versions_dcms >/dev/null 2>&1 || true ;;
   esac
   dcms_note="site template ${template}:${version}"
+  [ -z "$(ddev_module_developer_ci_versions_dcms_label)" ] || dcms_note+=", $(ddev_module_developer_ci_versions_dcms_label)"
   [ -z "${reason}" ] || dcms_note="${reason}; ${dcms_note}"
   case "${DDEV_MODULE_DEVELOPER_DCMS_STATUS}" in
-    unavailable) ;;
+    # Nothing to check is said elsewhere, except a release that couldn't
+    # be resolved.
+    unavailable) [ -z "${DDEV_MODULE_DEVELOPER_DCMS_RESOLVE_NOTE}" ] || dcms_note+="; $(ddev_module_developer_ci_versions_dcms_note)" ;;
     *) reason="$(ddev_module_developer_ci_versions_dcms_note)"; [ -z "${reason}" ] || dcms_note+="; ${reason}" ;;
   esac
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "${name}" "${job}" "${opted}" "-" "${php}" "-" "${dcms_note}"

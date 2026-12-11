@@ -346,7 +346,7 @@ key reaches it), and `<strict>` `0` keeps `--strict` from applying (the
 Decisions: variant results are unaffected by it); a given `<strict>` makes
 the source `variant-default`, whose ⚠ line doesn't mention `--strict`. An
 empty `<VAR>` skips step 1. Variant phpunit jobs go through
-`_variant_phpunit_allow <job> <variant>` (main.yml @ 36d594cc):
+`_variant_phpunit_allow <job> <variant>` (main.yml @ 293f46e0):
 `phpunit (max PHP version)`, `(next minor)` and `(next major)` set
 `allow_failure: true` themselves, so `_allow_failure <job> "" 1 0 "" 0`
 (no parent: `phpunit:`'s key doesn't reach them); `(previous minor)` and
@@ -496,25 +496,30 @@ network costs about 2s at most. A cached run adds about 0.15s.
   phpunit lines.
 - **Drupal CMS.** When `ddev_module_developer_ci_versions_dcms_row`'s
   opted field is `1`, or `--variants=drupal-cms`, one more entry (tool
-  `drupal-cms`, label `Drupal CMS · <template basename> <version> · PHP
-  <V>`, note from the row's reason) is appended; `_variant_runs_tool`
+  `drupal-cms`, label `Drupal CMS · [drupal_cms <ref> · ]<template
+  basename> <version> · PHP <V>`, note from the row's reason) is
+  appended; `_dcms_entry_label`, right after `_variant_builds`, adds the
+  ref the build's stamp recorded (`drupal_cms_ref`, built or failed; not
+  an unresolved `~`), so a never-built job has none; `_variant_runs_tool`
   accepts it, so it is in the prompt. `_variant_jobs drupal-cms` runs right
   after `_variant_jobs phpunit` (the last line), gated by
   `VARIANT_PHPUNIT_GATE`, and `_dcms_job` runs `run_check "Drupal CMS
-  (<template> <installed template> · Drupal <core> · PHP <V>)<suffix>"
+  ([drupal_cms <stamp's drupal_cms_ref> · ]<template> <installed template>
+  · Drupal <core> · PHP <V>)<suffix>"
   "$(_dcms_allow)" variants run drupal-cms "${TARGET}"`. `_dcms_allow`
   (Decisions: an MR pipeline): `_AUTORUN_DRUPAL_CMS` `all` or `*mr` →
   `_allow_failure "Drupal CMS" "" 0 0 "" 0` (the job-level key, else 0);
   otherwise `1:manual <value>` (`.make-job-manual`'s `allow_failure:
   true`, which no key beats), shown as `(warning — allowed to fail: CI's
   job is manual, _AUTORUN_DRUPAL_CMS is "none")`. No variable or
-  `--strict` applies. A `failed` build whose `failed_step` is a Composer
-  step (not empty, `preflight` or `interrupted`; `_dcms_failed_counts`) is
-  the job failing: `_dcms_failed_line` records it through `_record_result`
+  `--strict` applies. A `failed` build whose `failed_step` is one of
+  the job's steps (a Composer step, or `curl ci/site-templates-ci-test.sh`;
+  not empty, `preflight` or `interrupted`; `_dcms_failed_counts`) is the
+  job failing: `_dcms_failed_line` records it through `_record_result`
   with `_dcms_allow` (gated too); a preflight failure is a `-` line.
   `_variant_builds` makes such a failed build `stale` when
-  `ddev_module_developer_dcms_failed_changes` reports input changes or age
-  (`the last build failed; …`, Decisions: stale once inputs change), keeping
+  `ddev_module_developer_dcms_failed_changes` reports input changes, age
+  or (for the curl step) a new `DCMS_SOURCE` (`the last build failed; …`, Decisions: stale once inputs change), keeping
   the error in `VARIANT_FAILED_ERROR`, so `u` reports the recorded failure,
   `s` gives `-` and a rebuild clears it. `run_check`'s recording half is
   `_record_result <label> <allow> <rc> [<why>]`, shared with these lines.
@@ -714,7 +719,7 @@ tool lives inside the `composer-lint` job.
 
 ## `composer-lint` specifics
 
-`composer-lint` is CI's `composer-lint` job (main.yml @ 36d594cc), the
+`composer-lint` is CI's `composer-lint` job (main.yml @ 293f46e0), the
 "Composer lint" line of `checks` (`SKIP_COMPOSER_LINT`,
 `_COMPOSER_LINT_ALLOW_FAILURE`; no `allow_failure:` upstream, so `✗` by
 default). In CI's order:
@@ -978,7 +983,7 @@ container doesn't restart). Test hook: the build shims' `SHIM_HOOK`
 ### CI's test selection
 
 `ddev_module_developer_ci_phpunit_selection <yml> <variant>` (ci-versions.sh;
-`.phpunit-check-extra-variable` and `.phpunit-base-script` at 36d594cc)
+`.phpunit-check-extra-variable` and `.phpunit-base-script` at 293f46e0)
 reads `_PHPUNIT_CONCURRENT`, `_PHPUNIT_TESTGROUPS`, `_PHPUNIT_EXTRA` and
 `_RUNTESTS_EXTRA` with `ddev_module_developer_ci_tool_var` (no environment
 step) and sets `MD_PU_*`: CI's backwards-compatible copy of `_PHPUNIT_EXTRA`
@@ -1131,7 +1136,7 @@ callers, not user settings.
   is the shape of the `composer (…)` jobs in `include.drupalci.main.yml` (job
   names, the variable *references* each job sets, the `.opt-in-*-rule` and
   `.check-max-php-version-rule` conditions, which variants have a phpstan and
-  a phpunit job), as read at `default-ref` commit `36d594cc`. Re-check it when
+  a phpunit job), as read at `default-ref` commit `293f46e0` (1.17.7). Re-check it when
   upstream changes those jobs.
 - **Templates ref, as a push/MR pipeline:** a literal `ref:` on the
   gitlab_templates `include:` (or the ref in a `remote:` URL), else
@@ -1177,8 +1182,10 @@ callers, not user settings.
   `https://git.drupalcode.org` in
   `<base>/<repo>/-/raw/<ref>/includes/include.drupalci.<name>.yml`, and may be
   `file://`. `tests/ci-versions.bats` uses it with the fixtures in
-  `tests/testdata/upstream/` so tier-1 tests need no network. Don't document it
-  for users.
+  `tests/testdata/upstream/` so tier-1 tests need no network. Likewise
+  `MODULE_DEVELOPER_CMS_RELEASES_URL` replaces the Drupal CMS release
+  history `get-dcms-tag.php` reads (see "The Drupal CMS job"). Don't
+  document either for users.
 
 
 ## The module-developer volume
@@ -1258,7 +1265,7 @@ installation"**, like `core-js-install`: only `ddev variants build`,
 may call `ddev_module_developer_variant_build`.
 
 `ddev_module_developer_variant_build` follows `.composer-base` in `main.yml`
-(read at `default-ref` commit `36d594cc`), in order:
+(read at `default-ref` commit `293f46e0`, 1.17.7), in order:
 
 1. Preflight: a variant whose row says `upstream versions unavailable`, a
    blank `CORE_*`/`DRUPAL_CORE`/`PHP_VERSION`, or `PHP X not in image` isn't
@@ -1356,7 +1363,7 @@ don't resolve on the host. `list` adds `INSTALLED`, `SIZE` (`du -sh`) and
 files are offline it uses the cached scripts rather than trying again.
 
 **Tests.** `tests/variants-build.bats` (tier 2) serves the fixture scripts in
-`tests/testdata/upstream/scripts/` (verbatim from `36d594cc`) and shims
+`tests/testdata/upstream/scripts/` (verbatim from `293f46e0`) and shims
 `composer`, `git`, `php8.3` and `php8.5`; its `release` test builds `current`
 for real.
 
@@ -1536,7 +1543,7 @@ exit code passes straight through. Nothing here builds.
   (variants.sh) gives `MINK_DRIVER_ARGS_WEBDRIVER`: the variant's phpunit
   job's (`ddev_module_developer_variant_phpunit_var`), else main.yml's
   `MINK_DRIVER_ARGS_WEBDRIVER_DEFAULT`, or `_LEGACY` for core matching
-  `^(8|9|10|11\.0)` (`.phpunit-webdriver-variables`, read at 36d594cc;
+  `^(8|9|10|11\.0)` (`.phpunit-webdriver-variables`, read at 293f46e0;
   both copied into `_MDV_MINK_*`), with its third element set to the local
   WebDriver's URL (Decisions: CI's options, the add-on's URL). A value
   that isn't a JSON array is used as is.
@@ -1607,10 +1614,15 @@ exit code passes straight through. Nothing here builds.
 
 ## The Drupal CMS job (`drupal-cms`)
 
-`include.drupalci.main.yml` includes Drupal CMS's `site-templates.ci.yml`
-(a `remote:` include of `project/drupal_cms` at a pinned ref; 2.2.10 at
-`36d594cc`), whose `Drupal CMS:` job (`stage: build`) is opted into with
-`OPT_IN_TEST_DRUPAL_CMS`. `drupal-cms` is in `DDEV_MODULE_DEVELOPER_BUILDS`
+`include.drupalci.main.yml`'s `Drupal CMS:` job (`stage: build`) is opted
+into with `OPT_IN_TEST_DRUPAL_CMS`. From 1.17.7 (`293f46e0`) its script
+fetches the templates' `scripts/get-dcms-tag.php` (scripts/assets ref) to
+choose `DCMS_SOURCE`, then curls and `source`s
+`project/drupal_cms/-/raw/$DCMS_SOURCE/ci/site-templates-ci-test.sh`.
+Before 1.17.7 (`36d594cc`, 1.17.6), main.yml had a `remote:` include of
+drupal_cms's `site-templates.ci.yml` at a pinned tag (2.2.10) and the job
+ran its `.cms-site-template-base`. Both have the same steps in the same
+order. `drupal-cms` is in `DDEV_MODULE_DEVELOPER_BUILDS`
 (the composer variants plus `drupal-cms`), so `ddev_module_developer_is_variant`,
 `build`, `list`, `clean`, `shell` and `copy` take it; `run` takes only
 `run drupal-cms [path]`, and `variant_use` (the tools' build branch)
@@ -1623,13 +1635,39 @@ refuses its build.
   is main.yml's global. `ddev_module_developer_ci_versions_dcms_row` prints
   `drupal-cms  Drupal CMS  opted  template  version  php  reason`.
 - **The steps are mirrored, not run.** The add-on writes down
-  `site-templates.ci.yml` 2.2.10 (`_MD_DCMS_MIRRORED_REF`, `_SHA`).
-  `ddev_module_developer_ci_versions_dcms` downloads main.yml, finds the
-  include with `yq`, and downloads that file (cache
-  `<upstream cache>/drupal-cms/`, same TTL and offline fallback, base URL
-  rewritten by `MODULE_DEVELOPER_TEMPLATES_BASE_URL`). A different ref or
-  sha gives a note (`…_dcms_note`) in `list`, `build` and `checks`, never
-  staleness (Decisions). Re-read the job when upstream moves the ref.
+  `ci/site-templates-ci-test.sh` 2.3.0 (`_MD_DCMS_MIRRORED_REF`, `_SHA`)
+  and `site-templates.ci.yml` 2.2.10 (`_MD_DCMS_MIRRORED_INCLUDE_REF`,
+  `_SHA`). `ddev_module_developer_ci_versions_dcms [<cache-only>]`:
+  `_md_dcms_templates` downloads main.yml (cache
+  `<upstream cache>/drupal-cms/`, with `kind`: `include`, `script` or
+  `none`; a cache without `kind` is an older add-on's and is refetched)
+  and finds, with `yq`, the include (then downloads that file, as before)
+  or the job script's `…/ci/site-templates-ci-test.sh` URL and
+  `get-dcms-tag.php` (`DDEV_MODULE_DEVELOPER_DCMS_KIND`). For `script`,
+  `_md_dcms_resolve` runs the templates' `get-dcms-tag.php` verbatim on the
+  container's `php` (with `CMS_STABLE` and `_DRUPAL_CMS_TAG` from
+  `ci_versions_var drupal-cms`; `SCRIPT_VERBOSE` unset), with its
+  `CMS_RELEASES_ENDPOINT` line rewritten to a copy of the release history
+  fetched by `_md_fetch_cached` (`<data>/cache/upstream/drupal-cms-releases/`,
+  same TTL and offline fallback, curl timeouts; checked to have
+  `<releases>` and `<supported_branches>`), so the script never goes to
+  the network. The endpoint is read from the script (not written down);
+  `MODULE_DEVELOPER_CMS_RELEASES_URL` (test-only, may be `file://`)
+  replaces it. A `~` value it can't look up (no script, no history) stays
+  as it is with `_RESOLVE_NOTE` and status `unavailable`; then the script
+  at that ref is fetched with `_md_fetch_cached` into the `project/drupal_cms@<ref>`
+  cache directory (base URL rewritten by `MODULE_DEVELOPER_TEMPLATES_BASE_URL`).
+  Statuses: `downloaded`, `cached`, `offline-cache`, `unavailable`,
+  `missing` (curl 22 with 404, or 37 for `file://`, and nothing cached:
+  drupal_cms tags before 2.3.0 have no script) and `absent` (neither kind).
+  `_FILE`, `_URL`, `_REF` (the resolved `DCMS_SOURCE`, or the include's
+  tag), `_SHA`, `_FROM` (`CMS_STABLE ~2.0` / `_DRUPAL_CMS_TAG x`).
+  `…_dcms_label` prints `drupal_cms <ref>` (not for an unresolved `~`),
+  used in `list`'s note; `checks`' labels take the ref from the build's
+  stamp instead (see "CI variants" under `checks`). A different sha gives a note
+  (`…_dcms_note`) in `list`, `build` and `checks`, never staleness
+  (Decisions); so does an unresolved release. Re-read the job, and the
+  script at the tag `CMS_STABLE` resolves to, when upstream changes them.
 - **Build** (`_mdv_dcms_build_steps`; the composer part only, Decisions):
   `bin/php` → `php${V}` first on `PATH`; the module's entries
   (`_mdv_dcms_package_files`) linked into the package directory;
@@ -1639,11 +1677,20 @@ refuses its build.
   drupal/core-recipe-unpack`; `install`. Then the installed template and
   core, and a copy of `web/sites/default` in `.module-developer/sites-default`.
   The preflight (`_mdv_dcms_package_problem`: no `composer.json`, no
-  `name`, no `type`; plus PHP) records `failed_step: preflight`. The stamp
-  adds `installed_template`, `extension`, `package_type`, `drupal_cms_ref`,
-  `site_templates_sha`. Inputs (`_mdv_dcms_inputs`): `composer.json`'s sha,
-  the package files' sha, template, version, PHP, the `COMPOSER_*`
-  variables' sha. It always ages by `MODULE_DEVELOPER_DEV_BUILD_MAX_AGE`
+  `name`, no `type`; plus PHP) records `failed_step: preflight`. Status
+  `missing` refuses the build too, but as the job failing (CI ignores
+  curl's 404, then `chmod +x` fails): `failed_step: curl
+  ci/site-templates-ci-test.sh`, with `drupal_cms_ref` and
+  `drupal_cms_file`, so `checks` counts it by `_dcms_allow`;
+  `ddev_module_developer_dcms_failed_changes` makes it stale when
+  `DCMS_SOURCE` (cache only) resolves differently. The stamp adds
+  `installed_template`, `extension`, `package_type`, `drupal_cms_ref`,
+  `drupal_cms_file`, `drupal_cms_from`, `site_templates_sha` (the checked
+  file's sha, either kind); a failed stamp has `drupal_cms_ref` and
+  `drupal_cms_file` too. Inputs (`_mdv_dcms_inputs`): `composer.json`'s
+  sha, the package files' sha, template, version, PHP, the `COMPOSER_*`
+  variables' sha; not the drupal_cms ref (Decisions: recorded, not
+  compared; the steps don't use it, and the build ages anyway). It always ages by `MODULE_DEVELOPER_DEV_BUILD_MAX_AGE`
   (CI installs the latest releases). `site:install` leaves
   `web/sites/default` at 0555, so builds are removed with `_mdv_rm_build`
   (`chmod -R u+w`, then `rm -rf`).
@@ -1665,8 +1712,15 @@ refuses its build.
 - **Tests.** `tests/drupal-cms.bats` (its own project) shims `php8.3`,
   `php8.5`, `composer` (including `exec drush`, whose `serve` runs `php -S`
   with a router that logs pages) and publishes `tests/testdata/upstream/main.yml`
-  and `drupal_cms/site-templates.ci.yml` (verbatim; its sha is checked).
-  The `release` test builds and runs it for real.
+  (1.17.7) and `drupal_cms/ci/site-templates-ci-test.sh` (verbatim, 2.3.0;
+  its sha is checked); `get-dcms-tag.php` comes with the other scripts and
+  `cms-release-history.xml` (trimmed) through `FAKE_RELEASES_URL`
+  (helpers.bash). `_dcms_upstream_1176` publishes `main-1.17.6.yml` and
+  `drupal_cms/site-templates.ci.yml` (verbatim, 2.2.10) instead. The
+  `release` test builds and runs it for real; while drupal_cms's script
+  runs an unversioned `create-project drupal/recommended-project` (12.x,
+  whose core no site template accepts), it accepts only that failure at
+  `composer require`, as CI's job fails (Decisions: reproduce it).
 
 ## stylelint specifics
 

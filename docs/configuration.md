@@ -80,13 +80,14 @@ These are the Drupal GitLab Templates' own variables, so setting one changes CI 
 
 | Variables | Effect | See |
 | --- | --- | --- |
-| `OPT_IN_TEST_CURRENT`, `OPT_IN_TEST_MAX_PHP`, `OPT_IN_TEST_PREVIOUS_MINOR`, `OPT_IN_TEST_PREVIOUS_MAJOR`, `OPT_IN_TEST_NEXT_MINOR`, `OPT_IN_TEST_NEXT_MAJOR`, `OPT_IN_TEST_DRUPAL_CMS` | which variants CI runs, and so `ddev checks` | [CI variants](variants.md#ci-variants-and-builds) |
+| `OPT_IN_TEST_CURRENT`, `OPT_IN_TEST_MAX_PHP`, `OPT_IN_TEST_PREVIOUS_MINOR`, `OPT_IN_TEST_PREVIOUS_MAJOR`, `OPT_IN_TEST_NEXT_MINOR`, `OPT_IN_TEST_NEXT_MAJOR`, `OPT_IN_TEST_DRUPAL_CMS` | which variants CI runs, and so `ddev checks`; the defaults are the templates' (current on; next minor on while it has a beta or release candidate; the rest off) | [CI variants](variants.md#ci-variants-and-builds) |
 | `CORE_STABLE`, `CORE_PREVIOUS_MINOR`, `CORE_NEXT_MINOR`, …, `_TARGET_PHP`, `CORE_PHP_MAX`, …; `DRUPAL_CORE` and `PHP_VERSION` on a `composer (…)` job | the core and PHP versions each variant uses | [CI variants](variants.md#ci-variants-and-builds) |
 | `_LENIENT_ALLOW_LIST`, `_COMPOSER_PATCHES_FILE`, `COMPOSER_EXTRA`, `_WEB_ROOT`, `PROJECT_NAME`, `PROJECT_TYPE`, `IGNORE_PROJECT_DRUPAL_CORE_VERSION`, `_COMPOSER_SYMLINK`, every `COMPOSER_*` variable | how a build is made, as in CI's `composer` job | [Building variants](variants.md#building-variants) |
 | `_TARGET_DB_TYPE`, `_TARGET_DB_VERSION` | the database CI uses: compared in the environment warnings; `sqlite` makes a build use SQLite | [Build databases](variants.md#build-databases) |
 | `_PHPUNIT_LENIENT_COMPATIBILITY` | next major's compatibility rewrite of `_LENIENT_ALLOW_LIST` projects | [Running tools against a build](variants.md#running-tools-against-a-build) |
 | `MINK_DRIVER_ARGS_WEBDRIVER` | the browser options for FunctionalJavascript tests against a build | [The build's web server](variants.md#the-builds-web-server) |
 | `_DCMS_SITE_TEMPLATE_NAME`, `_DCMS_SITE_TEMPLATE_VERSION`, `PAGES`, `_AUTORUN_DRUPAL_CMS` | the Drupal CMS job | [The Drupal CMS job](variants.md#the-drupal-cms-job) |
+| `_DRUPAL_CMS_TAG`, `CMS_STABLE` | the Drupal CMS release whose test script the Drupal CMS job runs: `_DRUPAL_CMS_TAG` when set, else `CMS_STABLE` (templates' default `~2.0`: the latest stable, supported release matching it) | [The Drupal CMS job](variants.md#the-drupal-cms-job) |
 | `_CURL_TEMPLATES_REF`, `_CURL_TEMPLATES_REPO` (top level) | where the templates' scripts and default configs come from (default `project/gitlab_templates` at `default-ref`); set the ref to your include's `ref:` when you pin it | [CI variants](variants.md#ci-variants-and-builds) |
 
 

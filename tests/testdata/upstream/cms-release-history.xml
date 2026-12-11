@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Fixture for the Drupal CMS tests: a trimmed copy of
+     https://updates.drupal.org/release-history/cms/current as of 2026-12-11,
+     which the templates' scripts/get-dcms-tag.php reads. Only six releases
+     are kept (stable, dev, beta and an unsupported branch), without their
+     <files> and the project's <terms>. -->
+<project xmlns:dc="http://purl.org/dc/elements/1.1/">
+<title>Drupal CMS</title>
+<short_name>cms</short_name>
+<dc:creator>drupal cms bot</dc:creator>
+<type>project_general</type>
+<supported_branches>2.3.</supported_branches>
+<project_status>published</project_status>
+<link>https://www.drupal.org/project/cms</link>
+<releases>
+<release><name>cms 2.3.0</name><version>2.3.0</version><tag>2.3.0</tag><status>published</status><release_link>https://www.drupal.org/project/cms/releases/2.3.0</release_link><download_link>https://ftp.drupal.org/files/projects/cms-2.3.0.zip</download_link><date>1796952239</date><security covered="1">Covered by Drupal's security advisory policy</security></release>
+<release><name>cms 2.2.10</name><version>2.2.10</version><tag>2.2.10</tag><status>published</status><release_link>https://www.drupal.org/project/cms/releases/2.2.10</release_link><download_link>https://ftp.drupal.org/files/projects/cms-2.2.10.zip</download_link><date>1795129587</date><security covered="1">Covered by Drupal's security advisory policy</security></release>
+<release><name>cms 2.2.9</name><version>2.2.9</version><tag>2.2.9</tag><status>published</status><release_link>https://www.drupal.org/project/cms/releases/2.2.9</release_link><download_link>https://ftp.drupal.org/files/projects/cms-2.2.9.zip</download_link><date>1794417878</date><security covered="1">Covered by Drupal's security advisory policy</security></release>
+<release><name>cms 2.1.0-beta1</name><version>2.1.0-beta1</version><tag>2.1.0-beta1</tag><status>published</status><release_link>https://www.drupal.org/project/cms/releases/2.1.0-beta1</release_link><download_link>https://ftp.drupal.org/files/projects/cms-2.1.0-beta1.tar.gz</download_link><date>1773362608</date><terms><term><name>Release type</name><value>Bug fixes</value></term><term><name>Release type</name><value>New features</value></term></terms><security>Beta releases are not covered by Drupal security advisories.</security></release>
+<release><name>cms 1.2.9</name><version>1.2.9</version><tag>1.2.9</tag><status>published</status><release_link>https://www.drupal.org/project/cms/releases/1.2.9</release_link><download_link>https://ftp.drupal.org/files/projects/cms-1.2.9.tar.gz</download_link><date>1767742801</date><terms><term><name>Release type</name><value>Bug fixes</value></term></terms><security covered="1">Covered by Drupal's security advisory policy</security></release>
+<release><name>cms 2.x-dev</name><version>2.x-dev</version><tag>2.x</tag><status>published</status><release_link>https://www.drupal.org/project/cms/releases/2.x-dev</release_link><download_link>https://ftp.drupal.org/files/projects/cms-2.x-dev.zip</download_link><date>1796772436</date><security>Dev releases are not covered by Drupal security advisories.</security></release>
+</releases>
+</project>

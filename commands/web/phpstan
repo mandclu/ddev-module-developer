@@ -19,7 +19,9 @@ source /mnt/ddev_config/module-developer/lib/init.sh
 # phpstan requires an explicit subcommand (analyse, clear-result-cache, etc.).
 # When none is given, default to 'analyse .' so that `ddev phpstan` and
 # `ddev phpstan .` both work without the user spelling out the subcommand.
+NO_ARGS=0
 if [ "$#" -eq 0 ]; then
+  NO_ARGS=1
   set -- analyse .
 else
   case "$1" in
@@ -31,35 +33,159 @@ else
   esac
 fi
 
+# MODULE_DEVELOPER_DRUPAL_ROOT / MODULE_DEVELOPER_PHP (see init.sh).
+ddev_module_developer_drupal_root || exit 1
+BUNDLED_CONFIG="/mnt/ddev_config/module-developer/config/phpstan.neon"
+
+# CI's phpstan job (.phpstan-base in main.yml) as it sees its variables: the
+# active .gitlab-ci.yml (the variant's `phpstan (…)` job, `phpstan:`, the
+# top level), else upstream's defaults. For a build, the module's file and
+# the build's variant; for the site, the file for the path analysed, and
+# current.
+if [ -n "${DDEV_MODULE_DEVELOPER_BUILD}" ]; then
+  CI_VARIANT="${DDEV_MODULE_DEVELOPER_BUILD_VARIANT}"
+  CI_YML="$(ddev_module_developer_find_ci_yml "${DDEV_MODULE_DEVELOPER_BUILD_SOURCE}")"
+else
+  CI_VARIANT="current"
+  CI_YML="$(ddev_module_developer_find_ci_yml_for_args "${@:2}")"
+fi
+ddev_module_developer_ci_versions_ensure "${CI_YML}"
+# CI's default config includes this file (its BASELINE_PLACEHOLDER), from the
+# module's folder. The templates' default when they can't be read.
+BASELINE="$(ddev_module_developer_ci_tool_var "${CI_YML}" phpstan "${CI_VARIANT}" _PHPSTAN_BASELINE_FILENAME)"
+BASELINE="${BASELINE:-phpstan-baseline.neon}"
+# CI passes --level=$_PHPSTAN_LEVEL when it is set, then $_PHPSTAN_EXTRA
+# (word-split, as its shell does), to `phpstan analyze`. They go right after
+# the subcommand, so your own arguments come later and win.
+CI_ARGS=()
+LEVEL="$(ddev_module_developer_ci_tool_var "${CI_YML}" phpstan "${CI_VARIANT}" _PHPSTAN_LEVEL)"
+[ -z "${LEVEL}" ] || CI_ARGS+=(--level="${LEVEL}")
+read -ra CI_EXTRA <<< "$(ddev_module_developer_ci_tool_var "${CI_YML}" phpstan "${CI_VARIANT}" _PHPSTAN_EXTRA)"
+CI_ARGS+=("${CI_EXTRA[@]}")
+
+# Against a variant build, run as CI's phpstan job does: from the module's
+# folder in the build ($DRUPAL_PROJECT_FOLDER), with the build's phpstan on
+# the build's PHP and --autoload-file=<build>/vendor/autoload.php. The module's
+# own phpstan.neon / .neon.dist / .dist.neon (linked into that folder) is
+# found by PHPStan itself; without one, the bundled config (CI's
+# assets/phpstan.neon) is used. The build's vendor has mglaman/phpstan-drupal
+# and only the extensions CI has, so nothing is injected or neutralised, and
+# the site root's phpstan config doesn't apply.
+if [ -n "${DDEV_MODULE_DEVELOPER_BUILD}" ]; then
+  PHPSTAN="${DDEV_MODULE_DEVELOPER_BUILD}/vendor/bin/phpstan"
+  if [ ! -f "${PHPSTAN}" ]; then
+    echo "phpstan isn't installed in the ${DDEV_MODULE_DEVELOPER_BUILD_VARIANT} build (${PHPSTAN})." >&2
+    exit 1
+  fi
+  # Like CI, always analyse a path: with none given (no arguments, or only
+  # flags), the module's folder in the build (or the current directory's
+  # place in it).
+  DEFAULT_PATH=""
+  [ "${NO_ARGS}" = "0" ] || set -- analyse
+  case "$1" in
+    analyse | analyze) set -- "$1" "${CI_ARGS[@]}" "${@:2}" ;;
+  esac
+  ! ddev_module_developer_needs_default_path phpstan "$@" || DEFAULT_PATH="$(ddev_module_developer_build_default_path)"
+  ddev_module_developer_build_paths "$@"
+  set -- "${DDEV_MODULE_DEVELOPER_BUILD_ARGS[@]}"
+  cd "${DDEV_MODULE_DEVELOPER_BUILD_PROJECT}" || exit 1
+  case "$1" in
+    analyse | analyze)
+      SUBCOMMAND="$1"
+      shift
+      [ -z "${DEFAULT_PATH}" ] || set -- "$@" "${DEFAULT_PATH}"
+      OPTIONS=(--autoload-file="${DDEV_MODULE_DEVELOPER_BUILD}/vendor/autoload.php")
+      BUILD_TMP=""
+      if [ ! -e phpstan.neon ] && [ ! -e phpstan.neon.dist ] && [ ! -e phpstan.dist.neon ]; then
+        if [ -f "${BASELINE}" ]; then
+          # CI's default config with the module's baseline, as CI includes it.
+          BUILD_TMP="$(mktemp /tmp/phpstan-XXXXXX.neon)"
+          printf 'includes:\n  - %s\n  - %s\n' "${BUNDLED_CONFIG}" "$(pwd)/${BASELINE}" > "${BUILD_TMP}"
+          OPTIONS+=(--configuration="${BUILD_TMP}")
+        else
+          OPTIONS+=(--configuration="${BUNDLED_CONFIG}")
+        fi
+      fi
+      # Next major: CI's `phpstan (next major)` first claims compatibility in
+      # the module's *.info.yml files. Done on copies in the build (see
+      # variants.sh) and undone on every exit path, as is the temporary
+      # config; INT and TERM exit through the EXIT trap.
+      if [ "${DDEV_MODULE_DEVELOPER_BUILD_VARIANT}" = "next-major" ] || [ -n "${BUILD_TMP}" ]; then
+        _build_cleanup() {
+          [ -z "${BUILD_TMP}" ] || rm -f "${BUILD_TMP}"
+          [ "${DDEV_MODULE_DEVELOPER_BUILD_VARIANT}" != "next-major" ] || ddev_module_developer_variant_amend_restore
+        }
+        trap '_build_cleanup' EXIT
+        trap 'exit 130' INT
+        trap 'exit 143' TERM
+        if [ "${DDEV_MODULE_DEVELOPER_BUILD_VARIANT}" = "next-major" ]; then
+          ddev_module_developer_variant_amend_next_major || exit 1
+        fi
+        "${DDEV_MODULE_DEVELOPER_PHP_CMD}" "${PHPSTAN}" "${SUBCOMMAND}" "${OPTIONS[@]}" "$@"
+        exit $?
+      fi
+      exec "${DDEV_MODULE_DEVELOPER_PHP_CMD}" "${PHPSTAN}" "${SUBCOMMAND}" "${OPTIONS[@]}" "$@"
+      ;;
+  esac
+  exec "${DDEV_MODULE_DEVELOPER_PHP_CMD}" "${PHPSTAN}" "$@"
+fi
+
+# Like CI's `phpstan analyze .`, a run with only flags analyses the current
+# directory, as a run without arguments does, when it is in a module (from
+# the project root, `.` would take in vendor/). Before CI_ARGS go in, so only
+# your own arguments count.
+if [ "${NO_ARGS}" = "0" ] && ddev_module_developer_needs_default_path phpstan "$@" \
+  && ddev_module_developer_module_root . >/dev/null; then
+  set -- "$@" .
+fi
+
+# PHP and Drupal core against CI's after an analysis run from a terminal (see
+# "Environment warnings after a standalone run" in init.sh).
+case "$1" in
+  analyse | analyze) ddev_module_developer_env_for "php core" "${@:2}" ;;
+esac
+
+# With MODULE_DEVELOPER_PHP set, the site's phpstan runs on that PHP.
+RUN=("${PHPSTAN}")
+[ -z "${DDEV_MODULE_DEVELOPER_PHP_CMD}" ] || RUN=("${DDEV_MODULE_DEVELOPER_PHP_CMD}" "$(command -v "${PHPSTAN}")")
+
+case "$1" in
+  analyse | analyze) set -- "$1" "${CI_ARGS[@]}" "${@:2}" ;;
+esac
+
 # If the project root provides its own phpstan config, use it as-is.
 for config in phpstan.neon phpstan.neon.dist phpstan.dist.neon; do
   if [ -f "${DDEV_APPROOT}/${config}" ]; then
-    exec "${PHPSTAN}" "$@"
+    ddev_module_developer_exec "${RUN[@]}" "$@"
   fi
 done
 
-# If the current directory (e.g. a module) has its own phpstan config, use it
-# with --autoload-file pointing at the project vendor. This matches exactly what
+# If the current directory (e.g. a module) has its own phpstan config, it is
+# used with --autoload-file pointing at the project vendor. This matches what
 # the Drupal GitLab CI template does: cd into the module dir and run
 # phpstan analyze . --autoload-file=<project>/vendor/autoload.php
 # The --autoload-file flag also lets mglaman/phpstan-drupal detect the Drupal
 # root by walking up from the autoload path, which is required for class stubs.
+# The site-only extensions below are switched off for it too, through a
+# temporary config that includes it; with none to switch off, it is passed as
+# it is.
+MODULE_CONFIG=""
 for config in phpstan.neon phpstan.neon.dist phpstan.dist.neon; do
   if [ -f "./${config}" ]; then
-    exec "${PHPSTAN}" --configuration="./${config}" --autoload-file="${DDEV_APPROOT}/vendor/autoload.php" "$@"
+    MODULE_CONFIG="${config}"
+    break
   fi
 done
 
-# No config found at the project root or current directory. Build a temporary
-# neon that wires up mglaman/phpstan-drupal (pre-installed globally; in CI it
-# comes from the Docker image) and our bundled defaults.
+# Without a config in the current directory, build a temporary neon that wires
+# up mglaman/phpstan-drupal (pre-installed globally; in CI it comes from the
+# Docker image) and our bundled defaults.
 #
 # Use --autoload-file instead of a bootstrapFiles neon: it loads the project's
 # vendor/autoload.php before analysis so InstalledVersions knows about
 # drupal/core, and it gives mglaman the path it needs to detect the Drupal root.
 MGLAMAN_EXT="/usr/local/composer/vendor/mglaman/phpstan-drupal/extension.neon"
 MGLAMAN_RULES="/usr/local/composer/vendor/mglaman/phpstan-drupal/rules.neon"
-BUNDLED_CONFIG="/mnt/ddev_config/module-developer/config/phpstan.neon"
 
 TMPCONFIG=$(mktemp /tmp/phpstan-XXXXXX.neon)
 # Every temp neon created below is added here so the single rm at the end
@@ -71,7 +197,7 @@ TMPFILES=("${TMPCONFIG}")
 #
 # phpstan/extension-installer registers every PHPStan extension in the site's
 # vendor/ through GeneratedConfig.php, whatever config file is passed, so the
-# temporary config built here gets them too. A site may need some of them for
+# temporary config built here, and a module's own phpstan.neon, get them too. A site may need some of them for
 # other work (Canvas's own phpstan.neon uses strict-rules and the dead-code
 # detector), but the project CI builds for a module only contains drupal/core-dev
 # plus the module's own composer.json requirements. Rule sets present locally
@@ -238,23 +364,45 @@ if _should_neutralise shipmonk/dead-code-detector; then
   fi
 fi
 
-# If the project vendor already has mglaman/phpstan-drupal, phpstan/extension-installer
-# will auto-register it via GeneratedConfig.php. Including the global copy on top of
-# that produces duplicate ServiceMap services and a DI container error.
-{
-  echo "includes:"
-  if [ ! -f "${VENDOR_DIR}/mglaman/phpstan-drupal/extension.neon" ]; then
-    echo "  - ${MGLAMAN_EXT}"
-    echo "  - ${MGLAMAN_RULES}"
+if [ -n "${MODULE_CONFIG}" ]; then
+  # The module's own config: as it is when nothing needs switching off.
+  if [ "${#TMPFILES[@]}" -eq 1 ]; then
+    rm -f "${TMPCONFIG}"
+    ddev_module_developer_exec "${RUN[@]}" --configuration="./${MODULE_CONFIG}" --autoload-file="${DDEV_APPROOT}/vendor/autoload.php" "$@"
   fi
-  echo "  - ${BUNDLED_CONFIG}"
-  # Neutralising files come last so their parameters win.
-  for file in "${TMPFILES[@]:1}"; do
-    echo "  - ${file}"
-  done
-} > "${TMPCONFIG}"
+  # Otherwise included first, then the neutralising files. PHPStan resolves
+  # the relative paths in an included file (excludePaths, a baseline include,
+  # ignoreErrors paths) from that file's directory, so they work unchanged.
+  {
+    echo "includes:"
+    echo "  - $(pwd)/${MODULE_CONFIG}"
+    for file in "${TMPFILES[@]:1}"; do
+      echo "  - ${file}"
+    done
+  } > "${TMPCONFIG}"
+else
+  # If the project vendor already has mglaman/phpstan-drupal, phpstan/extension-installer
+  # will auto-register it via GeneratedConfig.php. Including the global copy on top of
+  # that produces duplicate ServiceMap services and a DI container error.
+  {
+    echo "includes:"
+    if [ ! -f "${VENDOR_DIR}/mglaman/phpstan-drupal/extension.neon" ]; then
+      echo "  - ${MGLAMAN_EXT}"
+      echo "  - ${MGLAMAN_RULES}"
+    fi
+    echo "  - ${BUNDLED_CONFIG}"
+    # CI's default config includes the module's baseline.
+    if [ -n "${MODULE_ROOT}" ] && [ -f "${MODULE_ROOT}/${BASELINE}" ]; then
+      echo "  - ${MODULE_ROOT}/${BASELINE}"
+    fi
+    # Neutralising files come last so their parameters win.
+    for file in "${TMPFILES[@]:1}"; do
+      echo "  - ${file}"
+    done
+  } > "${TMPCONFIG}"
+fi
 
-"${PHPSTAN}" --configuration="${TMPCONFIG}" --autoload-file="${DDEV_APPROOT}/vendor/autoload.php" "$@"
+"${RUN[@]}" --configuration="${TMPCONFIG}" --autoload-file="${DDEV_APPROOT}/vendor/autoload.php" "$@"
 EXIT_CODE=$?
 rm -f "${TMPFILES[@]}"
-exit ${EXIT_CODE}
+ddev_module_developer_exit ${EXIT_CODE}

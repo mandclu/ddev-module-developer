@@ -1,0 +1,109 @@
+# Fixture for tests/ci-versions.bats: a trimmed copy of
+# includes/include.drupalci.variables.yml from
+# https://git.drupalcode.org/project/gitlab_templates at the default-ref tag,
+# commit 36d594cc8b6f87c47685cbcdd5e5629b07c795ab (December 2026). Descriptions
+# are shortened.
+
+variables:
+  _TARGET_PHP:
+    value: '$CORE_PHP_MIN'
+    description: "(shortened)"
+  _TARGET_DB_TYPE:
+    value: '$MYSQL_PERCONA_MARIADB'
+    description: "(shortened)"
+  _TARGET_DB_VERSION:
+    value: '$CORE_MYSQL_TEST_DEFAULT'
+    description: "(shortened)"
+  _WEB_ROOT:
+    value: 'web'
+    description: "(shortened)"
+  _LENIENT_ALLOW_LIST:
+    value: ''
+    description: "(shortened)"
+  _PHPCS_EXTRA:
+    value: ''
+    description: "(shortened)"
+  _PHPSTAN_LEVEL:
+    value: ''
+    description: "(shortened)"
+  _PHPSTAN_BASELINE_FILENAME:
+    value: 'phpstan-baseline.neon'
+    description: "(shortened)"
+  _PHPSTAN_EXTRA:
+    value: ''
+    description: "(shortened)"
+  _PARALLEL_LINT_EXTRA:
+    value: ''
+    description: "(shortened)"
+  _STYLELINT_EXTRA:
+    value: ''
+    description: "(shortened)"
+  _CSPELL_DICTIONARY:
+    value: '.cspell-project-words.txt'
+    description: "(shortened)"
+  _CSPELL_MINWORDLENGTH:
+    value: 4
+    description: "(shortened)"
+  _CSPELL_SHOW_PROGRESS:
+    value: '0'
+    description: "(shortened)"
+  _CSPELL_IGNORE_STANDARD_FILES:
+    value: '1'
+    description: "(shortened)"
+  _CSPELL_EXTRA:
+    value: ''
+    description: "(shortened)"
+  _ESLINT_EXTRA:
+    value: '--quiet'
+    description: "(shortened)"
+  PHPUNIT_FAIL_ON_PHPUNIT_DEPRECATION:
+    value: '0'
+    description: "(shortened)"
+  _CONCURRENCY_THREADS:
+    value: '8'
+    description: "(shortened)"
+  _PHPUNIT_LENIENT_COMPATIBILITY:
+    value: '1'
+    description: "(shortened)"
+  OPT_IN_TEST_CURRENT:
+    value: '1'
+    description: "(shortened)"
+  OPT_IN_TEST_PREVIOUS_MINOR:
+    value: '0'
+    description: "(shortened)"
+  OPT_IN_TEST_NEXT_MINOR:
+    value: '0'
+    description: "(shortened)"
+  OPT_IN_TEST_PREVIOUS_MAJOR:
+    value: '0'
+    description: "(shortened)"
+  OPT_IN_TEST_NEXT_MAJOR:
+    value: '0'
+    description: "(shortened)"
+  OPT_IN_TEST_MAX_PHP:
+    value: '0'
+    description: "(shortened)"
+  _DCMS_SITE_TEMPLATE_NAME:
+    value: 'drupal/drupal_cms_starter'
+    description: "(shortened)"
+  _DCMS_SITE_TEMPLATE_VERSION:
+    value: '@stable'
+    description: "(shortened)"
+  _AUTORUN_DRUPAL_CMS:
+    value: 'none'
+    description: "(shortened)"
+  OPT_IN_TEST_DRUPAL_CMS:
+    value: '0'
+    description: "(shortened)"
+  _GITLAB_TEMPLATES_REPO:
+    value: 'project/gitlab_templates'
+    description: "(shortened)"
+  _GITLAB_TEMPLATES_REF:
+    value: 'default-ref'
+    description: "(shortened)"
+  _TARGET_CHROMEDRIVER:
+    value: 'webdriver-chromedriver'
+    description: "(shortened)"
+  _TARGET_CHROMEDRIVER_TAG:
+    value: 'production'
+    description: "(shortened)"

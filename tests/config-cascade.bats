@@ -47,7 +47,7 @@ teardown() {
   rm -f phpcs.xml phpcs.xml.dist .phpcs.xml phpstan.neon phpstan.neon.dist \
         phpstan.dist.neon .stylelintrc .stylelintrc.json .stylelintrc.yml \
         .eslintrc .eslintrc.json .eslintrc.yml rector.php rector.php.dist custom-rules.xml \
-        .cspell.json .cspell.json.bak .gitlab-ci.yml
+        .cspell.json .cspell.json.bak .gitlab-ci.yml web/modules/custom/clean_module/phpcs.xml
   rm -rf web/core
 }
 
@@ -68,10 +68,24 @@ XML
   [ ! -f phpcs.xml.dist ]
 }
 
-@test "phpcs: without project config, phpcs.xml.dist is downloaded from GitLab Templates" {
+@test "phpcs: without any config, CI's default standard is used and nothing is written into the project" {
   run ddev phpcs web/modules/custom/clean_module
   assert_success
-  [ -f phpcs.xml.dist ]
+  [ ! -f phpcs.xml.dist ]
+  # phpcs -e names the standard: the templates' assets/phpcs.xml.dist (or,
+  # offline, the add-on's copy of it, which has the same name).
+  run ddev phpcs -e web/modules/custom/clean_module
+  assert_line --index 0 --regexp "^The drupal-contrib-project standard contains [0-9]+ sniffs$"
+}
+
+@test "phpcs: a module's own phpcs.xml beats the site's, as in CI" {
+  printf '<?xml version="1.0"?>\n<ruleset name="Site-Std"><rule ref="PSR12"/></ruleset>\n' > phpcs.xml
+  printf '<?xml version="1.0"?>\n<ruleset name="Module-Std"><rule ref="PSR12"/></ruleset>\n' > web/modules/custom/clean_module/phpcs.xml
+  run ddev phpcs -e web/modules/custom/clean_module
+  assert_line --index 0 --regexp "^The Module-Std standard contains [0-9]+ sniffs$"
+  rm -f web/modules/custom/clean_module/phpcs.xml
+  run ddev phpcs -e web/modules/custom/clean_module
+  assert_line --index 0 --regexp "^The Site-Std standard contains [0-9]+ sniffs$"
 }
 
 @test "phpcs: project phpcs.xml.dist is used without being replaced" {

@@ -153,8 +153,8 @@ if [ "${GITIGNORE_ON}" -eq 1 ]; then
   unset TRACKED_IGNORED TRACKED_IGNORED_COUNT
 fi
 
-# Download prepare-cspell.php from the GitLab Templates repository, exactly
-# as the CI job does.
+# prepare-cspell.php comes from the GitLab Templates, as in CI's job (see
+# below); it is copied here because the cleanup removes this file.
 PREPARE_SCRIPT=$(mktemp /tmp/prepare-cspell-XXXXXX.php)
 CONFIG_BACKUP=""
 DICT_TMP=""
@@ -195,37 +195,54 @@ run_cspell() {
   return "${rc}"
 }
 
-curl -fsSL -o "${PREPARE_SCRIPT}" \
-  https://git.drupalcode.org/project/gitlab_templates/-/raw/default-ref/scripts/prepare-cspell.php
+# The active .gitlab-ci.yml: the first one found walking up from the path
+# argument, or the current directory. Loading it resolves the templates ref.
+CI_YML="$(ddev_module_developer_find_ci_yml_for_args "$@")"
+ddev_module_developer_ci_versions_ensure "${CI_YML}"
+
+# CI's job fetches scripts/prepare-cspell.php, and assets/.cspell.json when
+# the project has none, from the GitLab Templates. They come from the same
+# cache as the other upstream files (MODULE_DEVELOPER_UPSTREAM_CACHE_TTL; the
+# cached copy when offline).
+if ! ddev_module_developer_ci_file scripts/prepare-cspell.php "${PREPARE_SCRIPT}"; then
+  echo "Error: couldn't get the GitLab Templates' scripts/prepare-cspell.php, and there is no cached copy." >&2
+  exit 1
+fi
 
 # If the project has its own .cspell.json, back it up before prepare-cspell.php
-# modifies it in place. Otherwise download the canonical default from the
-# GitLab Templates repository (identical to the CI job).
+# modifies it in place. Otherwise use the GitLab Templates' default, as CI does.
 HAS_CONFIG=0
 if [ -f ".cspell.json" ]; then
   HAS_CONFIG=1
   CONFIG_BACKUP=$(mktemp /tmp/cspell-config-XXXXXX.json)
   cp ".cspell.json" "${CONFIG_BACKUP}"
-else
-  curl -fsSL -o ".cspell.json" \
-    https://git.drupalcode.org/project/gitlab_templates/-/raw/default-ref/assets/.cspell.json
+elif ! ddev_module_developer_ci_file assets/.cspell.json .cspell.json; then
+  echo "Error: couldn't get the GitLab Templates' assets/.cspell.json, and there is no cached copy." >&2
+  exit 1
 fi
 
-# Parse _CSPELL_* variables from .gitlab-ci.yml if present, replicating what
-# CI sets automatically from the pipeline variables block.
-if [ -f ".gitlab-ci.yml" ]; then
-  for var in _CSPELL_WORDS _CSPELL_FLAGWORDS _CSPELL_IGNORE_PATHS _CSPELL_IGNORE_STANDARD_FILES _CSPELL_DICTIONARY; do
-    value=$(grep -m1 "^\s*${var}:" ".gitlab-ci.yml" | sed -E "s/^\s*${var}:\s*//" | tr -d "'\"")
-    if [ -n "${value}" ]; then
-      export "${var}=${value}"
-    fi
-  done
-fi
+# The _CSPELL_* variables as CI's cspell job sees them, from the active
+# .gitlab-ci.yml: the job's variables:, then the top level, else the
+# environment, else upstream's default. prepare-cspell.php reads most of them
+# from the environment; _CSPELL_EXTRA and _CSPELL_SHOW_PROGRESS go on the
+# cspell command line, as in CI.
+for var in _CSPELL_WORDS _CSPELL_FLAGWORDS _CSPELL_MINWORDLENGTH _CSPELL_IGNORE_PATHS \
+           _CSPELL_IGNORE_STANDARD_FILES _CSPELL_DICTIONARY _CSPELL_EXTRA _CSPELL_SHOW_PROGRESS; do
+  if value="$(ddev_module_developer_ci_job_env_var "${CI_YML}" cspell "${var}")"; then
+    export "${var}=${value}"
+  fi
+done
 
-# Mirror the CI default: _CSPELL_DICTIONARY defaults to .cspell-project-words.txt.
-# prepare-cspell.php only registers the dictionary when this variable is set,
-# so without this default the file is silently ignored when running locally.
-export _CSPELL_DICTIONARY="${_CSPELL_DICTIONARY:-.cspell-project-words.txt}"
+# Upstream's default, for when its files can't be read: prepare-cspell.php
+# only registers the dictionary when this variable is set, so without it the
+# file would be silently ignored.
+export _CSPELL_DICTIONARY="${_CSPELL_DICTIONARY-.cspell-project-words.txt}"
+
+# CI: --no-progress unless _CSPELL_SHOW_PROGRESS is 1; then $_CSPELL_EXTRA,
+# word-split as its shell does.
+CSPELL_PROGRESS=(--no-progress)
+[ "${_CSPELL_SHOW_PROGRESS:-}" != "1" ] || CSPELL_PROGRESS=()
+read -ra CSPELL_EXTRA <<< "${_CSPELL_EXTRA:-}"
 
 # Run prepare-cspell.php, which modifies .cspell.json in place.
 # Set the CI environment variables the script depends on.
@@ -241,7 +258,10 @@ if [ "${ACCEPT_WORDS_MODE}" -eq 1 ]; then
   # merge them into the project dictionary (deduped and sorted). This does
   # not fix any misspellings — it only accepts words into the dictionary so
   # they stop being reported.
-  WORDS_OUTPUT=$(run_cspell -c .cspell.json --words-only --unique --no-progress "${@:-.}")
+  # CI removes -v and --verbose from _CSPELL_EXTRA here, so their output
+  # doesn't end up in the word list.
+  read -ra HARVEST_EXTRA <<< "$(printf '%s' "${_CSPELL_EXTRA:-}" | sed -E 's/(-v|--verbose)//g')"
+  WORDS_OUTPUT=$(run_cspell -c .cspell.json --words-only --unique --no-progress "${HARVEST_EXTRA[@]}" "${@:-.}")
   WORDS_EXIT_CODE=$?
 
   if [ -z "${WORDS_OUTPUT}" ] && [ "${WORDS_EXIT_CODE}" -ne 0 ]; then
@@ -250,7 +270,7 @@ if [ "${ACCEPT_WORDS_MODE}" -eq 1 ]; then
     # rather than silently reporting "no new words".
     EXIT_CODE=${WORDS_EXIT_CODE}
   else
-    DICT_FILE="${_CSPELL_DICTIONARY}"
+    DICT_FILE="${_CSPELL_DICTIONARY:-.cspell-project-words.txt}"
     BEFORE_COUNT=0
     [ -f "${DICT_FILE}" ] && BEFORE_COUNT=$(grep -c '' "${DICT_FILE}")
 
@@ -273,7 +293,7 @@ if [ "${ACCEPT_WORDS_MODE}" -eq 1 ]; then
   fi
 else
   # Invoke cspell with the same flags and path as the CI job.
-  run_cspell -c .cspell.json --show-suggestions --show-context --no-progress "${@:-.}"
+  run_cspell -c .cspell.json --show-suggestions --show-context "${CSPELL_PROGRESS[@]}" "${CSPELL_EXTRA[@]}" "${@:-.}"
   EXIT_CODE=$?
 fi
 

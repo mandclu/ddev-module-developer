@@ -37,12 +37,21 @@ jobs:
     strategy:
       matrix:
         ddev_version: [stable, HEAD]
+        # tests/checks-variants.bats takes about as long as all the other
+        # files together, so it runs on its own runner; the "rest" shard runs
+        # three of the other files at a time (tests/run-shard.sh).
+        shard: [variants, rest]
       fail-fast: false
 
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: true
+
+      # `bats --jobs` needs GNU parallel.
+      - name: Install GNU parallel
+        if: matrix.shard == 'rest'
+        run: command -v parallel || { sudo apt-get update -q && sudo apt-get install -y --no-install-recommends parallel; }
 
       - uses: ddev/github-action-add-on-test@v2
         with:
@@ -51,4 +60,7 @@ jobs:
           debug_enabled: ${{ github.event.inputs.debug_enabled }}
           # PR/push test the checked-out directory. Nightly runs also test the
           # latest published release install path.
-          test_command: ${{ github.event_name == 'schedule' && 'bats tests/' || 'bats tests/ --filter-tags "!release"' }}
+          # No quotes around !release: the action runs `$TEST_COMMAND` unquoted
+          # (after `set +H`), so quotes would reach bats literally, match no
+          # test, and bats 1.14+ fails when no tests are found.
+          test_command: bash tests/run-shard.sh ${{ matrix.shard }}${{ github.event_name != 'schedule' && ' --filter-tags !release' || '' }}

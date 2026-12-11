@@ -1,9 +1,11 @@
 #!/usr/bin/env bats
 
-# PHPStan extension parity: in the no-config path, `ddev phpstan` must switch off
-# phpstan-strict-rules and shipmonk/dead-code-detector when extension-installer
-# registers them (drupal.org CI doesn't have them), and must leave everything
-# alone otherwise, because PHPStan rejects parameters no extension declares.
+# PHPStan extension parity: without a project phpstan.neon, `ddev phpstan` must
+# switch off phpstan-strict-rules and shipmonk/dead-code-detector when
+# extension-installer registers them (drupal.org CI doesn't have them), with
+# the bundled config or a module's own phpstan.neon alike, and must leave
+# everything alone otherwise, because PHPStan rejects parameters no extension
+# declares.
 #
 # A shim vendor/bin/phpstan prints the generated temp config and every temp
 # neon it includes, so the tests check exactly what PHPStan would be given.
@@ -143,6 +145,33 @@ NEON
   fi
 }
 
+@test "phpstan: the module's baseline is included after the bundled config, as CI's default config does" {
+  local m=web/modules/custom/clean_module
+  run ddev phpstan "${m}"
+  assert_success
+  refute_output --partial "phpstan-baseline.neon"
+
+  printf 'parameters:\n  ignoreErrors: []\n' > "${m}/phpstan-baseline.neon"
+  ddev mutagen sync >/dev/null 2>&1 || true
+  run ddev phpstan "${m}"
+  assert_success
+  assert_output --partial "  - /mnt/ddev_config/module-developer/config/phpstan.neon
+  - /var/www/html/${m}/phpstan-baseline.neon"
+  # From the module's directory too, and from a subdirectory of it.
+  run ddev exec "cd ${m}/src && bash /var/www/html/.ddev/commands/web/phpstan"
+  assert_output --partial "  - /var/www/html/${m}/phpstan-baseline.neon"
+
+  # _PHPSTAN_BASELINE_FILENAME in .gitlab-ci.yml names another file.
+  printf 'variables:\n  _PHPSTAN_BASELINE_FILENAME: my-baseline.neon\n' > "${m}/.gitlab-ci.yml"
+  ddev mutagen sync >/dev/null 2>&1 || true
+  run ddev phpstan "${m}"
+  refute_output --partial "phpstan-baseline.neon"
+  mv "${m}/phpstan-baseline.neon" "${m}/my-baseline.neon"
+  ddev mutagen sync >/dev/null 2>&1 || true
+  run ddev phpstan "${m}"
+  assert_output --partial "  - /var/www/html/${m}/my-baseline.neon"
+}
+
 @test "phpstan: nothing is neutralised without extension-installer" {
   install_strict_rules
   install_shipmonk modern
@@ -239,6 +268,100 @@ NEON
   install_shipmonk modern
 
   ddev phpstan web/modules/custom/clean_module
+  run ddev exec "ls /tmp/phpstan-*.neon 2>/dev/null | wc -l | tr -d ' '"
+  assert_output "0"
+}
+
+# A module phpstan.neon, as Smart Date has: a level, an excluded path and a
+# baseline include, all relative to the module.
+MODULE_DIR="web/modules/custom/clean_module"
+module_config() {
+  printf '%s\n' 'includes:' '  - phpstan-baseline.neon' 'parameters:' '  level: 1' \
+    '  excludePaths:' '    - src/Excluded.php' > "${MODULE_DIR}/${1:-phpstan.neon}"
+  echo 'parameters: {}' > "${MODULE_DIR}/phpstan-baseline.neon"
+}
+
+# `ddev phpstan` run from the module directory.
+module_phpstan() {
+  (cd "${MODULE_DIR}" && ddev phpstan "$@")
+}
+
+@test "phpstan: a module's own phpstan.neon gets the site-only extensions switched off too" {
+  register_extensions phpstan/phpstan-strict-rules shipmonk/dead-code-detector
+  install_strict_rules
+  install_shipmonk modern
+  module_config
+
+  run module_phpstan
+  assert_success
+  # The temp config includes the module's config first, then the switch-offs,
+  # and not the bundled config.
+  assert_output --regexp "== /tmp/phpstan-[A-Za-z0-9]+\.neon"
+  assert_line "  - /var/www/html/${MODULE_DIR}/phpstan.neon"
+  [ "$(printf '%s\n' "${output}" | grep -n "/${MODULE_DIR}/phpstan.neon" | head -1 | cut -d: -f1)" -lt \
+    "$(printf '%s\n' "${output}" | grep -n '^  - /tmp/phpstan-' | head -1 | cut -d: -f1)" ]
+  refute_output --partial "module-developer/config/phpstan.neon"
+  assert_output --partial "allRules: false"
+  assert_output --partial "checkFunctionNameCase: false"
+  assert_output --partial "deadMethods: false"
+}
+
+@test "phpstan: phpstan.neon.dist and phpstan.dist.neon in a module are handled the same way" {
+  register_extensions phpstan/phpstan-strict-rules
+  install_strict_rules
+  module_config phpstan.neon.dist
+  run module_phpstan
+  assert_success
+  assert_line "  - /var/www/html/${MODULE_DIR}/phpstan.neon.dist"
+  assert_output --partial "allRules: false"
+
+  rm "${MODULE_DIR}/phpstan.neon.dist"
+  module_config phpstan.dist.neon
+  run module_phpstan
+  assert_success
+  assert_line "  - /var/www/html/${MODULE_DIR}/phpstan.dist.neon"
+}
+
+@test "phpstan: a module's own phpstan.neon is passed as it is when nothing needs switching off" {
+  install_strict_rules
+  module_config
+  run module_phpstan
+  assert_success
+  assert_line "== ./phpstan.neon"
+  refute_output --partial "/tmp/phpstan-"
+
+  # Also when the module requires the registered packages itself.
+  register_extensions phpstan/phpstan-strict-rules
+  cat > "${MODULE_DIR}/composer.json" <<'JSON'
+{"name": "drupal/clean_module", "require-dev": {"phpstan/phpstan-strict-rules": "^2"}}
+JSON
+  run module_phpstan
+  assert_success
+  assert_line "== ./phpstan.neon"
+  refute_output --partial "strictRules"
+}
+
+@test "phpstan: a project phpstan.neon still wins over a module's, unchanged" {
+  register_extensions phpstan/phpstan-strict-rules
+  install_strict_rules
+  module_config
+  echo 'parameters: {level: 0}' > phpstan.neon
+  run module_phpstan
+  assert_success
+  assert_output --partial "NO TEMP CONFIG"
+}
+
+@test "phpstan: temp neons are removed after a run with a module's own phpstan.neon" {
+  register_extensions phpstan/phpstan-strict-rules shipmonk/dead-code-detector
+  install_strict_rules
+  install_shipmonk modern
+  module_config
+  module_phpstan
+  run ddev exec "ls /tmp/phpstan-*.neon 2>/dev/null | wc -l | tr -d ' '"
+  assert_output "0"
+  # With nothing to switch off, the unused temp config is removed before exec.
+  rm -rf vendor/phpstan/extension-installer
+  module_phpstan
   run ddev exec "ls /tmp/phpstan-*.neon 2>/dev/null | wc -l | tr -d ' '"
   assert_output "0"
 }

@@ -22,6 +22,7 @@ setup_file() {
   ddev start -y
 
   copy_fixture clean_module
+  fake_build_setup
 }
 
 teardown_file() {
@@ -37,6 +38,8 @@ setup() {
 
 teardown() {
   cd "${TESTDIR}"
+  ddev exec "find ${FAKE_DATA} -mindepth 1 -maxdepth 1 -exec rm -rf {} +" >/dev/null 2>&1 || true
+  remove_fixture other_module
   rm -rf vendor
   rm -f phpunit.xml phpunit.xml.dist phpcs.xml phpcs.xml.dist .phpcs.xml
 }
@@ -136,4 +139,55 @@ XML
   run ddev phpunit "${TESTDIR}/web/modules/custom/clean module"
   assert_success
   assert_output --partial "ARGS:/var/www/html/web/modules/custom/clean module"
+}
+
+# ---------------------------------------------------------------------------
+# Paths translated into a variant build (see fake_build in helpers.bash)
+# ---------------------------------------------------------------------------
+
+@test "build: an absolute host path into the module is translated into the build's module folder" {
+  fake_build current
+  run in_container_run "" "" variants run current phpstan analyse "'${TESTDIR}/${FAKE_MODULE}/src'"
+  assert_success
+  assert_line "PWD:${FAKE_BUILD}/current/${FAKE_MODULE}"
+  assert_line --regexp "^ARGS:analyse --autoload-file=[^ ]+ --configuration=[^ ]+ ${FAKE_BUILD}/current/${FAKE_MODULE}/src\$"
+}
+
+@test "build: relative and absolute container paths are translated; the module comes from the path" {
+  fake_build current
+  # From the project root: the module is found from the path argument.
+  run in_container_run "" "" variants run current phpunit "${FAKE_MODULE}/src" --stop-on-failure
+  assert_success
+  assert_line "PWD:${FAKE_BUILD}/current"
+  assert_line "ARGS:--bootstrap=${FAKE_BUILD}/current/web/core/tests/bootstrap.php --display-all-issues ${FAKE_BUILD}/current/${FAKE_MODULE}/src --stop-on-failure"
+
+  run in_container_run "${FAKE_MODULE}/src" "" variants run current phpstan analyse "/var/www/html/${FAKE_MODULE}/clean_module.module"
+  assert_success
+  assert_line --regexp "^ARGS:analyse .* ${FAKE_BUILD}/current/${FAKE_MODULE}/clean_module\.module\$"
+}
+
+@test "build: with no path, a subdirectory of the module maps to the same place in the build" {
+  fake_build current
+  run in_container_run "${FAKE_MODULE}/src" "" variants run current phpunit
+  assert_success
+  assert_line "ARGS:--bootstrap=${FAKE_BUILD}/current/web/core/tests/bootstrap.php --display-all-issues ${FAKE_BUILD}/current/${FAKE_MODULE}/src"
+
+  # Outside the module (root set by hand), the module's folder in the build.
+  run in_container_run "" "MODULE_DEVELOPER_DRUPAL_ROOT=${FAKE_BUILD}/current" phpstan
+  assert_success
+  assert_line --regexp "^ARGS:analyse .* ${FAKE_BUILD}/current/${FAKE_MODULE}\$"
+}
+
+@test "build: a path outside the module isn't translated but made absolute; parallel-lint paths stay live" {
+  copy_fixture clean_module other_module
+  ddev mutagen sync >/dev/null 2>&1 || true
+  fake_build current
+  run in_container_run "" "MODULE_DEVELOPER_DRUPAL_ROOT=${FAKE_BUILD}/current" phpstan analyse web/modules/custom/other_module
+  assert_success
+  assert_line --regexp "^ARGS:analyse .* /var/www/html/web/modules/custom/other_module\$"
+
+  run in_container_run "" "" variants run current parallel-lint "'${TESTDIR}/${FAKE_MODULE}/src'"
+  assert_success
+  assert_line "PWD:/var/www/html"
+  assert_line "ARGS:-e php,module,install,theme,inc,profile --exclude vendor --exclude node_modules /var/www/html/${FAKE_MODULE}/src"
 }

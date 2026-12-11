@@ -3,11 +3,23 @@
 [![last commit](https://img.shields.io/github/last-commit/mandclu/ddev-module-developer)](https://github.com/mandclu/ddev-module-developer/commits)
 [![release](https://img.shields.io/github/v/release/mandclu/ddev-module-developer)](https://github.com/mandclu/ddev-module-developer/releases/latest)
 
+
 # DDEV Module Developer
 
 DDEV add-on providing code quality validation commands for Drupal module development. The commands and their default configurations [match the Drupal GitLab CI template](https://www.drupal.org/project/gitlab_templates) from the Drupal Association, so code that passes locally will pass in CI.
 
 All tools are installed at container build time — they are available immediately after `ddev restart` with no per-start installation overhead.
+
+
+## Documentation
+
+This README covers installing the add-on, the commands and a first run of `ddev checks`. The rest is in [`docs/`](docs/):
+
+- [`ddev checks`](docs/checks.md): warnings and `allow_failure`, strict mode, skipping checks, environment warnings, `--fresh-current`, and PHPUnit.
+- [CI variants and builds](docs/variants.md): testing against the other Drupal core and PHP versions CI can use, building them locally, running tools against a build, and the Drupal CMS job.
+- [Configuration](docs/configuration.md): every flag, environment variable and `.gitlab-ci.yml` variable the commands read, which one wins when several apply, and each tool's config files.
+- [Differences from CI](docs/ci-differences.md): where local results can still differ from the pipeline, and why.
+- [TROUBLESHOOTING.md](TROUBLESHOOTING.md): fixes for common problems.
 
 
 ## Related add-ons and overlap
@@ -40,7 +52,7 @@ ddev restart
 ddev core-js-install
 ```
 
-Without this step both commands still work using the bundled fallback configurations.
+Without this step both commands still work using the bundled fallback configurations. Those run the latest Stylelint and ESLint plugins installed in the image, not the versions core pins, so they can report problems CI doesn't (see [Stylelint](docs/ci-differences.md#stylelint-and-ci)). `ddev core-js-install` runs Yarn through Corepack, as CI does, because core's `package.json` names the Yarn version it needs.
 
 
 ## Commands
@@ -49,6 +61,7 @@ This add-on provides the following DDEV commands, all running inside the web con
 
 - `ddev checks` — Run all Drupal GitLab CI checks in sequence and print a summary. See [Running all checks](#running-all-checks) below.
 - `ddev checks-fixes` — Auto-fix code style violations by running `phpcbf`, `eslint --fix`, and `stylelint --fix` in sequence. See [Automatically fix coding standard violations](#automatically-fix-coding-standard-violations) below.
+- `ddev composer-lint` — Run CI's `composer-lint` job: `composer validate` on your module's `composer.json`, then `parallel-lint`. See [Composer lint](docs/checks.md#composer-lint).
 - `ddev parallel-lint` — Run [php-parallel-lint](https://github.com/php-parallel-lint/php-parallel-lint) to check PHP files for syntax errors.
 - `ddev phpcs` — Run [PHP_CodeSniffer](https://github.com/PHPCSStandards/PHP_CodeSniffer) against Drupal coding standards.
 - `ddev phpcbf` — Auto-fix phpcs violations using PHP Code Beautifier and Fixer.
@@ -60,6 +73,10 @@ This add-on provides the following DDEV commands, all running inside the web con
 - `ddev eslint` — Run [ESLint](https://eslint.org) on JavaScript and YAML files, with Prettier formatting checks.
 - `ddev cspell` — Run [CSpell](https://cspell.org) spell-checking across project files. When the module is its own git repository, files ignored by the module's own `.gitignore` are skipped (they never exist in a fresh CI clone). This does not apply to a module without a `.git` of its own, such as one installed by Composer: there, every file is checked and the site's `.gitignore` is never used.
 - `ddev core-js-install` — Run `yarn install` in `web/core` so `eslint` and `stylelint` use Drupal core's own configuration files instead of the bundled fallback. See step 4 of [Install](#install) above.
+- `ddev variants list` — Show the Drupal GitLab CI variants (current, max PHP, previous and next minor, previous and next major), whether your `.gitlab-ci.yml` opts into each, the Drupal core and PHP versions CI would use, and the state of each local build. See [CI variants](docs/variants.md#ci-variants-and-builds) below.
+- `ddev variants build | clean | shell | copy` — Build a variant's codebase the way CI's composer job does, then remove it, open a shell in it, or copy parts of it into the project. See [Building variants](docs/variants.md#building-variants) below.
+- `ddev variants run <variant> parallel-lint | phpstan | phpunit [args]` (and `ddev variants run current phpcs | composer-lint`) — Run one of those tools against a variant's build, the way CI's job for it does. See [Running tools against a build](docs/variants.md#running-tools-against-a-build) below.
+- `ddev variants build drupal-cms` / `ddev variants run drupal-cms` — Build and run CI's Drupal CMS job: install your module into Drupal CMS's starter site template and check that the site still serves its pages. See [The Drupal CMS job](docs/variants.md#the-drupal-cms-job) below.
 
 Pass a path as the first argument to any command to target a specific file or directory:
 
@@ -82,6 +99,9 @@ ddev checks
 ddev phpcs
 ddev phpunit
 ```
+
+`ddev phpunit` and `ddev phpstan` do the same when you pass only flags, because CI always passes the module: `ddev phpunit --stop-on-failure` tests the current directory, as `ddev phpunit` does. Flags that choose the tests or run none keep their meaning and get no path: `--testsuite`, `--list-suites`, `--version`, `--help`, and phpstan's subcommands other than `analyse`. Run from outside a module (the project root, say), flags-only runs get no path.
+
 
 ### Absolute host paths
 
@@ -119,19 +139,19 @@ under the project root.
 
 `ddev checks` runs the same sequence of code quality jobs that the [Drupal GitLab Templates](https://www.drupal.org/project/gitlab_templates) pipeline runs, in the same order:
 
-1. **PHP Lint** (`parallel-lint`) — fast syntax check; catches parse errors before heavier tools run.
+1. **Composer lint** (`composer-lint`) — `composer validate` on your module's `composer.json`, then a fast PHP syntax check (`parallel-lint`) that catches parse errors before heavier tools run.
 2. **PHP CodeSniffer** — Drupal coding standards.
 3. **PHPStan** — static analysis.
 4. **ESLint** — JavaScript and YAML formatting.
 5. **Stylelint** — CSS/SCSS validation.
 6. **CSpell** — spell checking.
-7. **PHPUnit** — unit and functional tests, but only when all preceding checks pass and the Drupal test bootstrap is installed. Automatically skipped otherwise.
+7. **PHPUnit** — unit and functional tests, but only when no preceding check failed hard (warnings don't count) and the Drupal test bootstrap is installed. Automatically skipped otherwise.
 
 Each tool prints its normal output inline. At the end, a summary shows the result for every check:
 
 ```
 ══════════════════════════════════════════════════════
-  ✓  PHP Lint
+  ✓  Composer lint
   ✓  PHP CodeSniffer
   ✓  PHPStan
   ✓  ESLint
@@ -142,181 +162,9 @@ Each tool prints its normal output inline. At the end, a summary shows the resul
 Result: passed  (1 skipped, 6 passed)
 ```
 
-`ddev checks` exits 0 when all checks pass and 1 when any check fails.
+`ddev checks` exits 0 when every check passes or every failure is a warning (`⚠`), and 1 when any check fails hard (`✗`). As in CI, most lint failures are warnings by default; see [Warnings and allow_failure](docs/checks.md#warnings-and-allow_failure) and `--strict`.
 
-
-### Bonus checks
-
-Pass `--bonus` to also run checks that are not part of the Drupal GitLab CI pipeline but are available in this add-on:
-
-```sh
-ddev checks --bonus
-ddev checks --bonus web/modules/custom/mymodule
-```
-
-Bonus checks run after the CI checks and do not affect the phpunit gate. They are treated as hard failures (no `allow_failure` equivalent):
-
-- **PHP Mess Detector** — code quality and complexity metrics.
-- **PHP Compatibility** — detects PHP version compatibility issues.
-
-
-### Warnings and allow_failure
-
-Some projects configure certain CI jobs to allow failure (for example, during a transition period). This add-on respects the same variables the Drupal GitLab CI pipeline uses. Set them in the `variables:` block of your `.gitlab-ci.yml`:
-
-| Variable | Effect |
-|---|---|
-| `_ALL_VALIDATE_ALLOW_FAILURE: "1"` | All CI validation checks show failures as warnings |
-| `_PHPCS_ALLOW_FAILURE: "1"` | phpcs failures show as warnings |
-| `_PHPSTAN_ALLOW_FAILURE: "1"` | phpstan failures show as warnings |
-| `_ESLINT_ALLOW_FAILURE: "1"` | eslint failures show as warnings |
-| `_STYLELINT_ALLOW_FAILURE: "1"` | stylelint failures show as warnings |
-| `_CSPELL_ALLOW_FAILURE: "1"` | cspell failures show as warnings |
-| `_PHPUNIT_ALLOW_FAILURE: "1"` | phpunit failures show as warnings |
-
-When a check is configured to allow failure and it fails, it shows as `⚠` in the summary. If every failure was a warning (no hard failures), `ddev checks` exits 0 with `Result: passed with warnings`.
-
-Per-tool variables take precedence over `_ALL_VALIDATE_ALLOW_FAILURE`, matching how GitLab CI applies these settings.
-
-
-### Skipping checks
-
-`ddev checks` also respects `SKIP_*` variables from `.gitlab-ci.yml`. A skipped check is shown as `-` in the summary and does not affect the exit status:
-
-| Variable | Effect |
-|---|---|
-| `SKIP_COMPOSER_LINT: "1"` | Skips `parallel-lint` |
-| `SKIP_PHPCS: "1"` | Skips `phpcs` |
-| `SKIP_PHPSTAN: "1"` | Skips `phpstan` |
-| `SKIP_ESLINT: "1"` | Skips `eslint` |
-| `SKIP_STYLELINT: "1"` | Skips `stylelint` |
-| `SKIP_CSPELL: "1"` | Skips `cspell` |
-| `SKIP_PHPUNIT: "1"` | Skips `phpunit` |
-
-
-### PHPUnit prerequisites
-
-`ddev phpunit` requires `drupal/core-dev` to be installed in your project. If it is not already present, add it with:
-
-```sh
-ddev composer require --dev drupal/core-dev -W
-```
-
-The `-W` flag (`--with-all-dependencies`) is needed to allow Composer to adjust the versions of shared packages (such as `sebastian/diff`) to satisfy `phpunit`'s constraints alongside those of `drupal/core`.
-
-If your project has a `phpunit.xml` or `phpunit.xml.dist` in the project root, `ddev phpunit` uses it as-is. Without one, the command bootstraps from `web/core/tests/bootstrap.php` and sets the following DDEV-standard defaults so all test types work out of the box:
-
-| Environment variable             | Default value                               |
-| -------------------------------- | ------------------------------------------- |
-| `SIMPLETEST_BASE_URL`            | `$DDEV_PRIMARY_URL`                         |
-| `SIMPLETEST_DB`                  | `mysql://db:db@db/db`                       |
-| `BROWSERTEST_OUTPUT_DIRECTORY`   | `web/sites/simpletest/browser_output`       |
-
-Override any of these by setting them in `.ddev/config.yaml` under `web_environment` before running the command.
-
-By default, `ddev phpunit` passes `--display-all-issues` to PHPUnit so that deprecations, notices, and warnings are shown inline rather than summarised. To suppress this output, set `PHPUNIT_DISPLAY_ALL_ISSUES=0` in `.ddev/config.yaml`:
-
-```yaml
-web_environment:
-  - PHPUNIT_DISPLAY_ALL_ISSUES=0
-```
-
-
-## Configuration
-
-Each command follows a three-level priority for its configuration:
-
-1. **Project config** — if a config file exists in your project root (e.g. `phpcs.xml`, `phpstan.neon`, `.stylelintrc.json`), it is used as-is.
-2. **Drupal core config** — for `eslint` and `stylelint`, if `core/node_modules` is installed, the command uses `core/.eslintrc.passing.json` and `core/.stylelintrc.json` respectively — the same files used in the GitLab CI pipeline.
-3. **Bundled defaults** — if neither of the above is found, the add-on's own default configs in `.ddev/module-developer/config/` are used. These match the [Drupal GitLab Templates](https://www.drupal.org/project/gitlab_templates) defaults.
-
-### Overriding a tool's configuration
-
-Place a config file in your project root to override the bundled default for any tool:
-
-| Tool           | Config file(s)                                                                              |
-| -------------- | ------------------------------------------------------------------------------------------- |
-| phpcs / phpcbf | `phpcs.xml` or `phpcs.xml.dist`                                                             |
-| phpstan        | `phpstan.neon` or `phpstan.neon.dist`                                                       |
-| rector         | `rector.php` or `rector.php.dist`                                                           |
-| stylelint      | `.stylelintrc.json` (or any [supported format](https://stylelint.io/user-guide/configure/)) |
-| eslint         | `.eslintrc.json` (or any [supported format](https://eslint.org/docs/latest/use/configure/)) |
-| cspell         | `.cspell.json`                                                                              |
-
-The bundled `phpcs.xml` matches the [GitLab Templates default](https://git.drupalcode.org/project/gitlab_templates/-/blob/main/assets/phpcs.xml.dist): only the `Drupal` standard is enforced; `DrupalPractice` is commented out and can be enabled if required.
-
-The bundled `phpstan.neon` runs at level 0, matching the GitLab Templates default. To raise the level, add a `phpstan.neon` to your project root:
-
-```neon
-parameters:
-  level: 2
-```
-
-### PHPStan and the Drupal extension
-
-The Drupal GitLab CI Docker image pre-installs `mglaman/phpstan-drupal`, so the template's `phpstan.neon` does not reference it. In DDEV there is no such pre-built image, so when no project-level config is found the `phpstan` command automatically injects the extension. If you supply your own `phpstan.neon` and want the Drupal extension, add the includes explicitly:
-
-```neon
-includes:
-  - /usr/local/composer/vendor/mglaman/phpstan-drupal/extension.neon
-  - /usr/local/composer/vendor/mglaman/phpstan-drupal/rules.neon
-```
-
-### PHPStan extensions your site has but CI doesn't
-
-If your site uses `phpstan/extension-installer`, every PHPStan extension in its `vendor/` directory loads automatically, whichever config file is used. The project that drupal.org CI builds for a module has only `drupal/core-dev`'s extensions, plus whatever the module's own `composer.json` requires. An extension your site installs for other work can therefore report errors that CI never reports. It can also fail `ddev checks`, which then skips PHPUnit.
-
-When the bundled config is used (no `phpstan.neon` in the project root or module), `ddev phpstan` switches off the rules of these extensions if your site has them installed:
-
-| Extension | What is switched off |
-| --- | --- |
-| `phpstan/phpstan-strict-rules` | Every rule (`strictRules.allRules` and each individual toggle). Also the core PHPStan settings it changes, such as `checkFunctionNameCase`, which go back to PHPStan's defaults. |
-| `shipmonk/dead-code-detector` | Every detector under `shipmonkDeadCode.detect` that the installed version has. Before 0.13 there is no `detect` setting, so its `shipmonk.deadMethod` and `shipmonk.deadConstant` errors are ignored instead. |
-
-Nothing changes when:
-
-- the extension isn't installed;
-- your site excludes it through `extra.phpstan/extension-installer.ignore`;
-- the module itself requires it in `composer.json` (`require` or `require-dev`), because CI installs it too in that case.
-
-Other extensions are left alone:
-
-- `phpstan-deprecation-rules` and `phpstan-phpunit` also run in CI.
-- `jangregor/phpstan-prophecy` only adds type information.
-- `phpat/phpat` does nothing until you configure architecture tests.
-
-If a `phpstan.neon` in your project or module is used, these extensions are not switched off. That config decides what runs.
-
-### Ignoring files
-
-Most tools support an ignore file in the project root:
-
-- phpcs: `<exclude-pattern>` entries in your `phpcs.xml`
-- stylelint: `.stylelintignore`
-- eslint: `.eslintignore`
-- cspell: `ignorePaths` in `.cspell.json`
-
-### Accepting cspell words into the project dictionary
-
-`cspell` has no native autofix — there's nothing in your source files to
-rewrite for a spelling issue. `ddev cspell --accept-words` does **not** fix
-anything; it collects every word CSpell doesn't currently recognize and
-appends any not already present to the project dictionary
-(`.cspell-project-words.txt` by default, or whatever `_CSPELL_DICTIONARY` is
-set to in `.gitlab-ci.yml`), in the directory you ran the command from. The
-file is deduplicated and sorted alphabetically after each run, and is created
-if it doesn't already exist.
-
-```sh
-ddev cspell --accept-words
-ddev cspell --accept-words web/modules/custom/mymodule
-```
-
-Because it accepts every flagged word indiscriminately — including genuine
-typos — always review the resulting diff to `.cspell-project-words.txt`
-before committing. It is intended for triaging a large initial backlog of
-false positives, not as a substitute for fixing real misspellings. For this
-reason it is **not** included in `ddev checks-fixes`.
+`ddev checks` has options that change what runs and how it counts, and with CI variants opted into in your `.gitlab-ci.yml` it also runs PHPStan and PHPUnit against local builds of them. See [`ddev checks`](docs/checks.md) and [CI variants and builds](docs/variants.md).
 
 
 ## Automatically fix coding standard violations
@@ -327,6 +175,8 @@ reason it is **not** included in `ddev checks-fixes`.
 ddev checks-fixes
 ddev checks-fixes web/modules/custom/mymodule
 ```
+
+What the fixers rewrite depends on your versions, so `checks-fixes` ends with the PHP, Drupal core and PHP_CodeSniffer/Coder lines of [Environment warnings](docs/checks.md#environment-warnings) where they differ from CI's (`--no-env-warnings` hides them).
 
 The individual fixers can also be run directly:
 
@@ -353,50 +203,7 @@ ddev phpcbf -q
 
 ## Troubleshooting
 
-**"Error: unknown command"**
-
-Commands are only available when the DDEV project type is `drupal`. Confirm the type in `.ddev/config.yaml`:
-
-```yaml
-type: drupal
-```
-
-> [!TIP]
-> Run `ddev restart` after editing `.ddev/config.yaml`.
-
-**ESLint or Stylelint reports missing plugin errors**
-
-The bundled fallback configs use globally installed plugins. If you are pointing ESLint or Stylelint at a custom config that references plugins not installed globally, either install those plugins inside the container or add them to your project's `package.json` and run `yarn install` / `npm install`.
-
-**Updating the add-on doesn't seem to take effect**
-
-`ddev add-on get` will not overwrite a project file that lacks the `#ddev-generated` marker, since that's how it tells apart its own generated files from ones you've customized. If a file was ever installed by a version of this add-on before that marker was added to it (this happened historically for `web-build/Dockerfile`, `.eslintrc.json`, and `.prettierrc.json`), later updates to that file will silently be skipped forever, even though every other file updates normally. `ddev add-on get` reports this case explicitly:
-
-```
-NOT overwriting .ddev/web-build/Dockerfile. The #ddev-generated signature was not found in the file, so it will not be overwritten.
-```
-
-If you see this message, remove the affected file and reinstall so it gets rebuilt with the marker in place, then rebuild the container:
-
-```sh
-rm .ddev/web-build/Dockerfile
-ddev add-on get mandclu/ddev-module-developer
-ddev restart
-```
-
-Once reinstalled, the file carries the marker and future updates apply automatically.
-
-**PHPStan cannot find Drupal classes**
-
-Make sure `drupal_root` is set correctly. When using the bundled config the `phpstan` command sets this automatically from `$DDEV_DOCROOT`. If you supply your own `phpstan.neon`, add:
-
-```neon
-parameters:
-  drupal:
-    drupal_root: /var/www/html/web
-```
-
-Adjust the path to match your project's docroot.
+See [TROUBLESHOOTING.md](TROUBLESHOOTING.md): unknown commands, missing plugins, updates that don't take effect, PHPStan and Drupal classes, CI variants, FunctionalJavascript tests and the module-developer volume.
 
 
 ## Contributing

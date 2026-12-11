@@ -1,0 +1,31 @@
+# Fixture for tests/ci-versions.bats: a trimmed copy of
+# includes/include.drupalci.hidden-variables.yml from
+# https://git.drupalcode.org/project/gitlab_templates at the default-ref tag,
+# commit 36d594cc8b6f87c47685cbcdd5e5629b07c795ab (December 2026). Only the
+# variables the resolver reads are kept, plus a multi-line one and a deprecated
+# one to exercise the parser. Values are frozen here on purpose: the resolver
+# itself never hard-codes them.
+
+variables:
+  CORE_STABLE: '~11.0'
+  CORE_SECURITY: '11.4.14'
+  CORE_SUPPORTED: '11.4.x-dev'
+  CORE_PREVIOUS_MINOR: '~11.3.0'
+  CORE_PREVIOUS_STABLE: '~10.0'
+  CORE_MINOR: '11.x-dev'
+  CORE_NEXT_MINOR: '11.5.x-dev'
+  CORE_MAJOR_DEVELOPMENT: 'main-dev'
+  CORE_PHP_MIN: '8.3'
+  CORE_PHP_MAX: '8.5'
+  CORE_PHP_NEXT: '8.6'
+  CORE_NEXT_PHP_MIN: '8.5'
+  CORE_NEXT_PHP_MAX: '8.5'
+  CORE_PREVIOUS_PHP_MIN: '8.1'
+  CORE_PREVIOUS_PHP_MAX: '8.4'
+  MYSQL_PERCONA_MARIADB: 'mysql'
+  SQLITE: 'sqlite'
+  CORE_MYSQL_TEST_DEFAULT: '8'
+  DRUPAL_NEXT_MAJOR: '12'
+  DIVIDER: " \n******************************************************************************************"
+  _TARGET_CORE: ''
+  _CONFIG_DOCKERHUB_ROOT: 'registry.gitlab.com/drupal-infrastructure/drupalci/drupalci-environments'

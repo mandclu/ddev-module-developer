@@ -8,8 +8,10 @@ Besides the "current" run, the Drupal GitLab Templates can test a module against
 | `max-php` | `OPT_IN_TEST_MAX_PHP` | `CORE_STABLE` | `CORE_PHP_MAX` |
 | `previous-minor` | `OPT_IN_TEST_PREVIOUS_MINOR` | `CORE_PREVIOUS_MINOR` | `_TARGET_PHP` |
 | `previous-major` | `OPT_IN_TEST_PREVIOUS_MAJOR` | `CORE_PREVIOUS_STABLE` | `CORE_PREVIOUS_PHP_MIN` |
-| `next-minor` | `OPT_IN_TEST_NEXT_MINOR` | `CORE_NEXT_MINOR` (dev stability) | `_TARGET_PHP` |
+| `next-minor` | `OPT_IN_TEST_NEXT_MINOR` (on by default while the next minor has a beta or release candidate) | `CORE_NEXT_MINOR` (dev stability) | `_TARGET_PHP` |
 | `next-major` | `OPT_IN_TEST_NEXT_MAJOR` | `CORE_MAJOR_DEVELOPMENT` (dev stability) | `CORE_NEXT_PHP_MIN` |
+
+The defaults come from the templates, not from the add-on. `current` is always on unless you turn it off. Next minor is on by default only while the next Drupal minor has a beta or release candidate, so that modules are tested against it before it is released; the templates turn it off again once that minor is current. Set `OPT_IN_TEST_NEXT_MINOR: "0"` (or `"1"`) to decide yourself. The others are off unless you opt in.
 
 The templates also have a **Drupal CMS** job (`OPT_IN_TEST_DRUPAL_CMS`), which installs your module into a Drupal CMS site. It is listed and built like a variant, as `drupal-cms`, but runs no PHPStan or PHPUnit; see [The Drupal CMS job](#the-drupal-cms-job).
 
@@ -173,7 +175,7 @@ In CI, each phpunit job gets a fresh database container. Here, each build gets a
 
 ## The Drupal CMS job
 
-The templates include a `Drupal CMS` job from the Drupal CMS project's own `site-templates.ci.yml`. With `OPT_IN_TEST_DRUPAL_CMS: "1"`, it creates a `drupal/recommended-project`, requires your module (from its own directory, as a Composer path repository) together with a site template (`_DCMS_SITE_TEMPLATE_NAME`, default `drupal/drupal_cms_starter`, at `_DCMS_SITE_TEMPLATE_VERSION`, default `@stable`) and drush, installs the site template on SQLite, enables your module, serves the site and visits a few pages (`PAGES`, default `/` and `/user/login`). It fails when any step does, or when a page doesn't answer with a success status.
+The templates have a `Drupal CMS` job, which runs a test script from the Drupal CMS project itself (`ci/site-templates-ci-test.sh`). With `OPT_IN_TEST_DRUPAL_CMS: "1"`, it creates a `drupal/recommended-project`, requires your module (from its own directory, as a Composer path repository) together with a site template (`_DCMS_SITE_TEMPLATE_NAME`, default `drupal/drupal_cms_starter`, at `_DCMS_SITE_TEMPLATE_VERSION`, default `@stable`) and drush, installs the site template on SQLite, enables your module, serves the site and visits a few pages (`PAGES`, default `/` and `/user/login`). It fails when any step does, or when a page doesn't answer with a success status.
 
 The add-on reproduces it as `drupal-cms`:
 
@@ -194,9 +196,11 @@ ddev variants list               # its row: template, PHP, status
   ```
 
   It exits 0 when every step and page succeeds, and 1 otherwise. The server stops when the run ends, also when it fails or is interrupted. Its log is in the build, at `.module-developer/drush-serve.log`.
-- **Settings.** `_DCMS_SITE_TEMPLATE_NAME`, `_DCMS_SITE_TEMPLATE_VERSION`, `PAGES` and `PHP_VERSION` are read from your `.gitlab-ci.yml` (top-level, or under `variables:` on the `Drupal CMS:` job), as CI reads them.
+- **Settings.** `_DCMS_SITE_TEMPLATE_NAME`, `_DCMS_SITE_TEMPLATE_VERSION`, `PAGES`, `PHP_VERSION`, `_DRUPAL_CMS_TAG` and `CMS_STABLE` are read from your `.gitlab-ci.yml` (top-level, or under `variables:` on the `Drupal CMS:` job), as CI reads them.
 - **Stale.** The build goes stale when your `composer.json`, the files at the top of your module, the template, its version, PHP, or a `COMPOSER_*` setting changes. Because CI always installs the latest releases, a drupal-cms build also goes stale after `MODULE_DEVELOPER_DEV_BUILD_MAX_AGE` days (default 7), whatever it installed.
-- **Which steps.** The add-on follows the job as written in Drupal CMS's `site-templates.ci.yml` 2.2.10, the version the templates include today. When the templates include a different version, `ddev variants list` and `ddev variants build` say so, because the job may then do something the add-on doesn't.
+- **Which Drupal CMS release.** CI takes the test script from a Drupal CMS release: `_DRUPAL_CMS_TAG` when you set it, otherwise `CMS_STABLE` (the templates' default is `~2.0`). A value starting with `~` means the latest stable, supported Drupal CMS release that matches it, from drupal.org's release list. The add-on works the release out the same way, by running the templates' own `get-dcms-tag.php` against a cached copy of that list (refreshed like the other upstream files, and used as it is when you are offline). `ddev variants list` and the `ddev checks` line name it, for example `drupal_cms 2.3.0`. Changing the release doesn't make a build stale, because the steps don't depend on it.
+- **Which steps.** The add-on doesn't run the script; it runs the same steps itself, as written in `ci/site-templates-ci-test.sh` at Drupal CMS 2.3.0. When the script at the release CI would use differs from that copy, `ddev variants list`, `ddev variants build` and `ddev checks` say so, because the job may then do something the add-on doesn't. Templates older than 1.17.7 run the same steps from Drupal CMS's `site-templates.ci.yml`, which they include at a fixed version (2.2.10 in 1.17.6). If your `.gitlab-ci.yml` pins such a version, the add-on checks that file against its 2.2.10 copy instead.
+- **A release without the script.** Drupal CMS releases before 2.3.0 have no `ci/site-templates-ci-test.sh`. With `_DRUPAL_CMS_TAG: 2.2.8`, say, CI's job fails, and so does `ddev variants build drupal-cms`. See [TROUBLESHOOTING.md](../TROUBLESHOOTING.md#the-drupal-cms-build-fails-drupal_cms-has-no-cisite-templates-ci-testsh).
 - `ddev variants shell drupal-cms` opens a shell in the Drupal project (`drupal/`), and `copy` and `clean` work as for any variant. Composer links your module into the project by its absolute path in the volume, as CI's does, so a copied `drupal/` doesn't work elsewhere. The drupal-cms build has no database on the server (it uses SQLite), so `clean` drops none.
 
 
@@ -235,11 +239,11 @@ ddev variants list               # its row: template, PHP, status
 **The Drupal CMS job** gets the last line of the summary when your `.gitlab-ci.yml` opts into it (or with `--variants=drupal-cms`), and runs as `ddev variants run drupal-cms` does:
 
 ```
-  ✓  Drupal CMS (drupal_cms_starter 2.2.10 · Drupal 11.4.14 · PHP 8.3)
+  ✓  Drupal CMS (drupal_cms 2.3.0 · drupal_cms_starter 2.3.0 · Drupal 11.4.14 · PHP 8.3)
 ```
 
 - **allow_failure.** On drupal.org, the job runs on its own in a merge request only when `_AUTORUN_DRUPAL_CMS` is `all` or ends in `mr`; otherwise it is a manual job, which GitLab allows to fail. `ddev checks` does the same: with the default (`none`), a failure is a warning, `(warning — allowed to fail: CI's job is manual, _AUTORUN_DRUPAL_CMS is "none")`. With `all` or `mr`, it fails hard unless `allow_failure: true` is set on the `Drupal CMS:` job. `--strict` doesn't change it.
-- **A failed build counts.** When the build failed in one of the job's Composer steps (a module that can't be required alongside the site template, say), that is the job failing, so the line is a `⚠` or `✗` by the rule above, with the reason: `(build failed — composer require failed: …; 'ddev variants build drupal-cms' retries it)`. Once you change your `composer.json` (or the build ages), the failed build reads as stale, and the prompt offers to rebuild it. A build that was refused before Composer ran (no `name` or `type`, PHP not in the image) is a `-` line.
+- **A failed build counts.** When the build failed in one of the job's Composer steps (a module that can't be required alongside the site template, say), that is the job failing, so the line is a `⚠` or `✗` by the rule above, with the reason: `(build failed — composer require failed: …; 'ddev variants build drupal-cms' retries it)`. Once you change your `composer.json` (or the build ages), the failed build reads as stale, and the prompt offers to rebuild it. A Drupal CMS release with no test script fails the job too, and counts the same way; once `_DRUPAL_CMS_TAG` (or `CMS_STABLE`) names another release, the failed build reads as stale. A build that was refused before Composer ran (no `name` or `type`, PHP not in the image) is a `-` line.
 - Like the variant PHPUnit runs, it is skipped after a hard failure in an earlier check, and the stale and never-built prompt covers it.
 
 **Choosing variants.**

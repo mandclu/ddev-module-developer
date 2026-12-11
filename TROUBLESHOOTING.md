@@ -16,6 +16,8 @@ work, see the [README](README.md) and [`docs/`](docs/).
 - [FunctionalJavascript tests crash or crawl](#functionaljavascript-tests-crash-or-crawl)
 - [A build's tests use SQLite instead of the database server](#a-builds-tests-use-sqlite-instead-of-the-database-server)
 - [The drupal-cms build is refused: no name or type](#the-drupal-cms-build-is-refused-no-name-or-type)
+- [The drupal-cms build fails: drupal_cms has no ci/site-templates-ci-test.sh](#the-drupal-cms-build-fails-drupal_cms-has-no-cisite-templates-ci-testsh)
+- [The drupal-cms build fails at composer require: Drupal 12](#the-drupal-cms-build-fails-at-composer-require-drupal-12)
 - [The module-developer volume isn't writable](#the-module-developer-volume-isnt-writable)
 - [The add-on's old web-build/Dockerfile](#the-add-ons-old-web-builddockerfile)
 - [`ddev core-js-install` fails](#ddev-core-js-install-fails)
@@ -351,6 +353,45 @@ DDEV project):
 
 Use `drupal-theme` for a theme and `drupal-recipe` for a recipe. Then run
 `ddev variants build drupal-cms` again.
+
+## The drupal-cms build fails: drupal_cms has no ci/site-templates-ci-test.sh
+
+```
+Can't build drupal-cms for mymodule: drupal_cms 2.2.8 has no ci/site-templates-ci-test.sh (from _DRUPAL_CMS_TAG 2.2.8), so CI's job fails: …
+```
+
+From GitLab Templates 1.17.7, CI's Drupal CMS job downloads its test
+script from the Drupal CMS release that `_DRUPAL_CMS_TAG` names, or
+`CMS_STABLE` when that isn't set. Releases before 2.3.0 don't have the
+script, so CI's job fails there too, after `chmod` can't find the file. Remove
+`_DRUPAL_CMS_TAG` from your `.gitlab-ci.yml` to test against the latest
+release, or set it to 2.3.0 or later (this changes your module's CI
+settings). Then run `ddev variants build drupal-cms` again; `ddev checks`
+offers to rebuild it once the release changes.
+
+## The drupal-cms build fails at composer require: Drupal 12
+
+```
+ERROR: composer require failed: drupal/mymodule, drupal/drupal_cms_starter:@stable and drush/drush can't be installed together (see the log)
+```
+
+with, in the log, lines such as these (the first on PHP 8.3, which CI's job
+uses; the second on PHP 8.5):
+
+```
+drupal/core 12.0.0 requires php >=8.5.0 -> your php version (8.3.x) does not satisfy that requirement.
+drupal/drupal_cms_site_template_base[2.2.0, ..., 2.3.0] require drupal/core ^11.4 -> … but the package is fixed to 12.0.0 (lock file version) …
+```
+
+This isn't your module. Drupal CMS's test script (2.3.0, and the
+`site-templates.ci.yml` older templates include) runs `composer
+create-project drupal/recommended-project` without a version, which has
+installed Drupal 12 since its release, while every Drupal CMS site template
+still requires Drupal 11. CI's Drupal CMS job fails the same way, on any
+PHP version, so the add-on reproduces it rather than hiding it. By default
+the job is manual and allowed to fail, so `ddev checks` shows it as a
+warning. It will pass again once Drupal CMS pins the version in its script
+or its site templates support Drupal 12; no change is needed here.
 
 ## The module-developer volume isn't writable
 

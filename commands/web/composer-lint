@@ -7,7 +7,7 @@
 ## ExecRaw: true
 ## HostWorkingDir: true
 
-# CI's composer-lint job (includes/include.drupalci.main.yml @ 36d594cc), in
+# CI's composer-lint job (includes/include.drupalci.main.yml @ 293f46e0), in
 # its order:
 #   1. `composer validate` on the composer.json CI generates for its build
 #      ($CI_PROJECT_DIR), against a build only: the site has no such file;

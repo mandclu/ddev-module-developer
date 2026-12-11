@@ -1,0 +1,61 @@
+# Fixture for the Drupal CMS tests: a trimmed copy of
+# includes/include.drupalci.main.yml from
+# https://git.drupalcode.org/project/gitlab_templates at the default-ref tag
+# 1.17.7, commit 293f46e0 (December 2026). Only the include list, the two
+# browser services and the 'Drupal CMS' job are kept (its anchors written
+# out, the ones before the job's own steps left out). main-1.17.6.yml is the
+# same file at 1.17.6.
+
+################
+# Secret detection
+################
+include:
+  - template: Jobs/Secret-Detection.gitlab-ci.yml
+
+.with-chrome-legacy: &with-chrome-legacy
+  name: $_CONFIG_DOCKERHUB_ROOT/$_TARGET_CHROMEDRIVER:$_TARGET_CHROMEDRIVER_TAG
+  alias: chrome
+  entrypoint:
+    - chromedriver
+    - '--no-sandbox'
+    - '--log-path=/tmp/chromedriver.log'
+    - '--verbose'
+    - '--allowed-ips='
+
+.with-chrome: &with-chrome
+  name: selenium/standalone-chrome:127.0
+  alias: selenium
+  variables:
+    JAVA_OPTS: '-Dwebdriver.chrome.logfile=/builds/chromedriver.log'
+    SE_NODE_OVERRIDE_MAX_SESSIONS: 'true'
+    SE_NODE_MAX_SESSIONS: '16'
+    SE_SESSION_RETRY_INTERVAL: '1'
+    SE_SESSION_REQUEST_TIMEOUT: '10'
+
+Drupal CMS:
+  stage: build
+  rules:
+    - if: '$OPT_IN_TEST_DRUPAL_CMS != "1"'
+      when: never
+    - if: $_AUTORUN_DRUPAL_CMS =~ $REGEX_ALL
+      when: always
+    - when: manual
+      allow_failure: true
+  variables:
+    SITE_TEMPLATE: $_DCMS_SITE_TEMPLATE_NAME
+    SITE_TEMPLATE_VERSION: $_DCMS_SITE_TEMPLATE_VERSION
+  script:
+    - echo "Project type=$PROJECT_TYPE"
+    # Determine what DCMS source to use.
+    - source $CI_PROJECT_DIR/get-file-via-curl.sh scripts/get-dcms-tag.php
+    - php get-dcms-tag.php $VERBOSE_FLAG
+    # Read the output to create DCMS_SOURCE.
+    - DCMS_SOURCE=$(cat get_dcms_tag_output.txt)
+    - rm get-dcms-tag.php get_dcms_tag_output.txt
+    - echo "DCMS_SOURCE=$DCMS_SOURCE"
+    # Get the test script from the required drupal_cms repository.
+    - curl --retry 3 -OLf https://git.drupalcode.org/project/drupal_cms/-/raw/$DCMS_SOURCE/ci/site-templates-ci-test.sh || CURL_EXIT_CODE=$?
+    - echo "CURL_EXIT_CODE=$CURL_EXIT_CODE"
+    - chmod +x ./site-templates-ci-test.sh
+    # Run the test using source so that all env vars will be available.
+    - source site-templates-ci-test.sh

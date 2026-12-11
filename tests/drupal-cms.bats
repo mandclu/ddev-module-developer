@@ -5,10 +5,16 @@
 # `ddev checks`.
 #
 # Tier 2 (no network): the upstream files come from tests/testdata/upstream/
-# through MODULE_DEVELOPER_TEMPLATES_BASE_URL=file://… (test-only), main.yml
-# trimmed to its include list and the `Drupal CMS` job, and
-# drupal_cms/site-templates.ci.yml verbatim from drupal_cms tag 2.2.10
-# (sha256 7938a168…, the copy variants.sh mirrors). composer, php8.3 and php8.5
+# through MODULE_DEVELOPER_TEMPLATES_BASE_URL=file://… (test-only): main.yml
+# (1.17.7) trimmed to its include list and the `Drupal CMS` job,
+# scripts/get-dcms-tag.php and drupal_cms/ci/site-templates-ci-test.sh
+# verbatim (drupal_cms tag 2.3.0, sha256 2936de94…, the copy variants.sh
+# mirrors), and the release history get-dcms-tag.php reads
+# (cms-release-history.xml, through the test-only
+# MODULE_DEVELOPER_CMS_RELEASES_URL), which resolves CMS_STABLE ~2.0 to 2.3.0.
+# Templates before 1.17.7 (main-1.17.6.yml, with drupal_cms's
+# site-templates.ci.yml 2.2.10 verbatim) are published by
+# _dcms_upstream_1176. composer, php8.3 and php8.5
 # are PATH shims in .md-shims/ that log to .md-shims/log:
 #   - composer fakes create-project, config, repository add, require, remove,
 #     install and show; `exec drush -- …` logs the drush command with the
@@ -75,14 +81,26 @@ teardown() {
   _cleanup
 }
 
-# Publish main.yml and drupal_cms's site-templates.ci.yml beside the
-# gitlab_templates fixtures fake_build_setup publishes.
+# Publish main.yml (1.17.7) and drupal_cms's ci/site-templates-ci-test.sh at
+# 2.3.0 beside the gitlab_templates fixtures fake_build_setup publishes.
 _dcms_upstream() {
   local up="${TESTDIR}/.md-upstream"
   cp "${DIR}/tests/testdata/upstream/main.yml" \
     "${up}/project/gitlab_templates/-/raw/default-ref/includes/include.drupalci.main.yml"
+  mkdir -p "${up}/project/drupal_cms/-/raw/2.3.0/ci"
+  cp "${DIR}/tests/testdata/upstream/drupal_cms/ci/site-templates-ci-test.sh" "${up}/project/drupal_cms/-/raw/2.3.0/ci/"
+}
+
+# Publish the templates as they were before 1.17.7 instead: main.yml 1.17.6,
+# which includes drupal_cms's site-templates.ci.yml 2.2.10.
+_dcms_upstream_1176() {
+  local up="${TESTDIR}/.md-upstream"
+  cp "${DIR}/tests/testdata/upstream/main-1.17.6.yml" \
+    "${up}/project/gitlab_templates/-/raw/default-ref/includes/include.drupalci.main.yml"
   mkdir -p "${up}/project/drupal_cms/-/raw/2.2.10"
   cp "${DIR}/tests/testdata/upstream/drupal_cms/site-templates.ci.yml" "${up}/project/drupal_cms/-/raw/2.2.10/"
+  ddev exec "rm -rf /var/lib/module-developer/cache"
+  ddev mutagen sync >/dev/null 2>&1 || true
 }
 
 _dcms_shims() {
@@ -213,7 +231,7 @@ _site_shims() {
 _checks() {
   local env="$1"
   shift
-  ddev exec "cd /var/www/html && BASH_ENV= PATH=${SHIMS}:\$PATH MODULE_DEVELOPER_TEMPLATES_BASE_URL=${FAKE_BASE_URL} ${env} bash .ddev/commands/web/checks --no-env-warnings $* ${MODULE}"
+  ddev exec "cd /var/www/html && BASH_ENV= PATH=${SHIMS}:\$PATH MODULE_DEVELOPER_TEMPLATES_BASE_URL=${FAKE_BASE_URL} MODULE_DEVELOPER_CMS_RELEASES_URL=${FAKE_RELEASES_URL} ${env} bash .ddev/commands/web/checks --no-env-warnings $* ${MODULE}"
 }
 
 _summary() {
@@ -233,11 +251,11 @@ _list_row() {
 
 @test "list: a drupal-cms row with OPT_IN_TEST_DRUPAL_CMS, the PHP and the site template, from top-level and job variables" {
   run _list_row
-  assert_output --regexp '^drupal-cms +no +- +8\.3 +- +not built +- +- +- +site template drupal/drupal_cms_starter:@stable$'
+  assert_output --regexp '^drupal-cms +no +- +8\.3 +- +not built +- +- +- +site template drupal/drupal_cms_starter:@stable, drupal_cms 2\.3\.0$'
 
   _ci_yml '  OPT_IN_TEST_DRUPAL_CMS: "1"' "  _DCMS_SITE_TEMPLATE_NAME: drupal/haven" "  _DCMS_SITE_TEMPLATE_VERSION: '1.x-dev'"
   run _list_row
-  assert_output --regexp '^drupal-cms +yes +- +8\.3 .* site template drupal/haven:1\.x-dev$'
+  assert_output --regexp '^drupal-cms +yes +- +8\.3 .* site template drupal/haven:1\.x-dev, drupal_cms 2\.3\.0$'
 
   # The job's own variables beat the top-level ones, as in GitLab; a blank
   # version is @stable, as the script's ${SITE_TEMPLATE_VERSION:-@stable}.
@@ -250,11 +268,79 @@ _list_row() {
 YML
   ddev mutagen sync >/dev/null 2>&1 || true
   run _list_row
-  assert_output --regexp '^drupal-cms +yes +- +8\.5 .* site template drupal/drupal_cms_blank:@stable$'
+  assert_output --regexp '^drupal-cms +yes +- +8\.5 .* site template drupal/drupal_cms_blank:@stable, drupal_cms 2\.3\.0$'
 }
 
-@test "list: site-templates.ci.yml is checked against the 2.2.10 copy: a different file, or no include, is noted" {
+@test "list: DCMS_SOURCE as get-dcms-tag.php resolves it: CMS_STABLE's ~ to the latest supported release, _DRUPAL_CMS_TAG as given" {
+  _ci_yml '  OPT_IN_TEST_DRUPAL_CMS: "1"'
   run _list_row
+  assert_output --partial "drupal_cms 2.3.0"
+  refute_output --partial "site-templates-ci-test.sh"
+
+  # A newer release in the history is picked up once the cache is old.
+  ddev exec "rm -rf /var/lib/module-developer/cache"
+  perl -pi -e 's#<releases>#<releases><release><name>cms 2.3.1</name><version>2.3.1</version><tag>2.3.1</tag><status>published</status></release>#' \
+    "${TESTDIR}/.md-upstream/cms-release-history.xml"
+  cp -r "${TESTDIR}/.md-upstream/project/drupal_cms/-/raw/2.3.0" "${TESTDIR}/.md-upstream/project/drupal_cms/-/raw/2.3.1"
+  ddev mutagen sync >/dev/null 2>&1 || true
+  run _list_row
+  assert_output --partial "drupal_cms 2.3.1"
+  refute_output --partial "site-templates-ci-test.sh"
+
+  # _DRUPAL_CMS_TAG beats CMS_STABLE; an exact tag is used as it is.
+  _ci_yml '  OPT_IN_TEST_DRUPAL_CMS: "1"' "  _DRUPAL_CMS_TAG: '2.3.0'"
+  run _list_row
+  assert_output --partial "drupal_cms 2.3.0"
+
+  # So is a CMS_STABLE the project sets, in the job's variables too.
+  _ci_yml '  OPT_IN_TEST_DRUPAL_CMS: "1"'
+  printf "'Drupal CMS':\n  variables:\n    CMS_STABLE: '2.3.0'\n" >> "${MODULE}/.gitlab-ci.yml"
+  ddev mutagen sync >/dev/null 2>&1 || true
+  run _list_row
+  assert_output --partial "drupal_cms 2.3.0"
+}
+
+@test "list: ci/site-templates-ci-test.sh is checked against the 2.3.0 copy; a different file, a missing one or an unresolved release is noted" {
+  _ci_yml '  OPT_IN_TEST_DRUPAL_CMS: "1"'
+  echo "# changed" >> "${TESTDIR}/.md-upstream/project/drupal_cms/-/raw/2.3.0/ci/site-templates-ci-test.sh"
+  ddev mutagen sync >/dev/null 2>&1 || true
+  run _list_row
+  assert_output --partial "ci/site-templates-ci-test.sh at drupal_cms 2.3.0 differs from the 2.3.0 copy this add-on follows; results may differ from CI"
+
+  # Cached: no download within the TTL, so the note stays from the cache.
+  rm -rf "${TESTDIR}/.md-upstream/project/drupal_cms/-/raw/2.3.0"
+  ddev mutagen sync >/dev/null 2>&1 || true
+  run _list_row
+  assert_output --partial "differs from the 2.3.0 copy"
+
+  # drupal_cms tags before 2.3.0 have no ci/site-templates-ci-test.sh: CI's
+  # job then fails.
+  _ci_yml '  OPT_IN_TEST_DRUPAL_CMS: "1"' "  _DRUPAL_CMS_TAG: '2.2.8'"
+  run _list_row
+  assert_output --partial "drupal_cms 2.2.8 has no ci/site-templates-ci-test.sh (from _DRUPAL_CMS_TAG 2.2.8), so CI's job fails"
+
+  # The release history unavailable, with nothing cached: ~2.0 stays as it is.
+  _ci_yml '  OPT_IN_TEST_DRUPAL_CMS: "1"'
+  ddev exec "rm -rf /var/lib/module-developer/cache"
+  run _list_row "MODULE_DEVELOPER_CMS_RELEASES_URL=file:///nonexistent.xml"
+  assert_output --partial "site template drupal/drupal_cms_starter:@stable; the Drupal CMS release for CMS_STABLE ~2.0 couldn't be resolved (the Drupal CMS releases are unavailable: could not download file:///nonexistent.xml"
+  assert_output --partial "so ci/site-templates-ci-test.sh couldn't be checked against the 2.3.0 copy this add-on follows"
+  refute_output --partial "drupal_cms ~2.0"
+}
+
+@test "list: main.yml with no Drupal CMS steps of either kind is noted" {
+  ddev exec "rm -rf /var/lib/module-developer/cache"
+  printf 'include:\n  - template: Jobs/Secret-Detection.gitlab-ci.yml\n' \
+    > "${TESTDIR}/.md-upstream/project/gitlab_templates/-/raw/default-ref/includes/include.drupalci.main.yml"
+  ddev mutagen sync >/dev/null 2>&1 || true
+  run _list_row
+  assert_output --partial "the templates at default-ref take the Drupal CMS job's steps from neither drupal_cms's ci/site-templates-ci-test.sh nor its site-templates.ci.yml; this add-on follows its ci/site-templates-ci-test.sh 2.3.0"
+}
+
+@test "list: templates before 1.17.7: the site-templates.ci.yml main.yml includes is checked against the 2.2.10 copy" {
+  _dcms_upstream_1176
+  run _list_row
+  assert_output --regexp 'site template drupal/drupal_cms_starter:@stable, drupal_cms 2\.2\.10$'
   refute_output --partial "site-templates.ci.yml"
 
   # A newer drupal_cms tag with the same content changes nothing.
@@ -270,31 +356,18 @@ YML
   ddev mutagen sync >/dev/null 2>&1 || true
   run _list_row
   assert_output --partial "site-templates.ci.yml at drupal_cms 2.2.11 differs from the 2.2.10 copy this add-on follows; results may differ from CI"
-
-  # Cached: no download within the TTL, so the note stays from the cache.
-  rm -rf "${TESTDIR}/.md-upstream/project/drupal_cms/-/raw/2.2.11"
-  ddev mutagen sync >/dev/null 2>&1 || true
-  run _list_row
-  assert_output --partial "differs from the 2.2.10 copy"
-
-  ddev exec "rm -rf /var/lib/module-developer/cache"
-  printf 'include:\n  - template: Jobs/Secret-Detection.gitlab-ci.yml\n' \
-    > "${TESTDIR}/.md-upstream/project/gitlab_templates/-/raw/default-ref/includes/include.drupalci.main.yml"
-  ddev mutagen sync >/dev/null 2>&1 || true
-  run _list_row
-  assert_output --partial "the templates at default-ref include no drupal_cms site-templates.ci.yml; this add-on follows its 2.2.10 copy"
 }
 
 # ---------------------------------------------------------------------------
 # Build
 # ---------------------------------------------------------------------------
 
-@test "build: the composer steps of site-templates.ci.yml, in order, with CI's arguments, on php8.3, from the build" {
+@test "build: the composer steps of ci/site-templates-ci-test.sh, in order, with CI's arguments, on php8.3, from the build" {
   run _build
   assert_success
   assert_output --partial "Building drupal-cms for clean_module"
   assert_output --partial "CI's 'Drupal CMS' job: site template drupal/drupal_cms_starter:@stable, PHP 8.3"
-  assert_output --partial "Steps of drupal_cms's site-templates.ci.yml 2.2.10; the templates include drupal_cms 2.2.10 (downloaded)"
+  assert_output --partial "Steps of drupal_cms's ci/site-templates-ci-test.sh 2.3.0 (the same as its site-templates.ci.yml 2.2.10); CI's job would source drupal_cms 2.3.0's ci/site-templates-ci-test.sh (CMS_STABLE ~2.0; downloaded)"
   assert_output --partial "Built drupal-cms for clean_module: drupal/drupal_cms_starter 2.9.1, Drupal 11.9.1, PHP 8.3."
   refute_output --partial "Note:"
 
@@ -343,8 +416,11 @@ YML
 @test "build: the stamp records the inputs, what was installed, and the drupal_cms ref and file checked" {
   run _build
   assert_success
-  run _stamp '[.status, .variant, .inputs.template, .inputs.template_version, .inputs.php, .installed_core, .installed_template, .extension, .package_type, .drupal_cms_ref, (.site_templates_sha | .[0:8])] | join(" ")'
-  assert_output "built drupal-cms drupal/drupal_cms_starter @stable 8.3 11.9.1 2.9.1 clean_module drupal-module 2.2.10 7938a168"
+  run _stamp '[.status, .variant, .inputs.template, .inputs.template_version, .inputs.php, .installed_core, .installed_template, .extension, .package_type, .drupal_cms_ref, .drupal_cms_file, .drupal_cms_from, (.site_templates_sha | .[0:8])] | join(" ")'
+  assert_output "built drupal-cms drupal/drupal_cms_starter @stable 8.3 11.9.1 2.9.1 clean_module drupal-module 2.3.0 ci/site-templates-ci-test.sh CMS_STABLE ~2.0 2936de94"
+  # The drupal_cms ref is recorded, not an input: the steps don't use it.
+  run _stamp '.inputs | has("drupal_cms_ref")'
+  assert_output "false"
   # web/sites/default as built, for each run to start from.
   run ddev exec "ls ${BUILD}/.module-developer/sites-default"
   assert_output "default.settings.php"
@@ -393,6 +469,68 @@ YML
   assert_output "failed | composer require --no-install drupal/clean_module:@dev drupal/drupal_cms_starter:@stable drush/drush"
   run _log
   refute_line --partial "COMPOSER:install"
+}
+
+@test "build: a DCMS_SOURCE with no ci/site-templates-ci-test.sh fails as CI's job does; a new DCMS_SOURCE lets checks retry it" {
+  _site_shims
+  _ci_yml '  OPT_IN_TEST_DRUPAL_CMS: "1"' "  _DRUPAL_CMS_TAG: '2.2.8'"
+  run _build
+  assert_failure
+  assert_output --partial "Can't build drupal-cms for clean_module: drupal_cms 2.2.8 has no ci/site-templates-ci-test.sh (from _DRUPAL_CMS_TAG 2.2.8), so CI's job fails: could not download ${FAKE_BASE_URL}/project/drupal_cms/-/raw/2.2.8/ci/site-templates-ci-test.sh"
+  run _stamp '[.status, .failed_step, .drupal_cms_ref] | join(" | ")'
+  assert_output "failed | curl ci/site-templates-ci-test.sh | 2.2.8"
+  run _log
+  refute_output --partial "COMPOSER:"
+
+  # The job failing, by its allow_failure (manual: ⚠), not a - line.
+  run _checks ""
+  assert_success
+  assert_output --partial "  ⚠  Drupal CMS · drupal_cms 2.2.8 · drupal_cms_starter @stable · PHP 8.3  (build failed — drupal_cms 2.2.8 has no ci/site-templates-ci-test.sh"
+  run _variants "" run drupal-cms
+  assert_failure
+  assert_output --partial "See \"The drupal-cms build fails: drupal_cms has no ci/site-templates-ci-test.sh\" in TROUBLESHOOTING.md."
+
+  # A tag that has it makes the failed build stale, so it is retried.
+  _ci_yml '  OPT_IN_TEST_DRUPAL_CMS: "1"' "  _DRUPAL_CMS_TAG: '2.3.0'"
+  run _checks ""
+  assert_line "  -  Drupal CMS · drupal_cms 2.2.8 · drupal_cms_starter @stable · PHP 8.3  (stale build — the last build failed; DCMS_SOURCE 2.2.8 → 2.3.0; skipped — no terminal to ask on; --stale-builds=rebuild or --stale-builds=use runs it)"
+  run _checks "" --stale-builds=rebuild
+  assert_success
+  assert_output --partial "  ✓  Drupal CMS (drupal_cms 2.3.0 · drupal_cms_starter 2.9.1 · Drupal 11.9.1 · PHP 8.3)"
+}
+
+@test "build: with the release history unavailable, the steps still run, with a note; a cached history is used offline" {
+  run _build "MODULE_DEVELOPER_CMS_RELEASES_URL=file:///nonexistent.xml"
+  assert_success
+  assert_output --partial "CI's job would source ci/site-templates-ci-test.sh from the drupal_cms release CMS_STABLE ~2.0 resolves to (not resolved here; see the note)"
+  assert_output --partial "Note: the Drupal CMS release for CMS_STABLE ~2.0 couldn't be resolved (the Drupal CMS releases are unavailable:"
+  run _stamp '.drupal_cms_ref'
+  assert_output "~2.0"
+
+  # Once cached, the history is used whatever its age when it can't be
+  # downloaded.
+  run _variants "" build drupal-cms --force
+  assert_success
+  refute_output --partial "Note:"
+  rm "${TESTDIR}/.md-upstream/cms-release-history.xml"
+  ddev mutagen sync >/dev/null 2>&1 || true
+  run _variants "MODULE_DEVELOPER_UPSTREAM_CACHE_TTL=0" build drupal-cms --force
+  assert_success
+  assert_output --partial "CI's job would source drupal_cms 2.3.0's ci/site-templates-ci-test.sh (CMS_STABLE ~2.0; downloaded)"
+  refute_output --partial "Note:"
+}
+
+@test "build: templates before 1.17.7: the steps of the site-templates.ci.yml main.yml includes, its ref and sha in the stamp" {
+  _dcms_upstream_1176
+  run _build
+  assert_success
+  assert_output --partial "the templates include drupal_cms 2.2.10's site-templates.ci.yml (downloaded)"
+  refute_output --partial "Note:"
+  run _stamp '[.drupal_cms_ref, .drupal_cms_file, (.site_templates_sha | .[0:8])] | join(" ")'
+  assert_output "2.2.10 site-templates.ci.yml 7938a168"
+  run _log
+  run bash -c "printf '%s\n' \"\$1\" | grep '^COMPOSER:' | head -n 1" _ "${output}"
+  assert_output "COMPOSER:create-project drupal/recommended-project drupal --no-install @ ${BUILD}"
 }
 
 @test "status: stale when composer.json, the top-level files, the template, its version or PHP change; aged like -dev builds" {
@@ -578,7 +716,7 @@ SCRIPT
   sed -i.bak 's#^echo "served by "#usleep(2000000); echo "served by "#' "${TESTDIR}/.md-shims/router.php"
   ddev mutagen sync >/dev/null 2>&1 || true
   for sig in TERM INT KILL; do
-    run ddev exec "MODULE_DEVELOPER_TEMPLATES_BASE_URL=${FAKE_BASE_URL} bash ${SHIMS}/kill-run.sh ${sig}"
+    run ddev exec "MODULE_DEVELOPER_TEMPLATES_BASE_URL=${FAKE_BASE_URL} MODULE_DEVELOPER_CMS_RELEASES_URL=${FAKE_RELEASES_URL} bash ${SHIMS}/kill-run.sh ${sig}"
     assert_line "SERVER_UP"
     assert_line "SERVER_GONE"
   done
@@ -608,7 +746,7 @@ SCRIPT
   # The Drupal CMS line is the summary's last result line.
   local last
   last="$(_summary | grep -E '^  (✓|⚠|✗|-)  ' | tail -1)"
-  [ "${last}" = "  ✓  Drupal CMS (drupal_cms_starter 2.9.1 · Drupal 11.9.1 · PHP 8.3)" ]
+  [ "${last}" = "  ✓  Drupal CMS (drupal_cms 2.3.0 · drupal_cms_starter 2.9.1 · Drupal 11.9.1 · PHP 8.3)" ]
 }
 
 @test "checks: --variants=drupal-cms runs it when not opted in; --no-variants and MODULE_DEVELOPER_VARIANTS=0 list it as not run" {
@@ -618,7 +756,7 @@ SCRIPT
   run _checks "" --variants=drupal-cms
   assert_success
   assert_output --partial "Variants named in --variants but not opted into in .gitlab-ci.yml (CI doesn't run them): drupal-cms"
-  assert_output --partial "  ✓  Drupal CMS (drupal_cms_starter 2.9.1 · Drupal 11.9.1 · PHP 8.3)"
+  assert_output --partial "  ✓  Drupal CMS (drupal_cms 2.3.0 · drupal_cms_starter 2.9.1 · Drupal 11.9.1 · PHP 8.3)"
 
   run _checks "MODULE_DEVELOPER_VARIANTS=drupal-cms"
   assert_output --partial "  ✓  Drupal CMS ("
@@ -626,9 +764,9 @@ SCRIPT
   _ci_yml '  OPT_IN_TEST_DRUPAL_CMS: "1"'
   run _checks "" --no-variants
   assert_success
-  assert_line "  -  Drupal CMS · drupal_cms_starter @stable · PHP 8.3  (not run — --no-variants)"
+  assert_line "  -  Drupal CMS · drupal_cms 2.3.0 · drupal_cms_starter @stable · PHP 8.3  (not run — --no-variants)"
   run _checks "MODULE_DEVELOPER_VARIANTS=0"
-  assert_line "  -  Drupal CMS · drupal_cms_starter @stable · PHP 8.3  (not run — MODULE_DEVELOPER_VARIANTS is 0)"
+  assert_line "  -  Drupal CMS · drupal_cms 2.3.0 · drupal_cms_starter @stable · PHP 8.3  (not run — MODULE_DEVELOPER_VARIANTS is 0)"
 }
 
 @test "checks: allow_failure as in an MR pipeline: manual (the default) is ⚠ whatever the job's key; all and push-and-mr follow the key, else ✗" {
@@ -637,7 +775,7 @@ SCRIPT
   _ci_yml '  OPT_IN_TEST_DRUPAL_CMS: "1"'
   run _checks "SHIM_PAGE_404=/user/login"
   assert_success
-  assert_line '  ⚠  Drupal CMS (drupal_cms_starter 2.9.1 · Drupal 11.9.1 · PHP 8.3)  (warning — allowed to fail: CI'"'"'s job is manual, _AUTORUN_DRUPAL_CMS is "none")'
+  assert_line '  ⚠  Drupal CMS (drupal_cms 2.3.0 · drupal_cms_starter 2.9.1 · Drupal 11.9.1 · PHP 8.3)  (warning — allowed to fail: CI'"'"'s job is manual, _AUTORUN_DRUPAL_CMS is "none")'
   assert_output --partial "Result: passed with warnings"
 
   # The manual rule's allow_failure: true beats a job-level key.
@@ -652,7 +790,7 @@ SCRIPT
   _ci_yml '  OPT_IN_TEST_DRUPAL_CMS: "1"' '  _AUTORUN_DRUPAL_CMS: all'
   run _checks "SHIM_PAGE_404=/user/login"
   [ "${status}" -eq 1 ]
-  assert_line "  ✗  Drupal CMS (drupal_cms_starter 2.9.1 · Drupal 11.9.1 · PHP 8.3)"
+  assert_line "  ✗  Drupal CMS (drupal_cms 2.3.0 · drupal_cms_starter 2.9.1 · Drupal 11.9.1 · PHP 8.3)"
   assert_output --partial "Result: FAILED"
 
   _ci_yml '  OPT_IN_TEST_DRUPAL_CMS: "1"' '  _AUTORUN_DRUPAL_CMS: push-and-mr'
@@ -660,7 +798,7 @@ SCRIPT
   ddev mutagen sync >/dev/null 2>&1 || true
   run _checks "SHIM_PAGE_404=/user/login"
   assert_success
-  assert_line "  ⚠  Drupal CMS (drupal_cms_starter 2.9.1 · Drupal 11.9.1 · PHP 8.3)  (warning — allow_failure: true on the 'Drupal CMS' job)"
+  assert_line "  ⚠  Drupal CMS (drupal_cms 2.3.0 · drupal_cms_starter 2.9.1 · Drupal 11.9.1 · PHP 8.3)  (warning — allow_failure: true on the 'Drupal CMS' job)"
 
   # --strict doesn't apply.
   _ci_yml '  OPT_IN_TEST_DRUPAL_CMS: "1"'
@@ -675,12 +813,12 @@ SCRIPT
   assert_failure
   run _checks ""
   [ "${status}" -eq 1 ]
-  assert_line "  ✗  Drupal CMS · drupal_cms_starter @stable · PHP 8.3  (build failed — composer require failed: drupal/clean_module, drupal/drupal_cms_starter:@stable and drush/drush can't be installed together (see the log); 'ddev variants build drupal-cms' retries it)"
+  assert_line "  ✗  Drupal CMS · drupal_cms 2.3.0 · drupal_cms_starter @stable · PHP 8.3  (build failed — composer require failed: drupal/clean_module, drupal/drupal_cms_starter:@stable and drush/drush can't be installed together (see the log); 'ddev variants build drupal-cms' retries it)"
 
   _ci_yml '  OPT_IN_TEST_DRUPAL_CMS: "1"'
   run _checks ""
   assert_success
-  assert_output --partial "  ⚠  Drupal CMS · drupal_cms_starter @stable · PHP 8.3  (build failed — composer require failed:"
+  assert_output --partial "  ⚠  Drupal CMS · drupal_cms 2.3.0 · drupal_cms_starter @stable · PHP 8.3  (build failed — composer require failed:"
   assert_output --partial "warning — allowed to fail: CI's job is manual"
 
   rm "${MODULE}/composer.json"
@@ -699,20 +837,20 @@ SCRIPT
   assert_failure
   ddev exec ": > ${LOG}"
   run _checks "" --stale-builds=rebuild
-  assert_output --partial "  ⚠  Drupal CMS · drupal_cms_starter @stable · PHP 8.3  (build failed"
+  assert_output --partial "  ⚠  Drupal CMS · drupal_cms 2.3.0 · drupal_cms_starter @stable · PHP 8.3  (build failed"
   run _log
   refute_output --partial "COMPOSER:create-project"
 
   echo '{"name": "drupal/clean_module", "type": "drupal-module", "description": "fixed"}' > "${MODULE}/composer.json"
   ddev mutagen sync >/dev/null 2>&1 || true
   run _checks ""
-  assert_line "  -  Drupal CMS · drupal_cms_starter @stable · PHP 8.3  (stale build — the last build failed; composer.json changed; skipped — no terminal to ask on; --stale-builds=rebuild or --stale-builds=use runs it)"
+  assert_line "  -  Drupal CMS · drupal_cms 2.3.0 · drupal_cms_starter @stable · PHP 8.3  (stale build — the last build failed; composer.json changed; skipped — no terminal to ask on; --stale-builds=rebuild or --stale-builds=use runs it)"
   run _checks "" --stale-builds=use
-  assert_output --partial "  ⚠  Drupal CMS · drupal_cms_starter @stable · PHP 8.3  (build failed — composer require failed:"
+  assert_output --partial "  ⚠  Drupal CMS · drupal_cms 2.3.0 · drupal_cms_starter @stable · PHP 8.3  (build failed — composer require failed:"
   run _checks "" --stale-builds=rebuild
   assert_success
   assert_output --partial "── Build Drupal CMS ──"
-  assert_output --partial "  ✓  Drupal CMS (drupal_cms_starter 2.9.1 · Drupal 11.9.1 · PHP 8.3)"
+  assert_output --partial "  ✓  Drupal CMS (drupal_cms 2.3.0 · drupal_cms_starter 2.9.1 · Drupal 11.9.1 · PHP 8.3)"
 }
 
 @test "checks: skipped after a hard failure, like the variant PHPUnit runs" {
@@ -723,7 +861,7 @@ SCRIPT
   _build
   run _checks ""
   [ "${status}" -eq 1 ]
-  assert_line "  -  Drupal CMS (drupal_cms_starter 2.9.1 · Drupal 11.9.1 · PHP 8.3)  (skipped — preceding checks failed)"
+  assert_line "  -  Drupal CMS (drupal_cms 2.3.0 · drupal_cms_starter 2.9.1 · Drupal 11.9.1 · PHP 8.3)  (skipped — preceding checks failed)"
 }
 
 @test "checks: the prompt asks about a never-built drupal-cms; y builds it after the lint checks, then it runs" {
@@ -744,13 +882,13 @@ exit "${rc}"
 SCRIPT
   chmod +x "${TESTDIR}/.md-shims/tty-run.sh"
   ddev mutagen sync >/dev/null 2>&1 || true
-  run ddev exec "cd /var/www/html && bash ${SHIMS}/tty-run.sh 'y\n' env BASH_ENV= PATH=${SHIMS}:\$PATH MODULE_DEVELOPER_TEMPLATES_BASE_URL=${FAKE_BASE_URL} bash .ddev/commands/web/checks --no-env-warnings ${MODULE}"
+  run ddev exec "cd /var/www/html && bash ${SHIMS}/tty-run.sh 'y\n' env BASH_ENV= PATH=${SHIMS}:\$PATH MODULE_DEVELOPER_TEMPLATES_BASE_URL=${FAKE_BASE_URL} MODULE_DEVELOPER_CMS_RELEASES_URL=${FAKE_RELEASES_URL} bash .ddev/commands/web/checks --no-env-warnings ${MODULE}"
   assert_success
   assert_output --partial "Never built:"
   assert_output --partial "  Drupal CMS · drupal_cms_starter @stable · PHP 8.3"
   assert_output --partial "Variant builds after the lint checks: Drupal CMS"
   assert_output --partial "Built drupal-cms for clean_module: Drupal 11.9.1, PHP 8.3"
-  assert_output --partial "  ✓  Drupal CMS (drupal_cms_starter 2.9.1 · Drupal 11.9.1 · PHP 8.3)"
+  assert_output --partial "  ✓  Drupal CMS (drupal_cms 2.3.0 · drupal_cms_starter 2.9.1 · Drupal 11.9.1 · PHP 8.3)"
 }
 
 # ---------------------------------------------------------------------------
@@ -763,7 +901,7 @@ SCRIPT
   run ddev exec "stat -c %a ${BUILD}/drupal/web/sites/default"
   assert_output "555"
 
-  run ddev exec "cd /var/www/html/${MODULE} && printf 'pwd\ncommand -v php\nreadlink \"\$(command -v php)\"\n' | BASH_ENV= PATH=${SHIMS}:\$PATH MODULE_DEVELOPER_TEMPLATES_BASE_URL=${FAKE_BASE_URL} bash /var/www/html/.ddev/commands/web/variants shell drupal-cms 2>/dev/null"
+  run ddev exec "cd /var/www/html/${MODULE} && printf 'pwd\ncommand -v php\nreadlink \"\$(command -v php)\"\n' | BASH_ENV= PATH=${SHIMS}:\$PATH MODULE_DEVELOPER_TEMPLATES_BASE_URL=${FAKE_BASE_URL} MODULE_DEVELOPER_CMS_RELEASES_URL=${FAKE_RELEASES_URL} bash /var/www/html/.ddev/commands/web/variants shell drupal-cms 2>/dev/null"
   assert_success
   assert_line --index 0 "${BUILD}/drupal"
   assert_line --index 1 "${BUILD}/.module-developer/bin/php"
@@ -797,10 +935,25 @@ SCRIPT
 # ---------------------------------------------------------------------------
 
 # bats test_tags=release
-@test "release: a real drupal-cms build of clean_module installs with drupal_cms_starter and serves / and /user/login" {
+@test "release: a real drupal-cms build of clean_module, with the steps of the drupal_cms release CI resolves, as CI's job ends" {
   fake_build_cleanup
   run ddev variants build drupal-cms "${MODULE}"
-  assert_success
+  assert_output --partial "CI's job would source drupal_cms "
+  refute_output --partial "couldn't be resolved"
+  if [ "${status}" -ne 0 ]; then
+    # Known upstream failure (2026-12-11): ci/site-templates-ci-test.sh runs
+    # `composer create-project drupal/recommended-project` with no version,
+    # which now gets 12.x (drupal/core 12), while every drupal_cms site
+    # template still requires drupal/core ^11. CI's Drupal CMS job fails the
+    # same way, on any PHP. Only that failure is accepted; once drupal_cms
+    # pins create-project or supports core 12, the checks below run.
+    assert_output --partial "ERROR: composer require failed"
+    assert_output --regexp 'require drupal/core [^ ]*11[^ ]* .*fixed to 12\.'
+    run ddev exec "jq -r .failed_step ${BUILD}/.module-developer/stamp.json"
+    assert_output --regexp '^composer require --no-install drupal/clean_module:@dev drupal/drupal_cms_starter:@stable drush/drush$'
+    echo "# drupal-cms build failed as CI's Drupal CMS job does: recommended-project 12 vs site templates on core ^11" >&3
+    return 0
+  fi
   assert_output --partial "Built drupal-cms for clean_module: drupal/drupal_cms_starter "
   run ddev exec "readlink -f ${BUILD}/drupal/web/modules/contrib/clean_module"
   assert_output "${BUILD}/package"

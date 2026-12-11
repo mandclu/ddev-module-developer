@@ -1,9 +1,11 @@
-# Fixture for the Drupal CMS tests: a trimmed copy of
-# includes/include.drupalci.main.yml from
-# https://git.drupalcode.org/project/gitlab_templates at the default-ref tag,
-# commit 36d594cc8b6f87c47685cbcdd5e5629b07c795ab (December 2026). Only the
-# include list, the two browser services and the 'Drupal CMS' job are kept
-# (its anchors written out).
+# Fixture for the Drupal CMS tests of templates before 1.17.7: a trimmed copy
+# of includes/include.drupalci.main.yml from
+# https://git.drupalcode.org/project/gitlab_templates at tag 1.17.6, commit
+# 36d594cc8b6f87c47685cbcdd5e5629b07c795ab (December 2026), when the
+# 'Drupal CMS' job's steps came from a remote include of drupal_cms's
+# site-templates.ci.yml. Only the include list, the two browser services and
+# the 'Drupal CMS' job are kept (its anchors written out). main.yml is the
+# same file at 1.17.7.
 
 ################
 # Secret detection

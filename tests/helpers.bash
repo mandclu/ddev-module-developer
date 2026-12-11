@@ -139,6 +139,11 @@ health_checks() {
 # fresh. SHIM_EXIT sets the shims' exit code; SHIM_SHOW_INFO and
 # SHIM_KILL_PARENT are described in the shim.
 #
+# The Drupal CMS release history get-dcms-tag.php reads is the fixture
+# cms-release-history.xml, through the test-only
+# MODULE_DEVELOPER_CMS_RELEASES_URL (FAKE_RELEASES_URL), so nothing reaches
+# updates.drupal.org.
+#
 # in_container_run "<dir>" "<VAR=value …>" <command> [<args>…] runs a command
 # script in the container from <dir> (relative to /var/www/html), with the
 # shims first on PATH and BASH_ENV cleared (DDEV's
@@ -147,6 +152,7 @@ health_checks() {
 
 FAKE_SHIMS="/var/www/html/.md-shims"
 FAKE_BASE_URL="file:///var/www/html/.md-upstream"
+FAKE_RELEASES_URL="file:///var/www/html/.md-upstream/cms-release-history.xml"
 FAKE_DATA="/var/lib/module-developer"
 FAKE_BUILD="${FAKE_DATA}/clean_module"
 FAKE_MODULE="web/modules/custom/clean_module"
@@ -158,6 +164,7 @@ fake_build_setup() {
     cp "${DIR}/tests/testdata/upstream/${name}.yml" "${base}/includes/include.drupalci.${name}.yml"
   done
   cp "${DIR}/tests/testdata/upstream/scripts/"*.php "${base}/scripts/"
+  cp "${DIR}/tests/testdata/upstream/cms-release-history.xml" "${TESTDIR}/.md-upstream/"
   mkdir -p "${base}/assets"
   cp -R "${DIR}/tests/testdata/upstream/assets/." "${base}/assets/"
   for v in 8.3 8.5; do
@@ -274,13 +281,13 @@ fake_build_cleanup() {
 }
 
 fake_build() {
-  ddev exec "BASH_ENV= PATH=${FAKE_SHIMS}:\$PATH MODULE_DEVELOPER_TEMPLATES_BASE_URL=${FAKE_BASE_URL} bash ${FAKE_SHIMS}/fake-build.sh $*"
+  ddev exec "BASH_ENV= PATH=${FAKE_SHIMS}:\$PATH MODULE_DEVELOPER_TEMPLATES_BASE_URL=${FAKE_BASE_URL} MODULE_DEVELOPER_CMS_RELEASES_URL=${FAKE_RELEASES_URL} bash ${FAKE_SHIMS}/fake-build.sh $*"
 }
 
 in_container_run() {
   local dir="$1" env="$2" cmd="$3"
   shift 3
-  ddev exec "cd /var/www/html/${dir} && BASH_ENV= PATH=${FAKE_SHIMS}:\$PATH MODULE_DEVELOPER_TEMPLATES_BASE_URL=${FAKE_BASE_URL} ${env} bash /var/www/html/.ddev/commands/web/${cmd} $*"
+  ddev exec "cd /var/www/html/${dir} && BASH_ENV= PATH=${FAKE_SHIMS}:\$PATH MODULE_DEVELOPER_TEMPLATES_BASE_URL=${FAKE_BASE_URL} MODULE_DEVELOPER_CMS_RELEASES_URL=${FAKE_RELEASES_URL} ${env} bash /var/www/html/.ddev/commands/web/${cmd} $*"
 }
 
 # write_tty_run <dir> writes <dir>/tty-run.sh, which runs a command on a

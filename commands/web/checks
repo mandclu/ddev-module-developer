@@ -982,6 +982,33 @@ _dcms_allow() {
 
 # Builds whose phpunit ran, for the environment warnings' database lines.
 PHPUNIT_BUILDS_RAN=()
+# phpunit runs whose FunctionalJavascript tests used the WebDriver, as
+# <name>|<variant>|<core>, for the environment warnings' browser line.
+BROWSER_RUNS=()
+
+# Record a phpunit run in BROWSER_RUNS (<name> "site" or the build's variant,
+# <web dir> the codebase's docroot) when its FunctionalJavascript tests used
+# the WebDriver: one answers, and TARGET has FunctionalJavascript test
+# classes that CI's --types (_RUNTESTS_EXTRA, for <variant>'s job) keeps.
+#
+# Usage: _browser_run <name> <variant> <web dir>
+_browser_run() {
+  local root yml
+  ddev_module_developer_webdriver || return 0
+  root="$(ddev_module_developer_module_root "${TARGET}")"
+  yml="$(ddev_module_developer_find_ci_yml "${root:-${TARGET}}")"
+  ddev_module_developer_ci_phpunit_selection "${yml}" "${2}" || return 0
+  if [ "${MD_PU_TYPES_SET}" = "1" ] && [[ " ${MD_PU_TYPES} " != *" FunctionalJavascript "* ]]; then
+    return 0
+  fi
+  [ "$(ddev_module_developer_test_count "${TARGET}" js)" -gt 0 ] || return 0
+  BROWSER_RUNS+=("${1}|${2}|$(ddev_module_developer_core_version "${3}")")
+}
+
+# Print a build's docroot, from its stamp.
+_build_web() {
+  printf '%s/%s' "${1}" "$(jq -r '.inputs.web_root // "web"' "${1}/.module-developer/stamp.json" 2>/dev/null || echo web)"
+}
 # The hard failures before the variant PHPUnit runs: like the site's
 # PHPUnit, they don't run after one (a check of this add-on's, not CI's).
 VARIANT_PHPUNIT_GATE=0
@@ -1080,6 +1107,7 @@ _variant_jobs() {
       phpunit)
         run_check "${tool_label} (${label})${suffix}" "$(_variant_phpunit_allow "${job}" "${v}")" phpunit "${TARGET}"
         PHPUNIT_BUILDS_RAN+=("${v}")
+        _browser_run "${v}" "${v}" "$(_build_web "${VARIANT_DIR[${v}]}")"
         _not_run_line "$(_variant_label "${v}")" "${v}"
         ;;
     esac
@@ -1324,6 +1352,7 @@ elif [ -n "${BUILD_DIR}" ]; then
   # The build's own bootstrap and mink are checked by phpunit's build branch.
   _build_check "${PHPUNIT_LABEL}" "$(_allow_failure phpunit _PHPUNIT_ALLOW_FAILURE 0 0)" phpunit "${TARGET}"
   PHPUNIT_BUILDS_RAN+=(current)
+  _browser_run current current "$(_build_web "${BUILD_DIR}")"
   _not_run_line "current build" current
 elif [ ! -f "${BOOTSTRAP}" ] && ddev_module_developer_core_tests_from_dist; then
   results+=("  -  PHPUnit  (skipped — core/tests missing: drupal/core was installed from dist; run 'ddev phpunit' for how to fix)")
@@ -1336,6 +1365,7 @@ else
   # (as in CI). The deprecated _PHPUNIT_ALLOW_FAILURE alias still beats the
   # job-level key; the template default is a hard failure.
   run_check "PHPUnit" "$(_allow_failure phpunit _PHPUNIT_ALLOW_FAILURE 0 0)" phpunit "${TARGET}"
+  _browser_run site current "${DDEV_APPROOT}/${DDEV_DOCROOT:-web}"
 fi
 VARIANT_PHPUNIT_GATE="${fail}"
 _variant_jobs phpunit
@@ -1372,6 +1402,13 @@ if [ "${ENV_WARNINGS}" = "1" ]; then
   mapfile -t env_lines < <(ddev_module_developer_env_warnings "${_env_db}" "${_env_build}" "${_env_yml}" "${PHPUNIT_BUILDS_RAN[@]}")
   # Opted-in variants CI runs on a PHP the web container doesn't have.
   mapfile -t -O "${#env_lines[@]}" env_lines < <(_unrunnable_variant_lines)
+  # The browser FunctionalJavascript tests used, against CI's selenium image.
+  if [ "${#BROWSER_RUNS[@]}" -gt 0 ]; then
+    # shellcheck source=../../module-developer/lib/variants.sh
+    source "${DDEV_MODULE_DEVELOPER_DIR}/lib/variants.sh"
+    _browser_yml="$(ddev_module_developer_find_ci_yml "$(ddev_module_developer_module_root "${TARGET}")")"
+    mapfile -t -O "${#env_lines[@]}" env_lines < <(ddev_module_developer_browser_lines "${_browser_yml}" "${BROWSER_RUNS[@]}")
+  fi
   # The site's PHP_CodeSniffer and Coder against the current build's (CI's
   # phpcs job's), when phpcs ran on the site. The build is found from the
   # module root's .gitlab-ci.yml (PROJECT_NAME), as `ddev variants` finds it.

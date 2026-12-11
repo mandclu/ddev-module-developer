@@ -582,6 +582,29 @@ ddev_module_developer_webdriver() {
   [ -z "${DDEV_MODULE_DEVELOPER_WEBDRIVER_WHY}" ]
 }
 
+# Print the browser of the WebDriver ddev_module_developer_webdriver found,
+# as "<name> <version>" (Chromium 155.0), from its <url>/status: a Selenium
+# server's slots name the browser and version they offer (Chromium when the
+# binary is chromium), and a plain ChromeDriver gives its own version, whose
+# major is the browser's ("ChromeDriver 127.0.6533.88"). Nothing when there
+# is no WebDriver or it doesn't say. No session is started.
+#
+# Usage: ddev_module_developer_webdriver_browser
+ddev_module_developer_webdriver_browser() {
+  ddev_module_developer_webdriver || return 0
+  curl -sf --connect-timeout 2 --max-time 2 "${DDEV_MODULE_DEVELOPER_WEBDRIVER_URL%/}/status" 2>/dev/null | jq -r '
+    ([.value.nodes[]?.slots[]?.stereotype | select((.browserVersion // "") != "")] | first) as $s
+    | if $s then
+        (if (($s["goog:chromeOptions"].binary // "") | test("chromium"; "i")) then "Chromium"
+         elif $s.browserName == "chrome" then "Chrome"
+         elif $s.browserName == "MicrosoftEdge" then "Edge"
+         else ($s.browserName | ascii_downcase | (.[:1] | ascii_upcase) + .[1:]) end)
+        + " " + $s.browserVersion
+      elif (.value.build.version // "") != "" and ((.value.message // "") | test("ChromeDriver"))
+        then "ChromeDriver " + (.value.build.version | split(" ")[0])
+      else empty end' 2>/dev/null | head -n 1
+}
+
 # Print the tests/src/<type> directories at or below <dir>, one a line
 # (<type> defaults to FunctionalJavascript).
 #

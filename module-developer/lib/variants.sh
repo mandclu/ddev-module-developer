@@ -1254,6 +1254,115 @@ ddev_module_developer_variant_webdriver_args() {
     || printf '%s\n' "${args}"
 }
 
+# Print the browser service CI's <variant> phpunit job (current for the
+# site's) sends FunctionalJavascript tests to, for <core>, as one
+# "<kind><TAB><value>" line. main.yml (read at default-ref commit 36d594cc)
+# starts two services, .with-chrome (selenium/standalone-chrome:<tag>, alias
+# selenium) and .with-chrome-legacy (a chromedriver image, alias chrome); the
+# URL in the job's MINK_DRIVER_ARGS_WEBDRIVER (see
+# ddev_module_developer_variant_webdriver_args) says which:
+#   image <name>   the service's image, its $VARs expanded
+#   own <url>      a URL that is neither service
+#   unknown        main.yml couldn't be read
+# Call after ddev_module_developer_ci_versions_load for <ci yml>.
+#
+# Usage: _mdv_ci_browser <ci yml> <variant> <core>
+_mdv_ci_browser() {
+  local yml="$1" variant="$2" core="$3" args url key main image
+  args="$(ddev_module_developer_variant_phpunit_var "${yml}" "${variant}" MINK_DRIVER_ARGS_WEBDRIVER)"
+  if [ -z "${args}" ]; then
+    if [[ ${core} =~ ^(8|9|10|11\.0) ]]; then
+      args="${_MDV_MINK_LEGACY}"
+    else
+      args="${_MDV_MINK_DEFAULT}"
+    fi
+  fi
+  url="$(printf '%s' "${args}" | jq -r '.[2] // empty | strings' 2>/dev/null)"
+  case "${url}" in
+    http://selenium:4444 | http://selenium:4444/*) key=".with-chrome" ;;
+    http://localhost:9515 | http://localhost:9515/* | http://chrome:9515 | http://chrome:9515/*) key=".with-chrome-legacy" ;;
+    *) printf 'own\t%s\n' "${url:-${args}}"; return 0 ;;
+  esac
+  if main="$(ddev_module_developer_ci_file includes/include.drupalci.main.yml)" \
+    && image="$(yq -r ".[\"${key}\"].name // \"\"" "${main}" 2>/dev/null)" && [ -n "${image}" ]; then
+    printf 'image\t%s\n' "$(_md_expand "${variant}" "${image}")"
+  else
+    printf 'unknown\t\n'
+  fi
+}
+
+# Print the environment line(s) comparing the browser FunctionalJavascript
+# tests used here (ddev_module_developer_webdriver_browser) with CI's
+# (_mdv_ci_browser), for the phpunit runs given as <name>|<variant>|<core>
+# (<name> "site", or the build's variant). The major versions are compared,
+# so Chromium and Chrome of one version match. Runs with the same result
+# share a line: `⚠` when CI's image is pinned to another major version, `-`
+# when it isn't pinned (the legacy chromedriver image), the job uses a
+# WebDriver of its own, or main.yml can't be read. One `-` line when the
+# local WebDriver doesn't report its version.
+#
+# Usage: ddev_module_developer_browser_lines <ci yml> <run>...
+ddev_module_developer_browser_lines() {
+  local yml="$1" here here_major run name variant core kind value tag ci_name key names site builds
+  local -A key_site=() key_builds=()
+  local keys=()
+  shift
+  [ "$#" -gt 0 ] || return 0
+  ddev_module_developer_webdriver || return 0
+  here="$(ddev_module_developer_webdriver_browser)"
+  if [ -z "${here}" ]; then
+    echo "  -  Browser not compared with CI  (the WebDriver at ${DDEV_MODULE_DEVELOPER_WEBDRIVER_URL} doesn't report its version)"
+    return 0
+  fi
+  here_major="${here##* }"
+  here_major="${here_major%%.*}"
+  for run in "$@"; do
+    IFS='|' read -r name variant core <<<"${run}"
+    IFS=$'\t' read -r kind value <<<"$(_mdv_ci_browser "${yml}" "${variant}" "${core}")"
+    case "${kind}" in
+      image)
+        tag="${value##*:}"
+        [ "${tag}" != "${value}" ] || tag=""
+        if [[ ${tag} =~ ^([0-9]+) ]]; then
+          [ "${BASH_REMATCH[1]}" != "${here_major}" ] || continue
+          case "${value}" in
+            *chromium*) ci_name="Chromium" ;;
+            *firefox*) ci_name="Firefox" ;;
+            *) ci_name="Chrome" ;;
+          esac
+          key="⚠|CI uses ${ci_name} ${tag} (${value})"
+        else
+          key="-|CI's image, ${value}, isn't pinned to a version"
+        fi
+        ;;
+      own) key="-|CI's phpunit job sends them to ${value} (MINK_DRIVER_ARGS_WEBDRIVER)" ;;
+      *) key="-|CI's browser is unknown: the templates' main.yml couldn't be read" ;;
+    esac
+    [ -n "${key_site[${key}]+x}${key_builds[${key}]+x}" ] || keys+=("${key}")
+    if [ "${name}" = "site" ]; then
+      key_site["${key}"]=1
+    else
+      case "${name}" in max-php) name="max PHP" ;; *) name="${name//-/ }" ;; esac
+      key_builds["${key}"]+="${key_builds[${key}]:+, }${name}"
+    fi
+  done
+  for key in "${keys[@]}"; do
+    site="${key_site[${key}]:+the site}"
+    builds="${key_builds[${key}]:-}"
+    case "${builds}" in
+      "") ;;
+      *", "*) builds="the ${builds%, *} and ${builds##*, } builds" ;;
+      *) builds="the ${builds} build" ;;
+    esac
+    names="${site}${site:+${builds:+ and }}${builds}"
+    if [ "${key%%|*}" = "⚠" ]; then
+      echo "  ⚠  Browser ${here} for ${names} (the WebDriver at ${DDEV_MODULE_DEVELOPER_WEBDRIVER_URL}); ${key#*|}"
+    else
+      echo "  -  Browser for ${names} not compared with CI  (${here} here; ${key#*|})"
+    fi
+  done
+}
+
 # Print the database <variant>'s phpunit runs use, as "<engine> <version>"
 # (sqlite -, or the db server's), for <ci yml>'s _TARGET_DB_TYPE. Nothing when
 # it isn't SQLite and DDEV_DATABASE isn't set.

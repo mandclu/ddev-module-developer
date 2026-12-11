@@ -28,3 +28,4 @@ variables:
   DRUPAL_NEXT_MAJOR: '12'
   DIVIDER: " \n******************************************************************************************"
   _TARGET_CORE: ''
+  _CONFIG_DOCKERHUB_ROOT: 'registry.gitlab.com/drupal-infrastructure/drupalci/drupalci-environments'

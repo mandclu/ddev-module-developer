@@ -2,7 +2,8 @@
 # includes/include.drupalci.main.yml from
 # https://git.drupalcode.org/project/gitlab_templates at the default-ref tag,
 # commit 36d594cc8b6f87c47685cbcdd5e5629b07c795ab (December 2026). Only the
-# include list and the 'Drupal CMS' job are kept (its anchors written out).
+# include list, the two browser services and the 'Drupal CMS' job are kept
+# (its anchors written out).
 
 ################
 # Secret detection
@@ -11,6 +12,26 @@ include:
   - template: Jobs/Secret-Detection.gitlab-ci.yml
   # The 'Drupal CMS' job definition is maintained in the drupal_cms project.
   - remote: 'https://git.drupalcode.org/project/drupal_cms/-/raw/2.2.10/site-templates.ci.yml'
+
+.with-chrome-legacy: &with-chrome-legacy
+  name: $_CONFIG_DOCKERHUB_ROOT/$_TARGET_CHROMEDRIVER:$_TARGET_CHROMEDRIVER_TAG
+  alias: chrome
+  entrypoint:
+    - chromedriver
+    - '--no-sandbox'
+    - '--log-path=/tmp/chromedriver.log'
+    - '--verbose'
+    - '--allowed-ips='
+
+.with-chrome: &with-chrome
+  name: selenium/standalone-chrome:127.0
+  alias: selenium
+  variables:
+    JAVA_OPTS: '-Dwebdriver.chrome.logfile=/builds/chromedriver.log'
+    SE_NODE_OVERRIDE_MAX_SESSIONS: 'true'
+    SE_NODE_MAX_SESSIONS: '16'
+    SE_SESSION_RETRY_INTERVAL: '1'
+    SE_SESSION_REQUEST_TIMEOUT: '10'
 
 Drupal CMS:
   stage: build

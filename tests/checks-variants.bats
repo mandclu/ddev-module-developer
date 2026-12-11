@@ -46,7 +46,7 @@ _cleanup() {
   rm -f .gitlab-ci.yml "${MODULE}/.gitlab-ci.yml" "${MODULE}/composer.json" phpcs.xml phpstan.neon phpunit.xml
   rm -rf .md-shims "${MODULE}/modules" "${MODULE}/tests" "${MODULE}/vendor"
   ddev exec "find ${FAKE_DATA} -mindepth 1 -maxdepth 1 -exec rm -rf {} +"
-  ddev exec "[ ! -f /tmp/md-fake-wd.pid ] || kill \$(cat /tmp/md-fake-wd.pid) 2>/dev/null; rm -f /tmp/md-fake-wd.pid /tmp/md-fake-wd.php" || true
+  ddev exec "[ ! -f /tmp/md-fake-wd.pid ] || kill \$(cat /tmp/md-fake-wd.pid) 2>/dev/null; rm -f /tmp/md-fake-wd.pid /tmp/md-fake-wd.php /tmp/md-fake-wd-status.json" || true
 }
 
 setup() {
@@ -1346,6 +1346,51 @@ _drop_build_dbs() {
   _drop_build_dbs
 }
 
+@test "env warnings: the browser FunctionalJavascript tests used, against CI's selenium image" {
+  _variant_setup
+  _js_tests
+  _upstream_main
+  _ci_yml '  OPT_IN_TEST_NEXT_MINOR: "1"' '  OPT_IN_TEST_PREVIOUS_MINOR: "1"'
+  _fake_build next-minor
+  _fake_build previous-minor
+  _fake_webdriver
+
+  # Another major version: one line for the site and both builds.
+  _wd_status chromium 155.0
+  run _fc_checks "$(_mink "${WD_PORT}")"
+  assert_success
+  assert_line "  ⚠  Browser Chromium 155.0 for the site and the previous minor and next minor builds (the WebDriver at http://127.0.0.1:${WD_PORT}/wd/hub); CI uses Chrome 127.0 (selenium/standalone-chrome:127.0)"
+  assert_output --partial "Local results may differ from CI."
+
+  # The same major version: Chromium and Chrome match.
+  _wd_status chromium 127.0
+  run _fc_checks "$(_mink "${WD_PORT}")"
+  assert_success
+  refute_output --partial "Browser"
+
+  # Core up to 11.0 uses CI's legacy chromedriver image, which isn't pinned.
+  ddev exec "mkdir -p ${FAKE_BUILD}/next-minor/web/core/lib && printf '%s\n' '<?php' 'class Drupal {' \"  const VERSION = '11.0.9';\" '}' > ${FAKE_BUILD}/next-minor/web/core/lib/Drupal.php"
+  run _fc_checks "$(_mink "${WD_PORT}")"
+  assert_success
+  assert_line "  -  Browser for the next minor build not compared with CI  (Chromium 127.0 here; CI's image, registry.gitlab.com/drupal-infrastructure/drupalci/drupalci-environments/webdriver-chromedriver:production, isn't pinned to a version)"
+  refute_output --partial "  ⚠  Browser"
+
+  # A WebDriver that doesn't report its version.
+  _wd_status
+  run _fc_checks "$(_mink "${WD_PORT}")"
+  assert_success
+  assert_line "  -  Browser not compared with CI  (the WebDriver at http://127.0.0.1:${WD_PORT}/wd/hub doesn't report its version)"
+
+  # No FunctionalJavascript tests ran (CI's --types leaves them out): no line.
+  _wd_status chromium 155.0
+  _ci_yml '  OPT_IN_TEST_NEXT_MINOR: "1"' '  OPT_IN_TEST_PREVIOUS_MINOR: "1"' \
+    'phpunit:' '  variables:' '    _RUNTESTS_EXTRA: "--types PHPUnit-Unit,PHPUnit-Functional"'
+  run _fc_checks "$(_mink "${WD_PORT}")"
+  assert_success
+  refute_output --partial "Browser"
+  _drop_build_dbs
+}
+
 # ---------------------------------------------------------------------------
 # Variant PHPUnit: the build's server and the browser
 # ---------------------------------------------------------------------------
@@ -1366,12 +1411,29 @@ _mink() {
 }
 
 # A stand-in WebDriver in the web container that answers every request, on
-# WD_PORT, until the test's teardown (_cleanup stops it).
+# WD_PORT, until the test's teardown (_cleanup stops it). Its /status is
+# /tmp/md-fake-wd-status.json when that exists (_wd_status), else "1".
 WD_PORT=24444
 _fake_webdriver() {
-  ddev exec "echo '<?php echo 1;' > /tmp/md-fake-wd.php
+  ddev exec "echo '<?php if (str_ends_with(parse_url(\$_SERVER[\"REQUEST_URI\"], PHP_URL_PATH), \"/status\") && is_file(\"/tmp/md-fake-wd-status.json\")) { readfile(\"/tmp/md-fake-wd-status.json\"); } else { echo 1; }' > /tmp/md-fake-wd.php
     nohup setsid php -S 127.0.0.1:${WD_PORT} /tmp/md-fake-wd.php >/dev/null 2>&1 </dev/null & echo \$! > /tmp/md-fake-wd.pid
     for _ in \$(seq 50); do curl -sf -o /dev/null http://127.0.0.1:${WD_PORT}/wd/hub/status && exit 0; sleep 0.1; done; exit 1"
+}
+
+# Make the fake WebDriver's /status that of a Selenium server offering
+# <browser binary> <version> (chromium 155.0), or nothing (no version).
+_wd_status() {
+  if [ "$#" -eq 0 ]; then
+    ddev exec "rm -f /tmp/md-fake-wd-status.json"
+    return
+  fi
+  ddev exec "printf '%s' '{\"value\":{\"ready\":true,\"message\":\"Selenium Grid ready.\",\"nodes\":[{\"slots\":[{\"stereotype\":{\"browserName\":\"chrome\",\"browserVersion\":\"$2\",\"goog:chromeOptions\":{\"binary\":\"/usr/bin/$1\"}}}]}]}}' > /tmp/md-fake-wd-status.json"
+}
+
+# Publish the fixture main.yml (its browser services) for default-ref.
+_upstream_main() {
+  cp "${DIR}/tests/testdata/upstream/main.yml" \
+    "${TESTDIR}/${UPSTREAM_DIR}/project/gitlab_templates/-/raw/default-ref/includes/include.drupalci.main.yml"
 }
 
 # Give <variant>'s fake build a core phpunit.xml.dist, so that phpunit makes

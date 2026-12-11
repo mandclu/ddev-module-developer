@@ -11,6 +11,7 @@ work, see the [README](README.md) and [`docs/`](docs/).
 - [PHPStan cannot find Drupal classes](#phpstan-cannot-find-drupal-classes)
 - [A variant needs a PHP version the web container doesn't have](#a-variant-needs-a-php-version-the-web-container-doesnt-have)
 - [FunctionalJavascript tests don't run against a build](#functionaljavascript-tests-dont-run-against-a-build)
+- [The browser differs from CI's](#the-browser-differs-from-cis)
 - [FunctionalJavascript tests crash or crawl](#functionaljavascript-tests-crash-or-crawl)
 - [A build's tests use SQLite instead of the database server](#a-builds-tests-use-sqlite-instead-of-the-database-server)
 - [The drupal-cms build is refused: no name or type](#the-drupal-cms-build-is-refused-no-name-or-type)
@@ -184,6 +185,40 @@ ddev exec -s selenium-chrome curl -sI http://web:<port>/web/
 ```
 
 To watch the browser, open the add-on's noVNC page with `ddev launch :7900`.
+
+## The browser differs from CI's
+
+**Symptom.** `ddev checks` prints, under `── Environment vs CI ──`:
+
+```
+  ⚠  Browser Chromium 155.0 for the site and the current build (the WebDriver at http://selenium-chrome:4444/wd/hub); CI uses Chrome 127.0 (selenium/standalone-chrome:127.0)
+```
+
+**Cause.** CI runs FunctionalJavascript tests (core 11.1 and later) in
+`selenium/standalone-chrome` at the version its templates pin. DDEV's
+Selenium add-on runs a newer Chromium by default. A test can pass in one
+browser version and fail in another (a changed default, a timing
+difference). Only the major versions are compared, so Chromium and Chrome
+of the same version match.
+
+**Fix.** Run the version CI uses. The add-on reads its image from
+`SELENIUM_CHROME_DOCKER_IMAGE`. This changes your project: it writes
+`.ddev/.env.selenium-chrome`, which you can commit so your team uses the
+same image.
+
+```sh
+ddev dotenv set .ddev/.env.selenium-chrome --selenium-chrome-docker-image=selenium/standalone-chromium:127.0
+ddev restart
+```
+
+Use the version from the warning. `selenium/standalone-chromium` is built
+for both amd64 and arm64 (Apple Silicon); `selenium/standalone-chrome`, CI's
+exact image, only for amd64. Remove the line from
+`.ddev/.env.selenium-chrome` to go back to the add-on's default.
+
+For core 11.0 and earlier, CI uses a chromedriver image whose tag
+(`production`) isn't pinned to a browser version, so the line is a `-`:
+there is nothing to match.
 
 ## FunctionalJavascript tests crash or crawl
 

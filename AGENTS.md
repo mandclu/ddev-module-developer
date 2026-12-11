@@ -559,6 +559,31 @@ Nothing is printed when everything matches; with any `⚠`, one
   `built` stamp or no installed.json, a `-` line names the local versions
   and why (Decisions: the maintainer chose a line even then). Coder isn't
   pinned in the image.
+- **Browser**: `checks` itself appends `ddev_module_developer_browser_lines
+  <module root's ci yml> <run>…` (variants.sh) for `BROWSER_RUNS`:
+  `_browser_run <name> <variant> <web dir>`, after the site PHPUnit
+  (`site current`), the `--fresh-current` one and each variant's, records
+  `<name>|<variant>|<core>` when `ddev_module_developer_webdriver` answers and
+  `TARGET` has FunctionalJavascript classes CI's `--types` keeps. The local
+  browser is `ddev_module_developer_webdriver_browser` (init.sh): the
+  WebDriver's `/status`, a Selenium server's first slot stereotype with a
+  `browserVersion` (Chromium when `goog:chromeOptions.binary` says so), else
+  a plain ChromeDriver's `build.version`; no session (verified on the
+  Selenium add-on's `standalone-chromium:155.0`). CI's is `_mdv_ci_browser`:
+  the URL in the job's `MINK_DRIVER_ARGS_WEBDRIVER` (else main.yml's
+  default or legacy value by core, as `variant_webdriver_args`) picks
+  main.yml's `.with-chrome` (`http://selenium:4444`) or
+  `.with-chrome-legacy` (`localhost:9515` / `chrome:9515`) service, whose
+  `name:` is read with yq from `ddev_module_developer_ci_file
+  includes/include.drupalci.main.yml` and `_md_expand`ed (no image is
+  written into the code). Major versions are compared (Decisions: Chromium
+  and Chrome of one version match); results group like the build databases.
+  `⚠` for a pinned tag of another major; `-` for an unpinned one (the legacy
+  `webdriver-chromedriver:production`), another URL, an unreadable main.yml,
+  or no version in `/status`. TROUBLESHOOTING.md's "The browser differs
+  from CI's" gives `ddev dotenv set .ddev/.env.selenium-chrome
+  --selenium-chrome-docker-image=selenium/standalone-chromium:<V>`
+  (`standalone-chromium` has arm64 images; `standalone-chrome` doesn't).
 - **Variants CI runs that can't run here**: `checks` itself appends
   `_unrunnable_variant_lines`: one `⚠` per opted-in variant (not one only
   named in `--variants`) with entries whose note is `PHP X not in image`,
@@ -791,9 +816,10 @@ which CI never sees, is kept between the two (Decisions: maintainer's choice):
 2. `${DDEV_APPROOT}`'s, in the same order;
 3. `ddev_module_developer_ci_asset phpcs.xml.dist` (ci-versions.sh), a
    wrapper of `ddev_module_developer_ci_file assets/<name>`:
-   `<upstream cache>/<path>` for the resolved ref, with the same TTL
+   `<upstream cache>/<path>` for the resolved ref (`includes/…` under
+   the include's repo and ref, everything else under the files ref), with the same TTL
    and offline fallback as the other upstream files, a content check
-   (`_md_upstream_file_ok`: `.php` has `<?php`, `.json` parses) before
+   (`_md_upstream_file_ok`: `.php` has `<?php`, `.json` and `.yml` parse) before
    anything is used or cached; 1 when there is none or the cache isn't
    writable (`ci_file <path> <dest>` copies instead, downloading straight
    to `<dest>` when the cache can't be written);

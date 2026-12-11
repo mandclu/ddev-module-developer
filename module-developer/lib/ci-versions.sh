@@ -510,17 +510,20 @@ ddev_module_developer_ci_asset() {
 
 # Whether a downloaded upstream file looks like what it should be, so an error
 # page is never used or cached: a .php file has `<?php`, a .json file parses,
-# anything else isn't empty.
+# a .yml file parses, anything else isn't empty.
 _md_upstream_file_ok() {
   [ -s "$2" ] || return 1
   case "$1" in
     *.php) grep -q '<?php' "$2" ;;
     *.json) jq empty "$2" >/dev/null 2>&1 ;;
+    *.yml) yq 'true' "$2" >/dev/null 2>&1 ;;
   esac
 }
 
 # Fetch the templates' <path> (assets/…, scripts/…) from where CI's
-# get-file-via-curl.sh fetches it (see _md_resolve_files_ref): the cached copy at <cache>/<path> while it is
+# get-file-via-curl.sh fetches it (see _md_resolve_files_ref), or an
+# includes/… file from where GitLab includes it (the include's repo and ref,
+# cached with the variable files): the cached copy at <cache>/<path> while it is
 # fresh (MODULE_DEVELOPER_UPSTREAM_CACHE_TTL), else a download into the cache,
 # else (offline) the cached copy whatever its age. Call after
 # ddev_module_developer_ci_versions_load (or _ensure).
@@ -533,7 +536,10 @@ _md_upstream_file_ok() {
 # Usage: ddev_module_developer_ci_file <path> [<dest>]
 ddev_module_developer_ci_file() {
   local path="$1" dest="${2:-}" file now ttl fetched tmp err=""
-  file="$(_md_files_cache_dir)/${path}"
+  case "${path}" in
+    includes/*) file="$(_md_cache_dir)/${path}" ;;
+    *) file="$(_md_files_cache_dir)/${path}" ;;
+  esac
   now="$(date +%s)"
   ttl="$(_md_cache_ttl_seconds)"
   if [ -s "${file}" ]; then

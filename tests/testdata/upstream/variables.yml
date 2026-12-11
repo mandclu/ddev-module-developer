@@ -98,3 +98,9 @@ variables:
   _GITLAB_TEMPLATES_REF:
     value: 'default-ref'
     description: "(shortened)"
+  _TARGET_CHROMEDRIVER:
+    value: 'webdriver-chromedriver'
+    description: "(shortened)"
+  _TARGET_CHROMEDRIVER_TAG:
+    value: 'production'
+    description: "(shortened)"

@@ -34,7 +34,7 @@ Two differences from CI's `stylelint` job are known, and kept:
 - The `-  PHPUnit FunctionalJavascript (…)  (not run — …)` line counts the module's FunctionalJavascript classes whatever `_PHPUNIT_TESTGROUPS` says, so with a group it can name classes CI wouldn't run either. It does follow `--types`.
 - `ddev phpunit --testsuite <name>` runs a suite of the configuration, which CI never does (it always passes the module). The module's path isn't added to it, because PHPUnit then ignores `--testsuite`.
 - A build's tests are served by PHP's built-in server (see [The build's web server](variants.md#the-builds-web-server)); CI uses Apache. CI runs the tests as `www-data`; here they run as the web container's user.
-- CI's browser for FunctionalJavascript tests is `selenium/standalone-chrome:127.0`. The Selenium add-on runs a newer Chromium.
+- CI's browser for FunctionalJavascript tests is `selenium/standalone-chrome:127.0` (core 11.1 and later). The Selenium add-on runs a newer Chromium by default; `ddev checks` warns when the major versions differ (see [Environment warnings](checks.md#environment-warnings)), and [TROUBLESHOOTING.md](../TROUBLESHOOTING.md#the-browser-differs-from-cis) says how to run CI's version.
 
 **CI variables**
 

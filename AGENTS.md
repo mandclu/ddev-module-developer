@@ -1775,3 +1775,15 @@ git submodule update --init
 ```
 
 Tests run automatically on every push via GitHub Actions and on a nightly schedule.
+
+CI runs each DDEV version in two shards, `tests/run-shard.sh variants` (just
+`tests/checks-variants.bats`, the longest file) and `rest` (every other
+file, three at a time with `bats --jobs 3 --no-parallelize-within-files`,
+which needs GNU parallel). A new test file lands in `rest` without any
+change. Files can therefore run at once: each must use a project name of
+its own and keep its scratch files inside its own containers or
+`TESTDIR`. `helpers.bash` wraps `ddev start|stop|restart|delete|poweroff`
+in a host-wide `flock` (when `flock` exists), because those start and stop
+DDEV's shared router. The tests in one file always run in order. The same
+command works locally (`BATS_SHARD_JOBS` sets the number of files at a
+time; `brew install parallel flock` on macOS).

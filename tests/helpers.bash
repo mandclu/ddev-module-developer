@@ -5,6 +5,23 @@
 load "${BATS_TEST_DIRNAME}/test_helper/bats-support/load"
 load "${BATS_TEST_DIRNAME}/test_helper/bats-assert/load"
 
+# Test files may run at once (CI passes `bats --jobs`; see
+# tests/run-shard.sh), each with its own project. Starting, stopping and
+# deleting projects also starts or stops DDEV's shared router, and two of
+# those at once can clash over its container, so they take a host-wide lock.
+# Without flock (macOS), ddev runs as is.
+ddev() {
+  case "${1:-}" in
+    start|stop|restart|delete|poweroff)
+      if command -v flock >/dev/null 2>&1; then
+        flock /tmp/ddev-module-developer-bats.lock ddev "$@"
+        return
+      fi
+      ;;
+  esac
+  command ddev "$@"
+}
+
 # Copy a fixture directory from tests/testdata into the active DDEV project.
 # Removes any stale destination first so deleted testdata files don't persist.
 # Usage: copy_fixture <fixture-name> [<dest-module-name>]

@@ -559,7 +559,11 @@ Nothing is printed when everything matches; with any `⚠`, one
   `_TARGET_DB_VERSION` (globals). Local: `SIMPLETEST_DB=sqlite:…` →
   `sqlite`; else `DDEV_DATABASE` (`mariadb:11.8`, `mysql:8.0`,
   `postgres:16` → `pgsql`); else `SELECT VERSION()` / `SHOW server_version`.
-  Not with `<build>` 1 (the site's phpunit didn't run).
+  Not with `<build>` 1 (the site's phpunit didn't run). TROUBLESHOOTING.md's
+  "The database differs from CI's" gives `ddev utility migrate-database`
+  (Decisions: docs only, no CI-style database container; CI's image is
+  amd64-only and has its own `my.cnf`). Tests run as the web user, not
+  CI's `www-data` (Decisions: kept; the build links to the live checkout).
 - **Build databases**: the arguments after `<ci yml>` (the module root's)
   are the builds whose phpunit ran (`PHPUNIT_BUILDS_RAN`: `current` for
   `--fresh-current`, then the variants). Each compares

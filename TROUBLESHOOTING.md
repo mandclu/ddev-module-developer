@@ -11,6 +11,7 @@ work, see the [README](README.md) and [`docs/`](docs/).
 - [PHPStan cannot find Drupal classes](#phpstan-cannot-find-drupal-classes)
 - [A variant needs a PHP version the web container doesn't have](#a-variant-needs-a-php-version-the-web-container-doesnt-have)
 - [FunctionalJavascript tests don't run against a build](#functionaljavascript-tests-dont-run-against-a-build)
+- [The database differs from CI's](#the-database-differs-from-cis)
 - [The browser differs from CI's](#the-browser-differs-from-cis)
 - [FunctionalJavascript tests crash or crawl](#functionaljavascript-tests-crash-or-crawl)
 - [A build's tests use SQLite instead of the database server](#a-builds-tests-use-sqlite-instead-of-the-database-server)
@@ -185,6 +186,46 @@ ddev exec -s selenium-chrome curl -sI http://web:<port>/web/
 ```
 
 To watch the browser, open the add-on's noVNC page with `ddev launch :7900`.
+
+## The database differs from CI's
+
+**Symptom.** `ddev checks` prints, under `── Environment vs CI ──`:
+
+```
+  ⚠  Database MariaDB 11.8 here; CI uses MySQL 8 (_TARGET_DB_TYPE, _TARGET_DB_VERSION)
+```
+
+or the same for builds (`… for the next minor build; CI uses MySQL 8 …`).
+
+**Cause.** CI runs each phpunit job against a fresh database container of
+`_TARGET_DB_TYPE` and `_TARGET_DB_VERSION`, MySQL 8 by default. Your site's
+tests, and the builds' databases (see
+[Build databases](docs/variants.md#build-databases)), use your project's
+database server, MariaDB by default in DDEV. Most tests pass on both; ones
+that depend on SQL behaviour (sorting, `GROUP BY`, collation, JSON
+functions) can differ.
+
+**Fix.** Switch the project's database server to the engine and major
+version from the warning. This changes your project: it migrates the site's
+database to the new server and records the type in `.ddev/config.yaml`, so
+your team gets it too when you commit it.
+
+```sh
+ddev utility migrate-database mysql:8.0
+```
+
+It moves only the site's database. The builds' databases are on the same
+server, and each build's is created again, on the new server, the next
+time its tests run.
+`ddev utility migrate-database` handles MySQL and MariaDB only; for
+PostgreSQL, see DDEV's documentation on changing the database type.
+
+What remains different: CI's MySQL image adds its own `my.cnf` (for example
+`transaction_isolation = READ-COMMITTED`, `sql_mode =
+ONLY_FULL_GROUP_BY,TRADITIONAL` and the `utf8` character set), which DDEV's
+MySQL server doesn't use. The add-on doesn't run a separate CI-style
+database container: CI's image is built for amd64 only, and a second
+database server would cost every project memory.
 
 ## The browser differs from CI's
 

@@ -290,6 +290,8 @@ web_environment:
 
 ## Which tests PHPUnit runs
 
+CI always passes the module's folder, so `ddev phpunit` tests the current directory when you pass no path, including when you pass only flags (`ddev phpunit --stop-on-failure`, `--group`, `--filter`, `--list-tests`). It doesn't add it with `--testsuite`, which a path would make PHPUnit ignore, with `--list-suites`, `--version` or `--help`, or outside a module. `ddev phpstan` does the same for `analyse`.
+
 `ddev phpunit` (and so `ddev checks`, on the site and against builds) follows the variables CI's `phpunit` job uses to choose and run its tests. They are read from your `.gitlab-ci.yml` as the deprecation settings are, but without the environment step: the variant's `phpunit (…)` job for a build, then `phpunit:`, then the top level, then the templates' default. Each one that applies is named on stderr.
 
 - **`_PHPUNIT_TESTGROUPS`** (default `--all`). Any other value, such as `my_module, other` (CI removes the spaces), adds `--group my_module,other`. It isn't added when you choose the tests yourself: with `--group`, `--filter`, `--testsuite` or a test file among the arguments.

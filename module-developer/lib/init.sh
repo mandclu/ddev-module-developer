@@ -437,18 +437,101 @@ ddev_module_developer_build_paths() {
   done
 }
 
-# Return 0 when an argument (not a flag) is an existing path.
+# Return 0 when <arg> is an option of <tool> (phpstan or phpunit) that takes
+# its value as the next word (`-c phpstan.neon`, `--log-junit junit.xml`), so
+# that word isn't a path to analyse or test. `--option=value` is one word and
+# needs nothing. PHPUnit 9 to 12's and PHPStan 1 and 2's options; phpstan's
+# --generate-baseline takes the next word too when it isn't a flag, as
+# Symfony Console reads an optional value.
 #
-# Usage: ddev_module_developer_has_path_arg "$@"
+# Usage: ddev_module_developer_takes_value <tool> <arg>
+ddev_module_developer_takes_value() {
+  case "$1:$2" in
+    phpunit:-c | phpunit:-d | phpunit:--configuration | phpunit:--bootstrap | \
+    phpunit:--filter | phpunit:--exclude-filter | phpunit:--group | \
+    phpunit:--exclude-group | phpunit:--covers | phpunit:--uses | \
+    phpunit:--requires-php-extension | phpunit:--testsuite | \
+    phpunit:--exclude-testsuite | phpunit:--test-suffix | phpunit:--test-files-file | \
+    phpunit:--log-junit | phpunit:--log-teamcity | phpunit:--log-otr | \
+    phpunit:--log-events-text | phpunit:--log-events-verbose-text | \
+    phpunit:--testdox-html | phpunit:--testdox-text | phpunit:--list-tests-xml | \
+    phpunit:--coverage-clover | phpunit:--coverage-cobertura | \
+    phpunit:--coverage-crap4j | phpunit:--coverage-html | phpunit:--coverage-php | \
+    phpunit:--coverage-xml | phpunit:--coverage-filter | phpunit:--cache-directory | \
+    phpunit:--cache-result-file | phpunit:--include-path | phpunit:--order-by | \
+    phpunit:--random-order-seed | phpunit:--columns | phpunit:--extension | \
+    phpunit:--generate-baseline | phpunit:--use-baseline | phpunit:--atleast-version | \
+    phpunit:--printer | phpunit:--loader | phpunit:--repeat | phpunit:--whitelist | \
+    phpunit:--dump-xdebug-filter | \
+    phpstan:-c | phpstan:--configuration | phpstan:-l | phpstan:--level | \
+    phpstan:-a | phpstan:--autoload-file | phpstan:--error-format | \
+    phpstan:--memory-limit | phpstan:-b | phpstan:--generate-baseline | \
+    phpstan:--tmp-file | phpstan:--instead-of)
+      return 0 ;;
+  esac
+  return 1
+}
+
+# Return 0 when an argument (not a flag, nor the value of one of <tool>'s
+# options that take the next word) is an existing path.
+#
+# Usage: ddev_module_developer_has_path_arg [--tool=<tool>] "$@"
 ddev_module_developer_has_path_arg() {
-  local arg
+  local arg tool="" value=0
+  case "${1:-}" in
+    --tool=*) tool="${1#--tool=}"; shift ;;
+  esac
   for arg in "$@"; do
+    if [ "${value}" = "1" ]; then
+      value=0
+      # phpstan's --generate-baseline only takes a word that isn't a flag.
+      case "${arg}" in
+        -*) ;;
+        *) continue ;;
+      esac
+    fi
     case "${arg}" in
-      -*) ;;
+      -*) [ -z "${tool}" ] || ! ddev_module_developer_takes_value "${tool}" "${arg}" || value=1 ;;
       *) { [ -e "${arg}" ] || [ -L "${arg}" ]; } && return 0 ;;
     esac
   done
   return 1
+}
+
+# Return 0 when a run of <tool> (phpstan, with its subcommand first, or
+# phpunit) with <args> gets the default path: CI always passes the module
+# (phpstan's `analyze .`, phpunit's $DRUPAL_PROJECT_FOLDER or run-tests.sh's
+# --directory), so a run with only flags gets the path a run without
+# arguments gets. Not when an argument is a path already, nor when the
+# arguments choose what runs some other way or run nothing: phpstan's other
+# subcommands, --version and --help; phpunit's --testsuite (a path would make
+# PHPUnit ignore it), --list-suites and the options that only print or write
+# something. The caller decides the path (and, on the site, that the current
+# directory is in a module).
+#
+# Usage: ddev_module_developer_needs_default_path <tool> <args>
+ddev_module_developer_needs_default_path() {
+  local tool="$1" arg
+  shift
+  if [ "${tool}" = "phpstan" ]; then
+    case "${1:-}" in
+      analyse | analyze) ;;
+      *) return 1 ;;
+    esac
+    shift
+  fi
+  for arg in "$@"; do
+    case "${tool}:${arg}" in
+      *:--version | *:--help | *:-h | phpstan:-V | \
+      phpunit:--testsuite | phpunit:--testsuite=* | phpunit:--exclude-testsuite | \
+      phpunit:--exclude-testsuite=* | phpunit:--list-suites | phpunit:--check-version | \
+      phpunit:--atleast-version | phpunit:--atleast-version=* | \
+      phpunit:--generate-configuration | phpunit:--migrate-configuration | \
+      phpunit:--warm-coverage-cache)
+        return 1 ;;
+    esac
+  done
+  ! ddev_module_developer_has_path_arg --tool="${tool}" "$@"
 }
 
 # Print the path a build run uses when none is given: the current directory

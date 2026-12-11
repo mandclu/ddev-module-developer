@@ -114,7 +114,7 @@ The exit code is the tool's. `run` never builds anything:
 - A build that is **missing**, **failed** or **being built** is refused (exit 1), with the `ddev variants build` command to run.
 - A **stale** build is used, after a warning that says why it's stale.
 
-Paths you pass are translated into the build. A file or directory in your module, given relative, absolute, or as an absolute host path, becomes the same path in the build's `web/modules/custom/<name>`, whose entries link back to your files. With no path, the tool gets the module (or, from a subdirectory of it, that subdirectory). An entry you added at the top of your module since the build isn't linked into it until you rebuild.
+Paths you pass are translated into the build. A file or directory in your module, given relative, absolute, or as an absolute host path, becomes the same path in the build's `web/modules/custom/<name>`, whose entries link back to your files. With no path (no arguments, or only flags), the tool gets the module (or, from a subdirectory of it, that subdirectory), as CI always passes one; not when the flags choose the tests or run none (`--testsuite`, `--list-suites`, `--version`, `--help`, phpstan's subcommands other than `analyse`). The value of an option (`-c phpstan.neon`, `--log-junit junit.xml`) isn't a path, even when the file exists. An entry you added at the top of your module since the build isn't linked into it until you rebuild.
 
 How each tool runs:
 

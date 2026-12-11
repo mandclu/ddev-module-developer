@@ -77,18 +77,15 @@ if [ -n "${DDEV_MODULE_DEVELOPER_BUILD}" ]; then
     echo "phpstan isn't installed in the ${DDEV_MODULE_DEVELOPER_BUILD_VARIANT} build (${PHPSTAN})." >&2
     exit 1
   fi
-  # Like CI, always analyse a path: with none given, the module's folder in
-  # the build (or the current directory's place in it).
+  # Like CI, always analyse a path: with none given (no arguments, or only
+  # flags), the module's folder in the build (or the current directory's
+  # place in it).
   DEFAULT_PATH=""
   [ "${NO_ARGS}" = "0" ] || set -- analyse
   case "$1" in
     analyse | analyze) set -- "$1" "${CI_ARGS[@]}" "${@:2}" ;;
   esac
-  case "$1" in
-    analyse | analyze)
-      ddev_module_developer_has_path_arg "${@:2}" || DEFAULT_PATH="$(ddev_module_developer_build_default_path)"
-      ;;
-  esac
+  ! ddev_module_developer_needs_default_path phpstan "$@" || DEFAULT_PATH="$(ddev_module_developer_build_default_path)"
   ddev_module_developer_build_paths "$@"
   set -- "${DDEV_MODULE_DEVELOPER_BUILD_ARGS[@]}"
   cd "${DDEV_MODULE_DEVELOPER_BUILD_PROJECT}" || exit 1
@@ -131,6 +128,15 @@ if [ -n "${DDEV_MODULE_DEVELOPER_BUILD}" ]; then
       ;;
   esac
   exec "${DDEV_MODULE_DEVELOPER_PHP_CMD}" "${PHPSTAN}" "$@"
+fi
+
+# Like CI's `phpstan analyze .`, a run with only flags analyses the current
+# directory, as a run without arguments does, when it is in a module (from
+# the project root, `.` would take in vendor/). Before CI_ARGS go in, so only
+# your own arguments count.
+if [ "${NO_ARGS}" = "0" ] && ddev_module_developer_needs_default_path phpstan "$@" \
+  && ddev_module_developer_module_root . >/dev/null; then
+  set -- "$@" .
 fi
 
 # With MODULE_DEVELOPER_PHP set, the site's phpstan runs on that PHP.

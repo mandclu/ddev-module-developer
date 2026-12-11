@@ -32,7 +32,7 @@ Two differences from CI's `stylelint` job are known, and kept:
   - exits 2 for errors.
 - CI's `nightwatch` jobs run a module's Nightwatch tests (`tests/src/Nightwatch/**/*.js`), unless `SKIP_NIGHTWATCH` is `"1"`. The add-on doesn't run them, on your site or on a build.
 - The `-  PHPUnit FunctionalJavascript (…)  (not run — …)` line counts the module's FunctionalJavascript classes whatever `_PHPUNIT_TESTGROUPS` says, so with a group it can name classes CI wouldn't run either. It does follow `--types`.
-- With only flags and no path (`ddev phpunit --stop-on-failure`, `ddev phpstan --no-progress`), the site's tools get no path, where CI always passes the module. Runs against a build add the module's path.
+- `ddev phpunit --testsuite <name>` runs a suite of the configuration, which CI never does (it always passes the module). The module's path isn't added to it, because PHPUnit then ignores `--testsuite`.
 - A build's tests are served by PHP's built-in server (see [The build's web server](variants.md#the-builds-web-server)); CI uses Apache. CI runs the tests as `www-data`; here they run as the web container's user.
 - CI's browser for FunctionalJavascript tests is `selenium/standalone-chrome:127.0`. The Selenium add-on runs a newer Chromium.
 

@@ -42,7 +42,7 @@ teardown() {
   ddev exec "find ${FAKE_DATA} -mindepth 1 -maxdepth 1 -exec rm -rf {} +" >/dev/null 2>&1 || true
   rm -f "${FAKE_MODULE}/phpstan.neon" "${FAKE_MODULE}/phpunit.xml.dist" "${FAKE_MODULE}/composer.json" \
         "${FAKE_MODULE}/.gitlab-ci.yml" "${FAKE_MODULE}/.deprecation-ignore.txt" "${FAKE_MODULE}/phpstan-baseline.neon" \
-        "${FAKE_MODULE}/phpcs.xml"
+        "${FAKE_MODULE}/phpcs.xml" "${FAKE_MODULE}/junit.xml"
   rm -rf "${FAKE_MODULE}/tests" "${FAKE_MODULE}/modules"
   rm -rf vendor node_modules web/core
   rm -f phpcs.xml phpcs.xml.dist .phpcs.xml phpstan.neon phpstan.neon.dist \
@@ -411,6 +411,24 @@ _site_shims() {
   assert_output --partial " --no-progress ${FAKE_BUILD}/current/${FAKE_MODULE}"
 }
 
+@test "build: a flags-only run still gets the module, unless the flags choose the tests (--testsuite) or a value only looks like a path" {
+  printf '<x/>\n' > "${FAKE_MODULE}/junit.xml"
+  printf 'parameters:\n  level: 1\n' > "${FAKE_MODULE}/phpstan.neon"
+  ddev mutagen sync >/dev/null 2>&1 || true
+  fake_build current
+  # An existing file as an option's value isn't the path to test or analyse.
+  run in_container_run "${FAKE_MODULE}" "" variants run current phpunit --log-junit junit.xml
+  assert_success
+  assert_line --regexp "^ARGS:.* --log-junit [^ ]*junit\.xml ${FAKE_BUILD}/current/${FAKE_MODULE}\$"
+  run in_container_run "${FAKE_MODULE}" "" variants run current phpstan -c phpstan.neon
+  assert_success
+  assert_line --regexp "^ARGS:analyse .* -c [^ ]*phpstan\.neon ${FAKE_BUILD}/current/${FAKE_MODULE}\$"
+  # --testsuite chooses the tests: a path would make PHPUnit ignore it.
+  run in_container_run "${FAKE_MODULE}" "" variants run current phpunit --testsuite unit
+  assert_success
+  assert_line --regexp "^ARGS:.* --testsuite unit\$"
+}
+
 @test "build: phpunit runs from the build root with its bootstrap and a database of its own" {
   _site_shims
   fake_build current
@@ -706,6 +724,75 @@ SHIM
   run in_container_run "" "" phpunit "${FAKE_MODULE}"
   assert_success
   assert_output --partial "ARGS:--configuration=/var/www/html/web/core/phpunit.xml.dist --bootstrap=/var/www/html/web/core/tests/bootstrap.php --display-all-issues ${FAKE_MODULE}"
+}
+
+@test "site: phpunit with only flags tests the current directory in a module, as CI always passes the module" {
+  make_shim vendor/bin/phpunit SITE_PHPUNIT
+  mkdir -p web/core/tests web/core/lib vendor/behat/mink
+  echo '<?php' > web/core/tests/bootstrap.php
+  printf '<?xml version="1.0"?>\n<phpunit/>\n' > web/core/phpunit.xml.dist
+  printf '<?php\nclass Drupal {\n  const VERSION = \x2711.5.2\x27;\n}\n' > web/core/lib/Drupal.php
+  printf '<x/>\n' > "${FAKE_MODULE}/junit.xml"
+  ddev mutagen sync >/dev/null 2>&1 || true
+  run in_container_run "${FAKE_MODULE}" "" phpunit --stop-on-failure
+  assert_success
+  assert_line --regexp "^ARGS:--configuration=/var/www/html/web/core/phpunit\.xml\.dist .* --stop-on-failure \.\$"
+  # An option's value isn't a path, even when the file exists; -c gets the
+  # path too, as CI's binary mode passes it with the module's config.
+  run in_container_run "${FAKE_MODULE}" "" phpunit --log-junit junit.xml -c /var/www/html/web/core/phpunit.xml.dist
+  assert_success
+  assert_line --regexp "^ARGS:.* --log-junit junit\.xml -c /var/www/html/web/core/phpunit\.xml\.dist \.\$"
+  # Listing tests and groups is scoped to the module too.
+  run in_container_run "${FAKE_MODULE}" "" phpunit --list-groups
+  assert_success
+  assert_line --regexp "^ARGS:.* --list-groups \.\$"
+  # The flags choose the tests, or run none: no path.
+  for flags in "--testsuite unit" "--testsuite=unit" "--list-suites" "--version" "--help"; do
+    run in_container_run "${FAKE_MODULE}" "" phpunit ${flags}
+    assert_success
+    assert_line --regexp "^ARGS:.* ${flags}\$"
+  done
+  # Outside a module, nothing is added: from the project root, . would
+  # take in vendor/.
+  run in_container_run "" "" phpunit --stop-on-failure
+  assert_success
+  assert_line --regexp "^ARGS:.* --stop-on-failure\$"
+  # A project-root phpunit.xml gets it too: CI never sees that file.
+  printf '<?xml version="1.0"?>\n<phpunit/>\n' > phpunit.xml
+  ddev mutagen sync >/dev/null 2>&1 || true
+  run in_container_run "${FAKE_MODULE}" "" phpunit --group my_group
+  assert_success
+  assert_line "ARGS:--group my_group ."
+}
+
+@test "site: phpstan with only flags analyses the current directory in a module, as CI's analyze ." {
+  make_shim vendor/bin/phpstan SITE_PHPSTAN
+  printf 'parameters:\n  level: 1\n' > "${FAKE_MODULE}/phpstan.neon"
+  ddev mutagen sync >/dev/null 2>&1 || true
+  # The module's config (CI's . overrides its paths:); -c's value isn't a path.
+  run in_container_run "${FAKE_MODULE}" "" phpstan --no-progress
+  assert_success
+  assert_line --regexp "^ARGS:.*analyse --no-progress \.\$"
+  run in_container_run "${FAKE_MODULE}" "" phpstan analyse -c phpstan.neon
+  assert_success
+  assert_line --regexp "^ARGS:.*analyse -c phpstan\.neon \.\$"
+  # Other subcommands, --version and --help: no path.
+  run in_container_run "${FAKE_MODULE}" "" phpstan clear-result-cache
+  assert_success
+  assert_line --regexp "^ARGS:.*clear-result-cache\$"
+  run in_container_run "${FAKE_MODULE}" "" phpstan analyse --help
+  assert_success
+  assert_line --regexp "^ARGS:.*analyse --help\$"
+  # Outside a module, nothing is added.
+  run in_container_run "" "" phpstan --no-progress
+  assert_success
+  assert_line --regexp "^ARGS:.*analyse --no-progress\$"
+  # A project-root config gets it too: CI never sees that file.
+  printf 'parameters:\n  level: 0\n  paths: [web/modules]\n' > phpstan.neon
+  ddev mutagen sync >/dev/null 2>&1 || true
+  run in_container_run "${FAKE_MODULE}" "" phpstan --no-progress
+  assert_success
+  assert_line "ARGS:analyse --no-progress ."
 }
 
 @test "build: parallel-lint runs the build's binary on its PHP, over the live files" {

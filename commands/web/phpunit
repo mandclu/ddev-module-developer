@@ -128,9 +128,15 @@ _md_ci_selection() {
     echo "CI's phpunit job: ${note}" >&2
   done
   if [ -n "${MD_PU_GROUP}" ]; then
+    local value=0
     for arg in "$@"; do
+      if [ "${value}" = "1" ]; then
+        value=0
+        continue
+      fi
       case "${arg}" in
         --group | --group=* | --filter | --filter=* | --testsuite | --testsuite=*) ;;
+        -*) ! ddev_module_developer_takes_value phpunit "${arg}" || value=1; continue ;;
         *) [ -f "${arg}" ] || continue ;;
       esac
       echo "CI's --group ${MD_PU_GROUP} isn't added: the arguments choose the tests (${arg})." >&2
@@ -155,7 +161,8 @@ _md_ci_fail_flags() {
 }
 
 # Split a run's arguments into the tests it can run and the rest:
-# TEST_PATHS (existing files and directories, made absolute), EXCLUDES (--exclude=<dir> for
+# TEST_PATHS (existing files and directories, made absolute, not counting
+# the values of options such as --log-junit), EXCLUDES (--exclude=<dir> for
 # the tests/src/<type> directories below a directory argument that isn't in
 # one itself: the types CI's --types leaves out (MD_PU_TYPES, when
 # MD_PU_TYPES_SET is 1) and, with <webdriver> 1 and no WebDriver answering,
@@ -166,12 +173,21 @@ _md_ci_fail_flags() {
 #
 # Usage: _md_split_tests <webdriver 0|1> <args>…
 _md_split_tests() {
-  local check_js="$1" arg dir type keep js_out found
+  local check_js="$1" arg dir type keep js_out found value=0
   shift
   TEST_PATHS=() EXCLUDES=() OTHER_ARGS=() NOT_RUN="" RUNNABLE=0
   for arg in "$@"; do
+    if [ "${value}" = "1" ]; then
+      value=0
+      OTHER_ARGS+=("${arg}")
+      continue
+    fi
     case "${arg}" in
-      -*) OTHER_ARGS+=("${arg}"); continue ;;
+      -*)
+        ! ddev_module_developer_takes_value phpunit "${arg}" || value=1
+        OTHER_ARGS+=("${arg}")
+        continue
+        ;;
     esac
     # Absolute, as the config is written in core/; links are kept.
     [ ! -e "${arg}" ] || arg="$(realpath -s "${arg}")"
@@ -243,11 +259,12 @@ if [ -n "${DDEV_MODULE_DEVELOPER_BUILD}" ]; then
     echo "phpunit isn't installed in the ${DDEV_MODULE_DEVELOPER_BUILD_VARIANT} build (${PHPUNIT})." >&2
     exit 1
   fi
-  # Like CI, always pass a path: with none given, the module's folder in the
-  # build (or the current directory's place in it).
+  # Like CI, always pass a path: with none given (no arguments, or only
+  # flags), the module's folder in the build (or the current directory's
+  # place in it).
   DEFAULT_PATH=""
   [ "${NO_ARGS}" = "0" ] || set --
-  ddev_module_developer_has_path_arg "$@" || DEFAULT_PATH="$(ddev_module_developer_build_default_path)"
+  ! ddev_module_developer_needs_default_path phpunit "$@" || DEFAULT_PATH="$(ddev_module_developer_build_default_path)"
   ddev_module_developer_build_paths "$@"
   set -- "${DDEV_MODULE_DEVELOPER_BUILD_ARGS[@]}"
   [ -z "${DEFAULT_PATH}" ] || set -- "$@" "${DEFAULT_PATH}"
@@ -464,6 +481,18 @@ fi
 # With MODULE_DEVELOPER_PHP set, the site's phpunit runs on that PHP.
 RUN=("${PHPUNIT}")
 [ -z "${DDEV_MODULE_DEVELOPER_PHP_CMD}" ] || RUN=("${DDEV_MODULE_DEVELOPER_PHP_CMD}" "$(command -v "${PHPUNIT}")")
+
+# Like CI, which always passes the module ($DRUPAL_PROJECT_FOLDER, or
+# run-tests.sh's --directory), a run with only flags tests the current
+# directory, as a run without arguments does, when it is in a module (from
+# the project root, `.` would take in vendor/). --testsuite and the options
+# that only print something keep their meaning (see init.sh).
+set +eu
+if [ "${NO_ARGS}" = "0" ] && ddev_module_developer_needs_default_path phpunit "$@" \
+  && ddev_module_developer_module_root . >/dev/null; then
+  set -- "$@" .
+fi
+set -eu
 
 # CI's test selection for the current codebase's phpunit job, before the
 # arguments.

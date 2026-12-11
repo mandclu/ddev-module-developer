@@ -145,6 +145,24 @@ fi
 Commands that use subcommands (`phpstan`, `rector`) or require explicit positional
 arguments (`phpmd`) handle their own argument defaulting separately.
 
+`phpstan` (`analyse`) and `phpunit` also add `.` when only flags are given, as CI
+always passes the module (`analyze .`, `$DRUPAL_PROJECT_FOLDER`, run-tests.sh's
+`--directory`): when `ddev_module_developer_needs_default_path <tool> "$@"`
+(init.sh) says so and `ddev_module_developer_module_root .` finds a module
+(from the project root, `.` would take in `vendor/`). A project-root config gets
+it too (Decisions: CI never sees that file, as a run with no arguments already
+gets `.`). `needs_default_path` is false when an argument is an existing path
+(`ddev_module_developer_has_path_arg --tool=<tool>`, which skips the word after
+an option that takes one, `ddev_module_developer_takes_value <tool> <arg>`, so
+`-c phpstan.neon` or `--log-junit junit.xml` isn't the path), for phpstan's other
+subcommands, `--version`, `--help`/`-h` (`-V`), and for phpunit's `--testsuite`
+and `--exclude-testsuite` (a path makes PHPUnit ignore them), `--list-suites`,
+`--check-version`, `--atleast-version`, `--generate-configuration`,
+`--migrate-configuration` and `--warm-coverage-cache`. `--list-tests`,
+`--list-groups`, `--group`, `--filter` and `-c` get the path. Build runs use the
+same rule, with `_build_default_path`. phpunit's `_md_split_tests` and
+`_md_ci_selection` skip option values the same way.
+
 ### 3. Resolve configuration (three-level priority)
 
 1. **Project config** — if a recognised config file exists at `$DDEV_APPROOT`
@@ -1301,9 +1319,10 @@ exit code passes straight through. Nothing here builds.
   normalization) turns an existing path inside the live module (compared
   physically) into the same path under `_BUILD_PROJECT`, when that exists.
   Any other existing path becomes absolute, because the command `cd`s. Flags
-  and non-existent arguments are left alone. When no argument is an existing
-  path (`ddev_module_developer_has_path_arg`), phpstan's `analyse` and phpunit
-  get `ddev_module_developer_build_default_path`: the current directory's
+  and non-existent arguments are left alone. When
+  `ddev_module_developer_needs_default_path` says so (no existing path, the
+  flags don't choose the tests; see "Default to the current directory"),
+  phpstan's `analyse` and phpunit get `ddev_module_developer_build_default_path`: the current directory's
   place in the build when it's inside the module, else `_BUILD_PROJECT`. CI
   always passes a path.
 - **phpstan** (`.phpstan-base`): `cd _BUILD_PROJECT`, then `php${V}

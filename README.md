@@ -100,6 +100,8 @@ ddev phpcs
 ddev phpunit
 ```
 
+`ddev phpunit` and `ddev phpstan` do the same when you pass only flags, because CI always passes the module: `ddev phpunit --stop-on-failure` tests the current directory, as `ddev phpunit` does. Flags that choose the tests or run none keep their meaning and get no path: `--testsuite`, `--list-suites`, `--version`, `--help`, and phpstan's subcommands other than `analyse`. Run from outside a module (the project root, say), flags-only runs get no path.
+
 
 ### Absolute host paths
 

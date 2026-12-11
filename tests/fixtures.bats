@@ -99,10 +99,28 @@ JSON
 # phpmd
 # ---------------------------------------------------------------------------
 
-@test "phpmd: no arguments prints Usage and exits 1" {
+@test "phpmd: no arguments outside a module prints Usage and exits 1" {
   run ddev phpmd
   assert_failure
+  assert_output --partial "isn't inside a module"
   assert_output --partial "Usage:"
+}
+
+@test "phpmd: no arguments inside a module scans it as text and exits 0" {
+  run ddev exec "cd web/modules/custom/clean_module && bash /var/www/html/.ddev/commands/web/phpmd"
+  assert_success
+}
+
+@test "phpmd: a format alone scans the current module (issue #2)" {
+  run ddev exec "cd web/modules/custom/dirty_module && bash /var/www/html/.ddev/commands/web/phpmd text"
+  assert_failure
+  assert_output --partial "BadClass.php"
+  refute_output --partial "Mandatory arguments"
+}
+
+@test "phpmd: a path alone defaults to text and exits 0 on clean_module" {
+  run ddev phpmd web/modules/custom/clean_module
+  assert_success
 }
 
 @test "phpmd: detects unused local variable in BadClass.php and exits non-zero" {

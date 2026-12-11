@@ -66,7 +66,7 @@ This add-on provides the following DDEV commands, all running inside the web con
 - `ddev phpcs` — Run [PHP_CodeSniffer](https://github.com/PHPCSStandards/PHP_CodeSniffer) against Drupal coding standards.
 - `ddev phpcbf` — Auto-fix phpcs violations using PHP Code Beautifier and Fixer.
 - `ddev phpstan` — Run [PHPStan](https://phpstan.org) static analysis with the Drupal extension.
-- `ddev phpmd` — Run [PHP Mess Detector](https://phpmd.org).
+- `ddev phpmd` — Run [PHP Mess Detector](https://phpmd.org) with the bundled Drupal ruleset. Not part of Drupal CI (`ddev checks --bonus` runs it). Takes `[path] [format] [ruleset]`, all optional: `ddev phpmd` from a module directory reports on it as `text`, and `ddev phpmd json` does the same in another format.
 - `ddev rector` — Run [Drupal Rector](https://github.com/palantirnet/drupal-rector) to find and fix deprecated API usage.
 - `ddev phpunit` — Run [PHPUnit](https://phpunit.de) tests.
 - `ddev stylelint` — Run [Stylelint](https://stylelint.io) on CSS/SCSS files.
@@ -88,7 +88,7 @@ ddev phpstan analyse web/modules/custom/mymodule
 ddev phpunit web/modules/custom/mymodule
 ddev stylelint 'web/modules/custom/mymodule/**/*.css'
 ddev eslint web/modules/custom/mymodule/js
-ddev phpmd web/modules/custom/mymodule text
+ddev phpmd web/modules/custom/mymodule
 ```
 
 Run without a path argument from inside a module directory to target that module:
@@ -98,6 +98,7 @@ cd web/modules/custom/mymodule
 ddev checks
 ddev phpcs
 ddev phpunit
+ddev phpmd
 ```
 
 `ddev phpunit` and `ddev phpstan` do the same when you pass only flags, because CI always passes the module: `ddev phpunit --stop-on-failure` tests the current directory, as `ddev phpunit` does. Flags that choose the tests or run none keep their meaning and get no path: `--testsuite`, `--list-suites`, `--version`, `--help`, and phpstan's subcommands other than `analyse`. Run from outside a module (the project root, say), flags-only runs get no path.

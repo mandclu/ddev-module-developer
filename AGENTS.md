@@ -142,8 +142,13 @@ if [ "$#" -eq 0 ]; then
 fi
 ```
 
-Commands that use subcommands (`phpstan`, `rector`) or require explicit positional
-arguments (`phpmd`) handle their own argument defaulting separately.
+Commands that use subcommands (`phpstan`, `rector`) or take several positional
+arguments (`phpmd`) handle their own argument defaulting separately. `phpmd
+[path] [format] [ruleset]` defaults to `. text <bundled ruleset>`, as `checks
+--bonus` runs it; a single argument is the path when it exists, else the
+format when it is one of phpmd's. The path defaults to `.` only when
+`ddev_module_developer_module_root .` finds a module (from the project root,
+`.` would take in core and `vendor/`); otherwise it prints its usage and exits 1.
 
 `phpstan` (`analyse`) and `phpunit` also add `.` when only flags are given, as CI
 always passes the module (`analyze .`, `$DRUPAL_PROJECT_FOLDER`, run-tests.sh's

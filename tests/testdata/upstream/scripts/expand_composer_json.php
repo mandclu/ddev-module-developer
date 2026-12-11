@@ -51,7 +51,7 @@ $json_project = json_decode(file_get_contents($path), TRUE);
 !$verbose ?: print 'Initial $json_project = ' . print_r($json_project, TRUE) . PHP_EOL;
 // Halt if the file failed to parse correctly into an array of values.
 if (!is_array($json_project)) {
-  throw new RuntimeException($divider . "The input file {$path} has mal-formed xml." . $divider);
+  throw new RuntimeException($divider . "The input file {$path} has malformed JSON data." . $divider);
 }
 
 if (!empty($minimum_stability_override)) {

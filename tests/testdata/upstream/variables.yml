@@ -1,8 +1,11 @@
 # Fixture for tests/ci-versions.bats: a trimmed copy of
 # includes/include.drupalci.variables.yml from
-# https://git.drupalcode.org/project/gitlab_templates at the default-ref tag,
-# commit 36d594cc8b6f87c47685cbcdd5e5629b07c795ab (December 2026). Descriptions
-# are shortened.
+# https://git.drupalcode.org/project/gitlab_templates at the default-ref tag
+# 1.17.7, commit 293f46e0 (December 2026). Descriptions are shortened.
+# One value is kept as it was at 1.17.6: OPT_IN_TEST_NEXT_MINOR is '0' here.
+# Upstream sets it to '1' only while the next minor has a beta or rc
+# (docs/info/variants.md), and it would give every checks test a next-minor
+# entry; tests that need the '1' set it themselves.
 
 variables:
   _TARGET_PHP:

@@ -133,6 +133,32 @@ _summary() {
   assert_line "Result: passed  (3 skipped, 4 passed)"
 }
 
+@test "no .gitlab-ci.yml: no variants, even when upstream's defaults opt one in; --variants still runs one" {
+  local vars="${TESTDIR}/${UPSTREAM_DIR}/project/gitlab_templates/-/raw/default-ref/includes/include.drupalci.variables.yml"
+  # As in gitlab_templates 1.17.7: next minor is opted in by default.
+  perl -0pi -e "s/(OPT_IN_TEST_NEXT_MINOR:\n    value: )'0'/\${1}'1'/" "${vars}"
+  grep -A1 'OPT_IN_TEST_NEXT_MINOR:' "${vars}" | grep -q "'1'"
+  ddev mutagen sync >/dev/null 2>&1 || true
+
+  # A .gitlab-ci.yml that doesn't mention it: CI runs next minor, so it is listed.
+  _ci_yml
+  run _checks ""
+  assert_line "  -  PHPStan (next minor · 11.5.x-dev · PHP 8.3)  (not built)"
+
+  # No .gitlab-ci.yml: no pipeline, so no variant lines and no prompt.
+  rm -f "${MODULE}/.gitlab-ci.yml"
+  ddev mutagen sync >/dev/null 2>&1 || true
+  run _checks ""
+  assert_output --partial "SHIM_PHPUNIT"
+  refute_output --partial "PHPStan ("
+  refute_output --partial "PHPUnit ("
+  refute_output --partial "next minor"
+
+  # Named, it still runs (here: listed as not built).
+  run _checks "" --variants=next-minor
+  assert_line "  -  PHPStan (next minor · 11.5.x-dev · PHP 8.3)  (not built)"
+}
+
 # ---------------------------------------------------------------------------
 # Opted-in variants
 # ---------------------------------------------------------------------------

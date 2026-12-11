@@ -292,6 +292,7 @@ if [ -n "${CI_YML}" ]; then
   printf 'CI settings from: %s\n' "${CI_YML#"${DDEV_APPROOT}"/}"
 else
   printf 'CI settings from: (no .gitlab-ci.yml found; upstream defaults)\n'
+  printf '                  Without a pipeline, ddev checks runs no variants (only those named with --variants).\n'
 fi
 printf 'Templates:        %s @ %s' "${DDEV_MODULE_DEVELOPER_TEMPLATES_REPO}" "${DDEV_MODULE_DEVELOPER_TEMPLATES_REF}"
 case "${DDEV_MODULE_DEVELOPER_TEMPLATES_REF_SOURCE}" in

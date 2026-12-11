@@ -330,6 +330,10 @@ while IFS=$'\t' read -r _v_name _v_job _v_opted _v_core _v_php _v_stability _v_r
     continue
   fi
   _v_named="${VARIANTS_NAMED[${_v_name}]:-}"
+  # Without a .gitlab-ci.yml there is no pipeline, so no variant is opted in,
+  # whatever upstream's defaults say (since 1.17.7, next minor's is "1" while
+  # a beta or rc exists). One named in --variants still runs.
+  [ -n "${CI_YML}" ] || _v_opted=0
   [ "${_v_opted}" = "1" ] || [ -n "${_v_named}" ] || continue
   [ "${_v_opted}" = "1" ] || variants_not_opted+=("${_v_name}")
 
@@ -376,6 +380,7 @@ done < <(ddev_module_developer_ci_versions_rows)
 # add-on mirrors (from the cache only; the build downloads it).
 DCMS_NOTE=""
 IFS=$'\t' read -r _v_name _v_job _v_opted _v_template _v_version _v_php _v_reason < <(ddev_module_developer_ci_versions_dcms_row)
+[ -n "${CI_YML}" ] || _v_opted=0
 if [ "${_v_opted}" = "1" ] || [ -n "${VARIANTS_NAMED[drupal-cms]:-}" ]; then
   [ "${_v_opted}" = "1" ] || variants_not_opted+=("drupal-cms")
   _v_label="Drupal CMS"

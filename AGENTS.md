@@ -483,6 +483,12 @@ network costs about 2s at most. A cached run adds about 0.15s.
   variable's list. Names are checked against
   `DDEV_MODULE_DEVELOPER_VARIANTS`; an unknown one or `current` exits 2. A
   named variant that isn't opted in is named on a header line.
+- **No `.gitlab-ci.yml`.** With `CI_YML` empty there is no pipeline, so
+  every row's `opted_in` (and the Drupal CMS row's) is taken as `0`,
+  whatever upstream's defaults say (from 1.17.7 next minor's is `1` while a
+  beta or rc exists); a variant named in `--variants=` still runs.
+  `variants list` shows upstream's defaults, with a header line saying
+  `checks` runs none.
 - **Quiet by default.** No opt-ins means no extra output. A
   `CI variant versions: OFFLINE, using the cache from …` header line appears
   only when the status is `offline-cache` *and* there are variant entries. With

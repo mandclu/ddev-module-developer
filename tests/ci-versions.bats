@@ -120,6 +120,7 @@ _assert_row() {
   run _list ""
   assert_success
   assert_output --partial "CI settings from: (no .gitlab-ci.yml found; upstream defaults)"
+  assert_output --partial "Without a pipeline, ddev checks runs no variants (only those named with --variants)."
   assert_output --partial "Templates:        project/gitlab_templates @ default-ref (default)"
   assert_output --partial "Upstream files:   downloaded just now"
   _assert_row current        'yes +~11\.0 +8\.3 +- +not built +- +- +- *$'

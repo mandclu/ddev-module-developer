@@ -945,10 +945,13 @@ SCRIPT
     # `composer create-project drupal/recommended-project` with no version,
     # which now gets 12.x (drupal/core 12), while every drupal_cms site
     # template still requires drupal/core ^11. CI's Drupal CMS job fails the
-    # same way, on any PHP. Only that failure is accepted; once drupal_cms
-    # pins create-project or supports core 12, the checks below run.
+    # same way, on any PHP (on CI's PHP 8.3 Composer names core 12's PHP
+    # requirement first; on 8.5, the templates' ^11). Only that failure is
+    # accepted; once drupal_cms pins create-project or supports core 12, the
+    # checks below run.
+    assert_output --partial "Installing drupal/recommended-project (12."
     assert_output --partial "ERROR: composer require failed"
-    assert_output --regexp 'require drupal/core [^ ]*11[^ ]* .*fixed to 12\.'
+    assert_output --regexp 'drupal/core-recommended is locked to version 12\.|fixed to 12\.'
     run ddev exec "jq -r .failed_step ${BUILD}/.module-developer/stamp.json"
     assert_output --regexp '^composer require --no-install drupal/clean_module:@dev drupal/drupal_cms_starter:@stable drush/drush$'
     echo "# drupal-cms build failed as CI's Drupal CMS job does: recommended-project 12 vs site templates on core ^11" >&3

@@ -1904,6 +1904,26 @@ _line_of() {
   assert_output ""
 }
 
+@test "prompt: a never-built variant opted in only by the templates' default says so" {
+  _tty_setup
+  local vars="${TESTDIR}/${UPSTREAM_DIR}/project/gitlab_templates/-/raw/default-ref/includes/include.drupalci.variables.yml"
+  # As in gitlab_templates 1.17.7, while the next minor has a beta or rc.
+  perl -0pi -e "s/(OPT_IN_TEST_NEXT_MINOR:\n    value: )'0'/\${1}'1'/" "${vars}"
+  ddev exec "rm -rf ${FAKE_DATA}/cache"
+  _ci_yml
+  run _tty_checks '\n' ""
+  assert_success
+  assert_line "  next minor · 11.5.x-dev · PHP 8.3  (opted in by the templates' default, not by your .gitlab-ci.yml)"
+  assert_output --partial "Build and run them? [y/N]: "
+
+  # Set in the file (to the same value), it is the project's own choice.
+  ddev exec "find ${FAKE_DATA} -name '.next-minor.declined' -delete"
+  _ci_yml '  OPT_IN_TEST_NEXT_MINOR: "1"'
+  run _tty_checks '\n' ""
+  assert_success
+  assert_line "  next minor · 11.5.x-dev · PHP 8.3"
+}
+
 @test "prompt: one answer each: skip the stale ones, build the never-built ones" {
   _tty_setup
   _ci_yml '  OPT_IN_TEST_NEXT_MINOR: "1"' '  OPT_IN_TEST_NEXT_MAJOR: "1"'

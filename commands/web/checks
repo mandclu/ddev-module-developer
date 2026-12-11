@@ -591,7 +591,13 @@ _variant_prompt() {
       {
         printf 'Never built:\n'
         for v in "${missing[@]}"; do
-          printf '  %s\n' "${labels[${v}]}"
+          # Say why one your file doesn't opt into is asked about (next
+          # minor is on by default while it has a beta or rc).
+          if [ -z "${VARIANTS_NAMED[${v}]:-}" ] && ddev_module_developer_ci_versions_opt_in_is_default "${v}"; then
+            printf "  %s  (opted in by the templates' default, not by your .gitlab-ci.yml)\n" "${labels[${v}]}"
+          else
+            printf '  %s\n' "${labels[${v}]}"
+          fi
         done
         printf 'Build and run them? [y/N]: '
       } >&2

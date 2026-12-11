@@ -717,6 +717,18 @@ ddev_module_developer_ci_versions_load() {
   done < <(ddev_module_developer_ci_job_vars "${file}" "${_MD_DCMS_JOB}")
 }
 
+# Whether <variant>'s opt-in is upstream's default: the project's
+# .gitlab-ci.yml sets its OPT_IN_TEST_* variable neither at the top level nor
+# on the variant's own job (call after ddev_module_developer_ci_versions_load).
+#
+# Usage: ddev_module_developer_ci_versions_opt_in_is_default <variant>
+ddev_module_developer_ci_versions_opt_in_is_default() {
+  local name="${_MD_VARIANT_OPT_IN[$1]:-}"
+  [ "$1" != "drupal-cms" ] || name="OPT_IN_TEST_DRUPAL_CMS"
+  [ -n "${name}" ] || return 1
+  [ -z "${_MD_PROJECT_VARS["|${name}"]+x}" ] && [ -z "${_MD_PROJECT_VARS["$1|${name}"]+x}" ]
+}
+
 # Print one row per variant, tab-separated:
 #
 #   name  job  opted_in  core  php  stability  skip_reason

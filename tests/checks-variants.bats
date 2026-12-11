@@ -1391,6 +1391,41 @@ _drop_build_dbs() {
   _drop_build_dbs
 }
 
+@test "variant phpunit: a WebDriver that stops answering during a run is named, in the run and in checks" {
+  _variant_setup
+  _js_tests
+  _ci_yml '  OPT_IN_TEST_NEXT_MINOR: "1"' '  OPT_IN_TEST_PREVIOUS_MINOR: "1"'
+  _fake_build next-minor
+  _fake_build previous-minor
+  _fake_webdriver
+  # The build's phpunit stops the WebDriver, as an OOM kill of the Selenium
+  # container would, and exits HOOK_EXIT.
+  ddev exec "printf '%s\n' '[ \"\$1\" = phpunit ] || exit 0' '[ ! -f /tmp/md-fake-wd.pid ] || kill \$(cat /tmp/md-fake-wd.pid) 2>/dev/null; sleep 0.5' 'exit \${HOOK_EXIT:-0}' > /tmp/md-hook.sh"
+  local hint="The WebDriver at http://127.0.0.1:${WD_PORT}/wd/hub stopped answering during the run"
+
+  # A run that fails says so; one that passes doesn't.
+  run in_container_run "${MODULE}" "$(_mink "${WD_PORT}") SHIM_HOOK=/tmp/md-hook.sh HOOK_EXIT=1" variants run next-minor phpunit
+  assert_failure 1
+  assert_output --partial "${hint}"
+  assert_output --partial "\"FunctionalJavascript tests crash or crawl\" in TROUBLESHOOTING.md"
+  _fake_webdriver
+  run in_container_run "${MODULE}" "$(_mink "${WD_PORT}") SHIM_HOOK=/tmp/md-hook.sh" variants run next-minor phpunit
+  assert_success
+  refute_output --partial "${hint}"
+
+  # checks: a line after the run's own, and the next build's FunctionalJavascript
+  # tests are left out as for a WebDriver that doesn't answer.
+  _fake_webdriver
+  run _fc_checks "$(_mink "${WD_PORT}") SHIM_HOOK=/tmp/md-hook.sh HOOK_EXIT=1"
+  assert_failure 1
+  assert_output --partial "${hint}"
+  run _summary
+  assert_line "  -  The WebDriver stopped answering during PHPUnit (previous minor · 11.9.1 · PHP 8.3)  (http://127.0.0.1:${WD_PORT}/wd/hub; FunctionalJavascript tests may have failed for that reason; see TROUBLESHOOTING.md, \"FunctionalJavascript tests crash or crawl\")"
+  assert_line "  -  PHPUnit FunctionalJavascript (next minor)  (not run — 1 test classes need a WebDriver; the one at http://127.0.0.1:${WD_PORT}/wd/hub (MINK_DRIVER_ARGS_WEBDRIVER) isn't answering; see TROUBLESHOOTING.md)"
+  ddev exec "rm -f /tmp/md-hook.sh"
+  _drop_build_dbs
+}
+
 # ---------------------------------------------------------------------------
 # Variant PHPUnit: the build's server and the browser
 # ---------------------------------------------------------------------------

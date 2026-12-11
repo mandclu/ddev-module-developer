@@ -1005,6 +1005,19 @@ _browser_run() {
   BROWSER_RUNS+=("${1}|${2}|$(ddev_module_developer_core_version "${3}")")
 }
 
+# Around a phpunit run: _webdriver_watch before checks whether the configured
+# WebDriver answers (cached for the process); _webdriver_watch <label> after
+# records a `-` line, uncounted, when it answered before and no longer does
+# (the Selenium container was OOM-killed or stopped during <label>). The
+# cached check is reset then, so later runs say it isn't answering.
+_webdriver_watch() {
+  if [ "$#" -eq 0 ]; then
+    [ -z "${MINK_DRIVER_ARGS_WEBDRIVER:-}" ] || ddev_module_developer_webdriver || true
+  elif ddev_module_developer_webdriver_gone; then
+    results+=("  -  The WebDriver stopped answering during ${1}  (${DDEV_MODULE_DEVELOPER_WEBDRIVER_URL}; FunctionalJavascript tests may have failed for that reason; see TROUBLESHOOTING.md, \"FunctionalJavascript tests crash or crawl\")")
+  fi
+}
+
 # Print a build's docroot, from its stamp.
 _build_web() {
   printf '%s/%s' "${1}" "$(jq -r '.inputs.web_root // "web"' "${1}/.module-developer/stamp.json" 2>/dev/null || echo web)"
@@ -1105,10 +1118,12 @@ _variant_jobs() {
         run_check "${tool_label} (${label})${suffix}" "$(_allow_failure "${job}" _PHPSTAN_ALLOW_FAILURE 1 1 phpstan 0)" phpstan "${TARGET}"
         ;;
       phpunit)
+        _webdriver_watch
         run_check "${tool_label} (${label})${suffix}" "$(_variant_phpunit_allow "${job}" "${v}")" phpunit "${TARGET}"
         PHPUNIT_BUILDS_RAN+=("${v}")
         _browser_run "${v}" "${v}" "$(_build_web "${VARIANT_DIR[${v}]}")"
         _not_run_line "$(_variant_label "${v}")" "${v}"
+        _webdriver_watch "${tool_label} (${label})"
         ;;
     esac
     RUN_ENV=()
@@ -1350,10 +1365,12 @@ elif [ "${fail}" -gt 0 ]; then
   skip_count=$((skip_count + 1))
 elif [ -n "${BUILD_DIR}" ]; then
   # The build's own bootstrap and mink are checked by phpunit's build branch.
+  _webdriver_watch
   _build_check "${PHPUNIT_LABEL}" "$(_allow_failure phpunit _PHPUNIT_ALLOW_FAILURE 0 0)" phpunit "${TARGET}"
   PHPUNIT_BUILDS_RAN+=(current)
   _browser_run current current "$(_build_web "${BUILD_DIR}")"
   _not_run_line "current build" current
+  _webdriver_watch "${PHPUNIT_LABEL}"
 elif [ ! -f "${BOOTSTRAP}" ] && ddev_module_developer_core_tests_from_dist; then
   results+=("  -  PHPUnit  (skipped — core/tests missing: drupal/core was installed from dist; run 'ddev phpunit' for how to fix)")
   skip_count=$((skip_count + 1))
@@ -1364,8 +1381,10 @@ else
   # phpunit isn't a validate job, so _ALL_VALIDATE_ALLOW_FAILURE doesn't apply
   # (as in CI). The deprecated _PHPUNIT_ALLOW_FAILURE alias still beats the
   # job-level key; the template default is a hard failure.
+  _webdriver_watch
   run_check "PHPUnit" "$(_allow_failure phpunit _PHPUNIT_ALLOW_FAILURE 0 0)" phpunit "${TARGET}"
   _browser_run site current "${DDEV_APPROOT}/${DDEV_DOCROOT:-web}"
+  _webdriver_watch "PHPUnit"
 fi
 VARIANT_PHPUNIT_GATE="${fail}"
 _variant_jobs phpunit

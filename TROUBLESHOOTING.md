@@ -224,7 +224,21 @@ there is nothing to match.
 
 **Symptoms.** FunctionalJavascript tests fail with `tab crashed`, then
 `Could not open connection`, or a run takes many times longer than usual.
-Functional tests are unaffected.
+Functional tests are unaffected. When the Selenium container was killed
+during a run, `ddev phpunit` (on your site or a build) says so after a
+failed run:
+
+```
+The WebDriver at http://selenium-chrome:4444/wd/hub stopped answering during the run, so FunctionalJavascript tests that failed with 'tab crashed' or 'Could not open connection' most likely failed for that reason: …
+```
+
+and `ddev checks` adds a line after that run's PHPUnit line. The builds it
+tests after that leave their FunctionalJavascript tests out, as for a
+WebDriver that doesn't answer:
+
+```
+  -  The WebDriver stopped answering during PHPUnit (next minor · 11.4.14 · PHP 8.3)  (http://selenium-chrome:4444/wd/hub; FunctionalJavascript tests may have failed for that reason; see TROUBLESHOOTING.md, "FunctionalJavascript tests crash or crawl")
+```
 
 **Cause.** The browser in the Selenium container has run out of memory. Each
 FunctionalJavascript run drives Chrome there, and two or three runs at once

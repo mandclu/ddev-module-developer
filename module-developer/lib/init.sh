@@ -582,6 +582,26 @@ ddev_module_developer_webdriver() {
   [ -z "${DDEV_MODULE_DEVELOPER_WEBDRIVER_WHY}" ]
 }
 
+# Return 0 when the WebDriver ddev_module_developer_webdriver found answering
+# earlier in this process no longer answers <url>/status (within 2 seconds):
+# the Selenium container was OOM-killed, or stopped, mid-run. The cached
+# check is then reset, so the next ddev_module_developer_webdriver says it
+# isn't answering.
+#
+# Usage: ddev_module_developer_webdriver_gone
+ddev_module_developer_webdriver_gone() {
+  [ -n "${DDEV_MODULE_DEVELOPER_WEBDRIVER_CHECKED:-}" ] && [ -z "${DDEV_MODULE_DEVELOPER_WEBDRIVER_WHY:-}" ] \
+    && [ -n "${DDEV_MODULE_DEVELOPER_WEBDRIVER_URL:-}" ] || return 1
+  ! curl -sf -o /dev/null --connect-timeout 2 --max-time 2 "${DDEV_MODULE_DEVELOPER_WEBDRIVER_URL%/}/status" || return 1
+  DDEV_MODULE_DEVELOPER_WEBDRIVER_CHECKED=""
+  return 0
+}
+
+# The hint for a WebDriver that stopped answering mid-run.
+ddev_module_developer_webdriver_gone_hint() {
+  printf '%s\n' "The WebDriver at ${DDEV_MODULE_DEVELOPER_WEBDRIVER_URL} stopped answering during the run, so FunctionalJavascript tests that failed with 'tab crashed' or 'Could not open connection' most likely failed for that reason: the browser ran out of memory. See \"FunctionalJavascript tests crash or crawl\" in TROUBLESHOOTING.md (ddev-module-developer); 'ddev restart' starts the Selenium container again."
+}
+
 # Print the browser of the WebDriver ddev_module_developer_webdriver found,
 # as "<name> <version>" (Chromium 155.0), from its <url>/status: a Selenium
 # server's slots name the browser and version they offer (Chromium when the

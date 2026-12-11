@@ -925,6 +925,20 @@ web container's `MINK_DRIVER_ARGS_WEBDRIVER` with `jq` and needs
 Selenium add-on's service; checked once per process, so `checks` calls it
 in its own shell before the command substitution that counts). A module `.deprecation-ignore.txt` is merged
 with core's at the build root (CI's `cat … >>`), replacing the link to it.
+A WebDriver that answered when a run started and doesn't once it failed
+(`ddev_module_developer_webdriver_gone`, init.sh: a fresh `/status` check,
+which also resets the cached one) gets
+`ddev_module_developer_webdriver_gone_hint` on stderr: phpunit runs every
+site and build run through `_md_run_watched <command>` (run, hint, exit with
+its code; the site checks the WebDriver first only when
+`MINK_DRIVER_ARGS_WEBDRIVER` is set), so nothing `exec`s there. `checks`'
+`_webdriver_watch` (before each site, `--fresh-current` and variant phpunit
+run; with the label after its `_browser_run` and `_not_run_line`) records an
+uncounted `-  The WebDriver stopped answering during <label>  (…)` line,
+whatever the result, and later builds then see no WebDriver: the OOM kill
+the "crash or crawl" TROUBLESHOOTING entry describes (the Selenium add-on's
+container doesn't restart). Test hook: the build shims' `SHIM_HOOK`
+(tests/helpers.bash).
 
 ### CI's test selection
 

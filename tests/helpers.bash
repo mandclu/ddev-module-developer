@@ -207,6 +207,11 @@ if [ -n "\${SHIM_SHOW_INFO:-}" ]; then
   done
 fi
 [ -z "\${SHIM_KILL_PARENT:-}" ] || kill -9 "\${PPID}"
+# SHIM_HOOK: a script run with the tool's name during the run (to stop a
+# WebDriver, say); when it fails, the shim exits with its exit code.
+if [ -n "\${SHIM_HOOK:-}" ]; then
+  bash "\${SHIM_HOOK}" ${tool} || exit \$?
+fi
 for a in "\$@"; do
   case "\$a" in
     --configuration=*)

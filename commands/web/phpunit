@@ -236,6 +236,20 @@ _md_split_tests() {
   [ "${NOT_RUN:-0}" != "0" ] || NOT_RUN=""
 }
 
+# Run <command>, then exit with its exit code. When it failed and the
+# WebDriver that answered when the run started no longer does (the Selenium
+# container was OOM-killed or stopped mid-run), say so on stderr.
+#
+# Usage: _md_run_watched <command> [<args>…]
+_md_run_watched() {
+  local rc=0
+  "$@" || rc=$?
+  if [ "${rc}" -ne 0 ] && ddev_module_developer_webdriver_gone; then
+    ddev_module_developer_webdriver_gone_hint >&2
+  fi
+  exit "${rc}"
+}
+
 # MODULE_DEVELOPER_DRUPAL_ROOT / MODULE_DEVELOPER_PHP (see init.sh). The
 # shared libraries aren't written for `set -eu`.
 set +eu
@@ -348,10 +362,8 @@ if [ -n "${DDEV_MODULE_DEVELOPER_BUILD}" ]; then
   # Run the build's phpunit with <args>, with the server up, and exit with
   # its exit code.
   _md_build_run() {
-    local rc=0
     _md_server_start || exit 1
-    "${DDEV_MODULE_DEVELOPER_PHP_CMD}" "${PHPUNIT}" "$@" || rc=$?
-    exit "${rc}"
+    _md_run_watched "${DDEV_MODULE_DEVELOPER_PHP_CMD}" "${PHPUNIT}" "$@"
   }
 
   # The build's own database (see "The database a build's phpunit runs use"
@@ -494,6 +506,15 @@ if [ "${NO_ARGS}" = "0" ] && ddev_module_developer_needs_default_path phpunit "$
 fi
 set -eu
 
+# With a WebDriver configured (the Selenium add-on's MINK_DRIVER_ARGS_WEBDRIVER),
+# whether it answers now, so a run that fails after it stops answering can
+# say so (_md_run_watched).
+if [ -n "${MINK_DRIVER_ARGS_WEBDRIVER:-}" ]; then
+  set +eu
+  ddev_module_developer_webdriver || true
+  set -eu
+fi
+
 # CI's test selection for the current codebase's phpunit job, before the
 # arguments.
 set +eu
@@ -506,7 +527,7 @@ set -- "${CI_ARGS[@]}" "$@"
 for config in phpunit.xml phpunit.xml.dist; do
   if [ -f "${DDEV_APPROOT}/${config}" ]; then
     [ "${MD_PU_TYPES_SET}" = "0" ] || echo "CI's phpunit job: _RUNTESTS_EXTRA's --types isn't applied: the site's ${config} chooses the tests." >&2
-    exec "${RUN[@]}" "$@"
+    _md_run_watched "${RUN[@]}" "$@"
   fi
 done
 
@@ -580,14 +601,12 @@ if [ -f "${CORE_CONFIG}" ] && ! _md_has_config_arg "$@"; then
       trap 'exit 143' TERM
       "${DDEV_MODULE_DEVELOPER_PHP_CMD:-php}" "${DDEV_MODULE_DEVELOPER_DIR}/lib/phpunit-config.php" \
         "${CORE_CONFIG}" "${TMP_CONFIG}" "${NO_SOURCE[@]}" "${EXCLUDES[@]}" "${TEST_PATHS[@]}" || exit 1
-      rc=0
       # shellcheck disable=SC2086
-      "${RUN[@]}" --configuration="${TMP_CONFIG}" --bootstrap="${BOOTSTRAP}" ${DISPLAY_FLAGS} \
-        "${FAIL_FLAGS[@]}" "${OTHER_ARGS[@]}" || rc=$?
-      exit "${rc}"
+      _md_run_watched "${RUN[@]}" --configuration="${TMP_CONFIG}" --bootstrap="${BOOTSTRAP}" ${DISPLAY_FLAGS} \
+        "${FAIL_FLAGS[@]}" "${OTHER_ARGS[@]}"
     fi
   fi
 fi
 
 # shellcheck disable=SC2086
-exec "${RUN[@]}" "${CONFIG_ARGS[@]}" --bootstrap="${BOOTSTRAP}" ${DISPLAY_FLAGS} "${FAIL_FLAGS[@]}" "$@"
+_md_run_watched "${RUN[@]}" "${CONFIG_ARGS[@]}" --bootstrap="${BOOTSTRAP}" ${DISPLAY_FLAGS} "${FAIL_FLAGS[@]}" "$@"

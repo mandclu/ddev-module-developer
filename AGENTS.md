@@ -22,6 +22,7 @@ module-developer/
                     # variants.sh — builds variant codebases in the volume (sourced by `variants`)
                     # phpunit-config.php — core's phpunit.xml.dist limited to given tests
                     # php-server-router.php — serves a build's web root under /<web root>/
+  php-apcu/         # module-developer-apcu.ini — apc.enable_cli=1, for PHPUnit only
   scripts/          # remove-volume.sh, drop-build-databases.sh — run on the host by removal_actions
 web-build/
   Dockerfile.module-developer  # Installs all tools at container-build time (a DDEV Dockerfile.* snippet)
@@ -192,7 +193,7 @@ paths in the scripts are expressed.
 
 A command whose results depend on versions CI pins declares which
 environment lines it gets, `ddev_module_developer_env_for "<parts>" "$@"`
-(init.sh; `php`, `core`, `db`, `phpcs`), runs its tool with
+(init.sh; `php`, `core`, `db`, `phpcs`, `apcu`), runs its tool with
 `ddev_module_developer_exec` instead of `exec` and leaves through
 `ddev_module_developer_exit <rc>` instead of `exit`. When
 `ddev_module_developer_env_due` (stderr a terminal, no build,
@@ -202,8 +203,9 @@ environment lines it gets, `ddev_module_developer_env_for "<parts>" "$@"`
 still `exec`s. Those lines are `ddev_module_developer_env_warnings`' PHP,
 core and database lines, filtered, and `ddev_module_developer_phpcs_versions_line`
 for the module root of the first existing argument. The parts: phpcs and
-phpcbf `php phpcs`; phpstan (`analyse`) `php core`; phpunit `php core db`
-(through `_md_run_watched`); parallel-lint and composer-lint `php`
+phpcbf `php phpcs`; phpstan (`analyse`) `php core`; phpunit `php core db apcu`
+(through `_md_run_watched`; `apcu` is `ddev_module_developer_apcu_lines
+"site|<PHP_CMD or php>"`); parallel-lint and composer-lint `php`
 (composer-lint quiets its parallel-lint); eslint and stylelint `core`;
 rector (`process`, or no arguments) `php core`. `checks` and `checks-fixes`
 export `DDEV_MODULE_DEVELOPER_ENV_QUIET=1` and print their own block once;
@@ -629,6 +631,13 @@ Nothing is printed when everything matches; with any `⚠`, one
   from CI's" gives `ddev dotenv set .ddev/.env.selenium-chrome
   --selenium-chrome-docker-image=selenium/standalone-chromium:<V>`
   (`standalone-chromium` has arm64 images; `standalone-chrome` doesn't).
+- **APCu**: `checks` itself appends `ddev_module_developer_apcu_lines
+  "${APCU_RUNS[@]}"` (init.sh): each PHPUnit run that happened, as
+  `<site|variant>|<php command>` (the site's: `MODULE_DEVELOPER_PHP`'s,
+  else `php`; a build's: `php<stamp inputs.php>`, `_build_php`). `⚠` when
+  that PHP doesn't load APCu, or has it off for the CLI with
+  `MODULE_DEVELOPER_PHPUNIT_APCU=0`; runs grouped as the build databases.
+  See "APCu" under "phpunit specifics".
 - **Variants CI runs that can't run here**: `checks` itself appends
   `_unrunnable_variant_lines`: one `⚠` per opted-in variant (not one only
   named in `--variants`) with entries whose note is `PHP X not in image`,
@@ -984,6 +993,33 @@ whatever the result, and later builds then see no WebDriver: the OOM kill
 the "crash or crawl" TROUBLESHOOTING entry describes (the Selenium add-on's
 container doesn't restart). Test hook: the build shims' `SHIM_HOOK`
 (tests/helpers.bash).
+
+### APCu
+
+CI's PHP images (`drupalci-environments` `php-<V>-ubuntu-apache`, the
+`_TARGET_PHP_IMAGE_VARIANT`) install APCu and set `apc.enable_cli = 1` in
+both `conf/php/php-cli.ini` and `php.ini` (verified on the `production`
+branch, 8.3 to 8.5). The web container loads APCu with `apc.enable_cli = 0`,
+so a test process's ChainedFastBackend used no APCu here: a
+FunctionalJavascript test reading config after a browser click, without
+`refreshVariables()`, passed locally and failed in CI (Context #3024598).
+`ddev_module_developer_phpunit_apcu <php>` (init.sh), called by phpunit
+before it starts PHPUnit (site: `${DDEV_MODULE_DEVELOPER_PHP_CMD:-php}`,
+before the project-config branch; build: the build's PHP, right after `cd
+<build>`), exports `PHP_INI_SCAN_DIR="${PHP_INI_SCAN_DIR}:<add-on>/php-apcu"`
+(an empty entry is PHP's compiled scan directory, so each `php${V}` keeps its
+own `conf.d`) when `ddev_module_developer_apcu_state <php>` is `off` (loaded,
+not on for the CLI; the last output line, because the tests' PHP shims print
+one first). An environment variable rather than `-d`: run-tests.sh's
+per-class processes (`#!/usr/bin/env php`, `--php`) inherit it, and the
+site's PHPUnit runs through its shebang. Nothing for `missing` (no flag PHP
+could fail on), for `on`, or with `MODULE_DEVELOPER_PHPUNIT_APCU=0` (only
+`"0"`). Only phpunit does this (CI's other CLI tools have APCu too, but no
+result depends on it). The build's built-in server (`cli-server` SAPI, which
+`apc.enable_cli` doesn't govern) and DDEV's php-fpm already have APCu on, as
+CI's Apache does. Verified with a FunctionalJavascript test that reads
+`system.site` after a browser request: stale (as CI) with it, passing with
+the opt-out or `refreshVariables()`.
 
 ### CI's test selection
 

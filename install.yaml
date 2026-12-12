@@ -25,6 +25,7 @@ project_files:
   - module-developer/lib/variants.sh
   - module-developer/lib/phpunit-config.php
   - module-developer/lib/php-server-router.php
+  - module-developer/php-apcu/module-developer-apcu.ini
   - module-developer/scripts/remove-volume.sh
   - module-developer/scripts/drop-build-databases.sh
   - module-developer/config/phpcs.xml

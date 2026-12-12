@@ -208,6 +208,7 @@ echo "BROWSERTEST_OUTPUT_DIRECTORY:\${BROWSERTEST_OUTPUT_DIRECTORY-unset}"
 echo "SYMFONY_DEPRECATIONS_HELPER:\${SYMFONY_DEPRECATIONS_HELPER-unset}"
 echo "MINK_DRIVER_ARGS_WEBDRIVER:\${MINK_DRIVER_ARGS_WEBDRIVER-unset}"
 echo "BROWSERTEST_OUTPUT_BASE_URL:\${BROWSERTEST_OUTPUT_BASE_URL-unset}"
+echo "PHP_INI_SCAN_DIR:\${PHP_INI_SCAN_DIR-unset}"
 if [ -n "\${SIMPLETEST_BASE_URL:-}" ]; then
   echo "SERVED:\$(curl -s --max-time 5 "\${SIMPLETEST_BASE_URL}/")"
   # The base URL without its slash (Apache redirects it), and a path outside

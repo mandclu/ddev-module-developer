@@ -446,6 +446,13 @@ _site_shims() {
   refute_output --partial "site.example"
   assert_line "BROWSERTEST_OUTPUT_DIRECTORY:${FAKE_BUILD}/current/web/sites/simpletest/browser_output"
   assert_output --regexp "Testing the current build with the (MariaDB|MySQL) [0-9.]+ database variant_clean_module__current"
+  # APCu for the CLI, as CI's PHP has it: the web container's PHP loads APCu
+  # with apc.enable_cli 0, so the add-on's ini follows PHP's own scan
+  # directory (the empty entry).
+  assert_line "PHP_INI_SCAN_DIR::/mnt/ddev_config/module-developer/php-apcu"
+  run in_container_run "${FAKE_MODULE}" "MODULE_DEVELOPER_PHPUNIT_APCU=0" variants run current phpunit
+  assert_success
+  assert_line "PHP_INI_SCAN_DIR:unset"
   ddev exec "mysql --no-defaults -h db -u root --password=root -e 'DROP DATABASE IF EXISTS variant_clean_module__current'"
 }
 

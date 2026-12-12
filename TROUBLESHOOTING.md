@@ -14,6 +14,7 @@ work, see the [README](README.md) and [`docs/`](docs/).
 - [The database differs from CI's](#the-database-differs-from-cis)
 - [The browser differs from CI's](#the-browser-differs-from-cis)
 - [FunctionalJavascript tests crash or crawl](#functionaljavascript-tests-crash-or-crawl)
+- [A FunctionalJavascript test reads an old value after a click](#a-functionaljavascript-test-reads-an-old-value-after-a-click)
 - [A build's tests use SQLite instead of the database server](#a-builds-tests-use-sqlite-instead-of-the-database-server)
 - [The drupal-cms build is refused: no name or type](#the-drupal-cms-build-is-refused-no-name-or-type)
 - [The drupal-cms build fails: drupal_cms has no ci/site-templates-ci-test.sh](#the-drupal-cms-build-fails-drupal_cms-has-no-cisite-templates-ci-testsh)
@@ -295,6 +296,19 @@ one after another, so a single `ddev checks` doesn't do this.
 using (`ddev stop <project>`), or give Docker more memory (in Docker Desktop's
 or OrbStack's settings, or `colima start --memory 8`). After an OOM kill,
 `ddev restart` starts the Selenium container again.
+
+## A FunctionalJavascript test reads an old value after a click
+
+A test that changes configuration or state by clicking in the browser, then
+reads it in the test itself (`Context::load()`, `\Drupal::config()`,
+`\Drupal::state()`), can get the value from before the click. A click doesn't
+refresh the test's caches, as `drupalGet()` and `submitForm()` do, and with
+APCu on, as in CI, core's caches keep what the test read earlier. Call
+`$this->refreshVariables()` before reading. `ddev phpunit` runs PHPUnit with
+APCu on, as CI does, so such a test fails locally too; with
+`MODULE_DEVELOPER_PHPUNIT_APCU=0`, or a PHP without the APCu extension, it
+passes here and fails in CI. See
+[APCu in PHPUnit](docs/checks.md#apcu-in-phpunit).
 
 ## A build's tests use SQLite instead of the database server
 

@@ -102,6 +102,7 @@ _shims() {
 #!/usr/bin/env bash
 if [ "$1" = "-r" ]; then
   case "$2" in
+    *apcu*)   printf '%s\n' "${FAKE_APCU:-on}" ;;
     *Drupal*) printf '%s\n%s\n' "${FAKE_PHP_VERSION:-}" "${FAKE_DRUPAL_VERSION:-}" ;;
     *)        printf '%s' "${FAKE_PHP_VERSION:-}" ;;
   esac
@@ -506,6 +507,56 @@ _tty_script() {
   # checks prints its block once, not one per check.
   run _tty_script checks "${env}" "${MODULE}"
   [ "$(printf '%s\n' "${output}" | grep -c '^── Environment vs CI')" -eq 1 ]
+}
+
+@test "apcu: PHPUnit gets apc.enable_cli when APCu is loaded but off; a PHP without it, or the opt-out, is a warning" {
+  _ci_yml
+  write_tty_run "${TESTDIR}/${SHIM_BIN}"
+  cat > vendor/bin/phpunit <<'SHIM'
+#!/usr/bin/env bash
+echo "SHIM_PHPUNIT SCAN:${PHP_INI_SCAN_DIR-unset}"
+SHIM
+  chmod +x vendor/bin/phpunit
+  local dir=/mnt/ddev_config/module-developer/php-apcu env
+  local missing="  ⚠  APCu isn't loaded in php for the site's PHPUnit here; CI's PHP has it on (apc.enable_cli=1)"
+  local off='  ⚠  APCu off for the site'"'"'s PHPUnit here, as MODULE_DEVELOPER_PHPUNIT_APCU is "0"; CI'"'"'s PHP has it on (apc.enable_cli=1)'
+
+  # Loaded but off for the CLI (the web container's setting): the add-on's
+  # ini after PHP's own scan directory, or after what PHP_INI_SCAN_DIR holds.
+  run _run_script phpunit "FAKE_APCU=off" "${MODULE}"
+  assert_success
+  assert_line "SHIM_PHPUNIT SCAN::${dir}"
+  run _run_script phpunit "FAKE_APCU=off PHP_INI_SCAN_DIR=/etc/extra" "${MODULE}"
+  assert_line "SHIM_PHPUNIT SCAN:/etc/extra:${dir}"
+  # Already on, not loaded, or opted out: PHP is left alone.
+  for env in "FAKE_APCU=on" "FAKE_APCU=missing" "FAKE_APCU=off MODULE_DEVELOPER_PHPUNIT_APCU=0"; do
+    run _run_script phpunit "${env}" "${MODULE}"
+    assert_success
+    assert_line "SHIM_PHPUNIT SCAN:unset"
+  done
+
+  # On its own from a terminal: the APCu line, only when PHPUnit had none.
+  run _tty_script phpunit "FAKE_APCU=missing" "${MODULE}"
+  assert_line "${missing}"
+  run _tty_script phpunit "FAKE_APCU=off MODULE_DEVELOPER_PHPUNIT_APCU=0" "${MODULE}"
+  assert_line "${off}"
+  run _tty_script phpunit "FAKE_APCU=off" "${MODULE}"
+  refute_output --partial "APCu"
+
+  # checks: in the block, with the "may differ" line; not with
+  # --no-env-warnings, and not when PHPUnit didn't run.
+  run _checks "FAKE_APCU=missing"
+  assert_success
+  assert_line "${missing}"
+  assert_line "  Local results may differ from CI. --no-env-warnings hides this."
+  run _checks "FAKE_APCU=off MODULE_DEVELOPER_PHPUNIT_APCU=0"
+  assert_line "${off}"
+  run _checks "FAKE_APCU=missing" --no-env-warnings
+  refute_output --partial "APCu"
+  _ci_yml '  SKIP_PHPUNIT: "1"'
+  run _checks "FAKE_APCU=missing"
+  assert_success
+  refute_output --partial "APCu"
 }
 
 # ---------------------------------------------------------------------------

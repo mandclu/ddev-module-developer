@@ -186,6 +186,7 @@ These warnings never change the exit code or the counts in the summary, and noth
 - **PHP_CodeSniffer and Coder**: the versions `ddev phpcs` uses (your site's `vendor/`, else the image's own install), against those in your module's current build (`ddev variants build current`), which are what CI's phpcs job uses: `⚠  PHP_CodeSniffer 4.0.4 and Coder 9.0.1 here (the image's); CI's current build has PHP_CodeSniffer 3.13.6 and Coder 8.3.31 (--fresh-current uses them)`. A newer Coder adds sniffs, so its results differ. Without a current build there is nothing to compare with, and a `-` line names your versions and says how to make one. Not compared when `SKIP_PHPCS` is set, or when PHP CodeSniffer ran against the build (`--fresh-current`).
 - **Build databases**: when PHPUnit ran against variant builds (or the current build), the database they used (see [Build databases](variants.md#build-databases)) is compared the same way, with one line naming the builds: `⚠  Database MariaDB 11.8 for the previous minor and next minor builds; CI uses MySQL 8 (…)`. A build that used SQLite because `_TARGET_DB_TYPE` is `sqlite` matches.
 - **Browser**: when FunctionalJavascript tests ran (on your site or a build) through a WebDriver that answers, the browser it offers (read from its `/status`, as Chromium or Chrome and a version) is compared with the image CI's phpunit job sends them to: `selenium/standalone-chrome` at the tag main.yml pins, for core 11.1 and later. The major versions are compared, so Chromium and Chrome of one version match. One line names the runs: `⚠  Browser Chromium 155.0 for the site and the current build (the WebDriver at http://selenium-chrome:4444/wd/hub); CI uses Chrome 127.0 (selenium/standalone-chrome:127.0)`. [TROUBLESHOOTING.md](../TROUBLESHOOTING.md#the-browser-differs-from-cis) says how to run CI's version. A `-` line says when there is nothing to compare: for core 11.0 and earlier CI uses a chromedriver image that isn't pinned to a version, a `MINK_DRIVER_ARGS_WEBDRIVER` your `.gitlab-ci.yml` sets can send them to a WebDriver of its own, and a WebDriver may not report its version.
+- **APCu in PHPUnit**: CI's PHP has APCu on for command-line processes, so PHPUnit runs with it (see [APCu in PHPUnit](#apcu-in-phpunit)). When a PHPUnit run (on your site or a build) had none, because its PHP doesn't load the APCu extension or because `MODULE_DEVELOPER_PHPUNIT_APCU` is `0`, a line says so: `⚠  APCu off for the site's PHPUnit here, as MODULE_DEVELOPER_PHPUNIT_APCU is "0"; CI's PHP has it on (apc.enable_cli=1)`, or `⚠  APCu isn't loaded in php8.3 for the next minor build's PHPUnit here; …`. Runs with the same difference share a line. Nothing is printed for a run that didn't happen.
 - **Variants the web container can't run**: a variant your `.gitlab-ci.yml` opts into whose PHP version the web container doesn't have (previous major's PHP 8.1, for example). Its result lines are `-` and don't change the exit code, but CI runs its jobs, so this line names them and says which of them fail the pipeline when they fail, by CI's `allow_failure` for each job: `⚠  CI runs phpstan (previous major) and phpunit (previous major) on PHP 8.1, which the web container doesn't have, so they don't run here; a failure in phpunit (previous major) fails the pipeline (see …)`. [TROUBLESHOOTING.md](../TROUBLESHOOTING.md#a-variant-needs-a-php-version-the-web-container-doesnt-have) says how to add the PHP version. Jobs CI skips (`SKIP_PHPSTAN`, `SKIP_PHPUNIT`) aren't named, and a variant you only name in `--variants` isn't one CI runs, so it gets no line.
 
 When the Drupal GitLab Templates can't be downloaded and nothing is cached, CI's versions are unknown. Whatever your `.gitlab-ci.yml` sets itself is still compared, and one line names the rest, for example `-  PHP, Drupal core and database not compared with CI  (CI versions unknown — upstream files unavailable)`.
@@ -210,7 +211,7 @@ A tool run on its own prints the lines that matter to it after its output, on st
 | ------- | ----- |
 | `ddev phpcs`, `ddev phpcbf` | PHP, PHP_CodeSniffer and Coder |
 | `ddev phpstan analyse` | PHP, Drupal core |
-| `ddev phpunit` | PHP, Drupal core, database |
+| `ddev phpunit` | PHP, Drupal core, database, APCu |
 | `ddev parallel-lint`, `ddev composer-lint` | PHP |
 | `ddev eslint`, `ddev stylelint` | Drupal core |
 | `ddev rector process` | PHP, Drupal core (CI has no rector job, but what drupal-rector rewrites depends on both) |
@@ -299,6 +300,14 @@ Override any of these by setting them in `.ddev/config.yaml` under `web_environm
 ddev composer config preferred-install.drupal/core source
 ddev composer reinstall drupal/core
 ```
+
+### APCu in PHPUnit
+
+CI's PHP images load APCu and turn it on for command-line processes (`apc.enable_cli=1`). The web container loads it too, but off for them, so locally core's caches in a test's own process skip their APCu layer, while in CI they use it. `ddev phpunit` (on your site, on a build, and in `ddev checks`) therefore runs PHPUnit, and the processes `run-tests.sh` starts for each test class, with `apc.enable_cli=1`, by adding the add-on's `.ddev/module-developer/php-apcu` folder to `PHP_INI_SCAN_DIR` (after any folders already in it; PHP's own `conf.d` is kept). It does this only when that PHP has the APCu extension, and changes no other command. The sites under test (DDEV's PHP-FPM, and a build's own web server) already have APCu on, as CI's Apache does.
+
+This matters most for FunctionalJavascript tests. A request made by clicking in the browser doesn't refresh the test's own caches, as `drupalGet()` and `submitForm()` do, so with APCu a test that reads configuration or state in the test process after such a click can get the value it read before. Such a test passes without APCu and fails in CI. Call `$this->refreshVariables()` before reading.
+
+To run PHPUnit without it, as before, set `MODULE_DEVELOPER_PHPUNIT_APCU=0` under `web_environment`, then run `ddev restart`. The [environment warnings](#environment-warnings) then name the difference, as they do for a PHP without the APCu extension.
 
 By default, `ddev phpunit` passes `--display-all-issues` to PHPUnit so that deprecations, notices, and warnings are shown inline rather than summarised. To suppress this output, set `PHPUNIT_DISPLAY_ALL_ISSUES=0` in `.ddev/config.yaml`:
 

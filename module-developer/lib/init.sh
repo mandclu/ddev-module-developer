@@ -313,6 +313,85 @@ ddev_module_developer_drupal_root() {
   ddev_module_developer_variant_use "${root}"
 }
 
+# ---------------------------------------------------------------------------
+# APCu for PHPUnit
+# ---------------------------------------------------------------------------
+#
+# CI's PHP images (drupalci-environments php-<V>-ubuntu-apache) load APCu and
+# set apc.enable_cli = 1 (conf/php/php-cli.ini). The web container loads it
+# with apc.enable_cli = 0, so in a test's own process core's
+# ChainedFastBackend (cache.config, cache.bootstrap, cache.discovery) skips
+# its APCu layer here and uses it in CI. A FunctionalJavascript test that
+# reads config in the test process after browser requests changed it, without
+# refreshVariables(), then passes here and fails in CI. So phpunit runs
+# PHPUnit (and run-tests.sh, whose child processes inherit it) with
+# php-apcu/module-developer-apcu.ini added to PHP_INI_SCAN_DIR. An empty
+# entry is PHP's own scan directory, so ":<dir>" keeps each PHP's conf.d. The
+# build's built-in server (cli-server SAPI, which apc.enable_cli doesn't
+# govern) and DDEV's php-fpm already have APCu on, as CI's Apache does.
+# MODULE_DEVELOPER_PHPUNIT_APCU=0 leaves PHP as it is.
+
+# Print APCu's state in <php>: on (enabled for the CLI), off (loaded, not
+# enabled for the CLI), missing (not loaded), or nothing when <php> can't say.
+# The last line is read: the tests' PHP shims print one of their own first.
+#
+# Usage: ddev_module_developer_apcu_state <php command>
+ddev_module_developer_apcu_state() {
+  "$1" -r 'echo extension_loaded("apcu") ? (ini_get("apc.enabled") && ini_get("apc.enable_cli") ? "on" : "off") : "missing", "\n";' \
+    2>/dev/null | tail -n 1
+}
+
+# Export PHP_INI_SCAN_DIR with the add-on's APCu ini after what it holds, when
+# APCu is loaded in <php> but off for the CLI, unless
+# MODULE_DEVELOPER_PHPUNIT_APCU is "0". Never adds a setting PHP can't load.
+#
+# Usage: ddev_module_developer_phpunit_apcu <php command>
+ddev_module_developer_phpunit_apcu() {
+  local dir="${DDEV_MODULE_DEVELOPER_DIR}/php-apcu"
+  [ "${MODULE_DEVELOPER_PHPUNIT_APCU:-1}" != "0" ] || return 0
+  [ -f "${dir}/module-developer-apcu.ini" ] || return 0
+  case ":${PHP_INI_SCAN_DIR:-}:" in *":${dir}:"*) return 0 ;; esac
+  [ "$(ddev_module_developer_apcu_state "$1")" = "off" ] || return 0
+  export PHP_INI_SCAN_DIR="${PHP_INI_SCAN_DIR:-}:${dir}"
+}
+
+# Print an environment line (as `checks` words them) for each way PHPUnit
+# runs, or ran, without APCu for the CLI where CI has it: APCu not loaded in
+# its PHP, or off with MODULE_DEVELOPER_PHPUNIT_APCU=0. Each <run> is
+# <name>|<php command>, <name> being site or a build's variant; runs with the
+# same difference share a line.
+#
+# Usage: ddev_module_developer_apcu_lines <run>…
+ddev_module_developer_apcu_lines() {
+  local run name php state key label
+  local -a keys=()
+  local -A names=()
+  for run in "$@"; do
+    name="${run%%|*}"
+    php="${run#*|}"
+    [ -n "${php}" ] || continue
+    state="$(ddev_module_developer_apcu_state "${php}")"
+    case "${state}" in
+      missing) key="isn't loaded in $(basename "${php}")|" ;;
+      off) [ "${MODULE_DEVELOPER_PHPUNIT_APCU:-1}" = "0" ] || continue
+        key="off|, as MODULE_DEVELOPER_PHPUNIT_APCU is \"0\"" ;;
+      *) continue ;;
+    esac
+    case "${name}" in
+      site) label="the site's" ;;
+      max-php) label="the max PHP build's" ;;
+      *) label="the ${name//-/ } build's" ;;
+    esac
+    [ -n "${names[${key}]+x}" ] || keys+=("${key}")
+    names["${key}"]+="${names[${key}]:+, }${label}"
+  done
+  for key in "${keys[@]}"; do
+    label="${names[${key}]}"
+    case "${label}" in *", "*) label="${label%, *} and ${label##*, }" ;; esac
+    echo "  ⚠  APCu ${key%%|*} for ${label} PHPUnit here${key#*|}; CI's PHP has it on (apc.enable_cli=1)"
+  done
+}
+
 # Print the module root for a path: its git repository's top level when that
 # is below ${DDEV_APPROOT} (CI builds the repository), else the outermost
 # directory between the path and ${DDEV_APPROOT} with a top-level *.info.yml or
@@ -415,9 +494,9 @@ ddev_module_developer_ci_versions_ensure() {
 # `checks-fixes` (DDEV_MODULE_DEVELOPER_ENV_QUIET), which print their own.
 
 # Declare the lines a command's run gets: <parts> is a space-separated list of
-# php, core, db and phpcs; <args> are the command's arguments, whose first
-# existing non-flag one (else the current directory) chooses the
-# .gitlab-ci.yml and module root, as the tools do.
+# php, core, db, phpcs and apcu (the site's PHPUnit's APCu); <args> are the
+# command's arguments, whose first existing non-flag one (else the current
+# directory) chooses the .gitlab-ci.yml and module root, as the tools do.
 #
 # Usage: ddev_module_developer_env_for "<parts>" "$@"
 ddev_module_developer_env_for() {
@@ -440,7 +519,7 @@ ddev_module_developer_env_due() {
     && [ "${MODULE_DEVELOPER_ENV_WARNINGS:-1}" != "0" ]
 }
 
-# Print the environment lines for <parts> (php, core, db, phpcs) and the
+# Print the environment lines for <parts> (php, core, db, phpcs, apcu) and the
 # code at <path>, as `checks` words them. Nothing when everything matches.
 #
 # Usage: ddev_module_developer_env_lines "<parts>" <path>
@@ -467,6 +546,11 @@ ddev_module_developer_env_lines() {
     ddev_module_developer_variants_project "${root}"
     line="$(ddev_module_developer_phpcs_versions_line 2>/dev/null)"
     [ -z "${line}" ] || printf '%s\n' "${line}"
+  fi
+  # APCu in the PHP the site's PHPUnit runs on (MODULE_DEVELOPER_PHP, else the
+  # shebang's php).
+  if [[ ${parts} == *" apcu "* ]]; then
+    ddev_module_developer_apcu_lines "site|${DDEV_MODULE_DEVELOPER_PHP_CMD:-php}"
   fi
 }
 

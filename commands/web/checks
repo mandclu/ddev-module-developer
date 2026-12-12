@@ -999,6 +999,15 @@ _dcms_allow() {
 
 # Builds whose phpunit ran, for the environment warnings' database lines.
 PHPUNIT_BUILDS_RAN=()
+# Each PHPUnit run, as <name>|<php command> (site, current or a variant), for
+# the APCu lines (ddev_module_developer_apcu_lines in init.sh).
+APCU_RUNS=()
+# The PHP a build's PHPUnit runs on: its stamp's, as `variants run` finds it.
+_build_php() {
+  local v
+  v="$(jq -r '.inputs.php // ""' "$1/.module-developer/stamp.json" 2>/dev/null)"
+  [ -z "${v}" ] || command -v "php${v}" 2>/dev/null
+}
 # phpunit runs whose FunctionalJavascript tests used the WebDriver, as
 # <name>|<variant>|<core>, for the environment warnings' browser line.
 BROWSER_RUNS=()
@@ -1138,6 +1147,7 @@ _variant_jobs() {
         _webdriver_watch
         run_check "${tool_label} (${label})${suffix}" "$(_variant_phpunit_allow "${job}" "${v}")" phpunit "${TARGET}"
         PHPUNIT_BUILDS_RAN+=("${v}")
+        APCU_RUNS+=("${v}|$(_build_php "${VARIANT_DIR[${v}]}")")
         _browser_run "${v}" "${v}" "$(_build_web "${VARIANT_DIR[${v}]}")"
         _not_run_line "$(_variant_label "${v}")" "${v}"
         _webdriver_watch "${tool_label} (${label})"
@@ -1404,6 +1414,7 @@ elif [ -n "${BUILD_DIR}" ]; then
   _webdriver_watch
   _build_check "${PHPUNIT_LABEL}" "$(_allow_failure phpunit _PHPUNIT_ALLOW_FAILURE 0 0)" phpunit "${TARGET}"
   PHPUNIT_BUILDS_RAN+=(current)
+  APCU_RUNS+=("current|$(_build_php "${BUILD_DIR}")")
   _browser_run current current "$(_build_web "${BUILD_DIR}")"
   _not_run_line "current build" current
   _webdriver_watch "${PHPUNIT_LABEL}"
@@ -1419,6 +1430,10 @@ else
   # job-level key; the template default is a hard failure.
   _webdriver_watch
   run_check "PHPUnit" "$(_allow_failure phpunit _PHPUNIT_ALLOW_FAILURE 0 0)" phpunit "${TARGET}"
+  # The PHP phpunit runs on: MODULE_DEVELOPER_PHP's, else its shebang's php.
+  _site_php=php
+  [ -z "${MODULE_DEVELOPER_PHP:-}" ] || _site_php="$(ddev_module_developer_php_cmd "${MODULE_DEVELOPER_PHP}" 2>/dev/null)"
+  APCU_RUNS+=("site|${_site_php}")
   _browser_run site current "${DDEV_APPROOT}/${DDEV_DOCROOT:-web}"
   _webdriver_watch "PHPUnit"
 fi
@@ -1434,7 +1449,8 @@ fi
 
 # ---------------------------------------------------------------------------
 # Environment warnings: where the local PHP, Drupal core and database differ
-# from what CI's current pipeline uses (module-developer/lib/ci-versions.sh).
+# from what CI's current pipeline uses (module-developer/lib/ci-versions.sh),
+# and PHPUnit runs that had no APCu for the CLI (init.sh).
 # Printed after the last check, before the summary. They never change the
 # exit code or the counts. The database only matters to PHPUnit, so it isn't
 # compared when CI doesn't run the site's phpunit job.
@@ -1455,6 +1471,8 @@ if [ "${ENV_WARNINGS}" = "1" ]; then
     _env_yml="$(ddev_module_developer_find_ci_yml "$(ddev_module_developer_variants_module_root "${TARGET}")")"
   fi
   mapfile -t env_lines < <(ddev_module_developer_env_warnings "${_env_db}" "${_env_build}" "${_env_yml}" "${PHPUNIT_BUILDS_RAN[@]}")
+  # PHPUnit runs without APCu for the CLI, which CI's PHP has on.
+  mapfile -t -O "${#env_lines[@]}" env_lines < <(ddev_module_developer_apcu_lines "${APCU_RUNS[@]}")
   # Opted-in variants CI runs on a PHP the web container doesn't have.
   mapfile -t -O "${#env_lines[@]}" env_lines < <(_unrunnable_variant_lines)
   # The browser FunctionalJavascript tests used, against CI's selenium image.

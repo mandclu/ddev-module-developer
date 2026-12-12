@@ -286,6 +286,9 @@ if [ -n "${DDEV_MODULE_DEVELOPER_BUILD}" ]; then
   set -- "${DDEV_MODULE_DEVELOPER_BUILD_ARGS[@]}"
   [ -z "${DEFAULT_PATH}" ] || set -- "$@" "${DEFAULT_PATH}"
   cd "${BUILD}"
+  # APCu for the CLI, as CI's PHP image has it (see init.sh): for PHPUnit and
+  # run-tests.sh's child processes, on the build's PHP.
+  ddev_module_developer_phpunit_apcu "${DDEV_MODULE_DEVELOPER_PHP_CMD}"
 
   BUILD_CI_YML="$(ddev_module_developer_find_ci_yml "${DDEV_MODULE_DEVELOPER_BUILD_SOURCE}")"
 
@@ -603,6 +606,9 @@ fi
 # With MODULE_DEVELOPER_PHP set, the site's phpunit runs on that PHP.
 RUN=("${PHPUNIT}")
 [ -z "${DDEV_MODULE_DEVELOPER_PHP_CMD}" ] || RUN=("${DDEV_MODULE_DEVELOPER_PHP_CMD}" "$(command -v "${PHPUNIT}")")
+# APCu for the CLI, as CI's PHP image has it (see init.sh), on that PHP, or
+# else the php PHPUnit's shebang finds.
+ddev_module_developer_phpunit_apcu "${DDEV_MODULE_DEVELOPER_PHP_CMD:-php}"
 
 # Like CI, which always passes the module ($DRUPAL_PROJECT_FOLDER, or
 # run-tests.sh's --directory), a run with only flags tests the current
@@ -625,7 +631,7 @@ if [ -n "${MINK_DRIVER_ARGS_WEBDRIVER:-}" ]; then
   set -eu
 fi
 
-ddev_module_developer_env_for "php core db" "$@"
+ddev_module_developer_env_for "php core db apcu" "$@"
 
 # CI's test selection for the current codebase's phpunit job, before the
 # arguments.

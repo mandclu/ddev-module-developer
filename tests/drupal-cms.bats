@@ -59,6 +59,10 @@ _cleanup() {
   rm -rf vendor web/core phpcs.xml phpstan.neon phpunit.xml
   ddev exec "pkill -f -- '-S 127.0.0.1:' 2>/dev/null; chmod -R u+w ${FAKE_DATA} 2>/dev/null; rm -rf /var/www/html/${MODULE}/.git" >/dev/null 2>&1 || true
   fake_build_cleanup
+  # A copy of an installed drupal-cms build's sites/default is read-only
+  # (site:install leaves it 0555, and `variants copy` keeps modes), which
+  # rm can't empty.
+  chmod -R u+w .ddev/module-developer/variant-copies 2>/dev/null || true
   rm -rf .ddev/module-developer/variant-copies
   # Let Mutagen carry the deletions over before setup writes the same paths
   # again: a deletion synced late removes the new files.

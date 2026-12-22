@@ -40,6 +40,7 @@ teardown_file() {
 _cleanup() {
   cd "${TESTDIR}"
   rm -rf vendor web/core
+  rm -f "${MODULE}/test.html.twig"
   rm -f .gitlab-ci.yml phpcs.xml phpunit.xml
 }
 
@@ -503,4 +504,36 @@ _checks_with_env() {
   assert_failure
   assert_output --partial "Deprecated: _PHPUNIT_ALLOW_FAILURE"
   assert_output --partial "  ✗  PHPUnit"
+}
+
+@test "checks: Twig follows CI file detection, allow_failure, strict mode and skip" {
+  _vars_except SKIP_TWIG_CS_FIXER > .gitlab-ci.yml
+  run ddev checks "${MODULE}"
+  assert_success
+  refute_output --partial "Twig CS Fixer"
+
+  touch "${MODULE}/test.html.twig"
+  run ddev checks "${MODULE}"
+  assert_success
+  assert_output --partial "Drupal core 11.5+"
+  assert_output --partial "⚠  Twig CS Fixer"
+
+  mkdir -p web/core
+  touch web/core/.twig-cs-fixer.php
+  make_shim vendor/bin/twig-cs-fixer FAILING_TWIG 1
+  run ddev checks --strict "${MODULE}"
+  assert_failure 1
+  assert_output --partial "FAILING_TWIG"
+  assert_output --partial "✗  Twig CS Fixer"
+
+  echo '  _TWIG_CS_FIXER_ALLOW_FAILURE: "1"' >> .gitlab-ci.yml
+  run ddev checks --strict "${MODULE}"
+  assert_success
+  assert_output --partial "⚠  Twig CS Fixer"
+
+  echo '  SKIP_TWIG_CS_FIXER: "1"' >> .gitlab-ci.yml
+  run ddev checks "${MODULE}"
+  assert_success
+  assert_output --partial "skipped — SKIP_TWIG_CS_FIXER"
+  refute_output --partial "FAILING_TWIG"
 }

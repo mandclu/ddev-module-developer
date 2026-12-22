@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+#ddev-generated
+
+## Description: Lint Twig templates using Drupal core's coding standards
+## Usage: twig-cs-fixer [lint] [--fix] [--config file] [options] [path...]
+## Example: "ddev twig-cs-fixer --fix web/modules/custom/mymodule"
+## ExecRaw: true
+## HostWorkingDir: true
+## MutagenSync: true
+
+# shellcheck source=../../module-developer/lib/init.sh
+source /mnt/ddev_config/module-developer/lib/init.sh
+
+if [ "${1:-}" = lint ]; then
+  shift
+fi
+
+# CI always selects core's rules, even if the module has its own config.
+# Allow an explicit override and normalize paths embedded in --config= too.
+CONFIG="${DDEV_APPROOT}/${DDEV_DOCROOT}/core/.twig-cs-fixer.php"
+ARGS=()
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -c|--config)
+      shift
+      CONFIG="${1:-}"
+      [ "$#" -gt 0 ] || break
+      ;;
+    --config=*|-c?*)
+      case "$1" in
+        --config=*) file="${1#--config=}" ;;
+        *) file="${1#-c}" ;;
+      esac
+      ddev_module_developer_normalize_host_paths "${file}"
+      CONFIG="${DDEV_MODULE_DEVELOPER_NORMALIZED_ARGS[0]}"
+      ;;
+    --) ARGS+=("$@"); break ;;
+    *) ARGS+=("$1") ;;
+  esac
+  shift
+done
+
+if [ ! -f "${CONFIG}" ] || [ ! -r "${CONFIG}" ]; then
+  echo "Cannot read Twig CS Fixer configuration: ${CONFIG}" >&2
+  echo "Use Drupal core 11.5+ or specify a file with --config." >&2
+  exit 1
+fi
+
+FIXER="${DDEV_APPROOT}/vendor/bin/twig-cs-fixer"
+RUN=("${FIXER}")
+if [ ! -x "${FIXER}" ]; then
+  if ! FIXER="$(command -v twig-cs-fixer)"; then
+    echo "Twig CS Fixer is missing. Run 'ddev composer require --dev vincentlanglet/twig-cs-fixer:^4' or 'ddev restart' to rebuild the image." >&2
+    exit 1
+  fi
+  # Core's config instantiates Drupal's TwigTransTokenParser. The global
+  # Composer installation doesn't know about the site's Drupal classes.
+  RUN=(php)
+  if [ -f "${DDEV_APPROOT}/vendor/autoload.php" ]; then
+    RUN+=(-d "auto_prepend_file=${DDEV_APPROOT}/vendor/autoload.php")
+  fi
+  RUN+=("${FIXER}")
+fi
+
+# Core's cache path is relative to the working directory. Don't write a
+# core/ directory in the module. With no paths the fixer scans the cwd.
+ddev_module_developer_env_for "php core" "${ARGS[@]}"
+ddev_module_developer_exec "${RUN[@]}" lint --config="${CONFIG}" --no-cache "${ARGS[@]}"

@@ -58,8 +58,8 @@ These are the Drupal GitLab Templates' own variables, so setting one changes CI 
 
 | Variables | Effect | See |
 | --- | --- | --- |
-| `SKIP_COMPOSER_LINT`, `SKIP_PHPCS`, `SKIP_PHPSTAN`, `SKIP_ESLINT`, `SKIP_STYLELINT`, `SKIP_CSPELL`, `SKIP_PHPUNIT` | `"1"` skips the check (and the variants' jobs, for phpstan and phpunit) | [Skipping checks](checks.md#skipping-checks) |
-| `_ALL_VALIDATE_ALLOW_FAILURE`, `_COMPOSER_LINT_ALLOW_FAILURE`, `_PHPCS_ALLOW_FAILURE`, `_PHPSTAN_ALLOW_FAILURE`, `_ESLINT_ALLOW_FAILURE`, `_STYLELINT_ALLOW_FAILURE`, `_CSPELL_ALLOW_FAILURE` | `"1"` makes failures warnings, `"0"` hard failures | [Warnings and allow_failure](checks.md#warnings-and-allow_failure) |
+| `SKIP_COMPOSER_LINT`, `SKIP_PHPCS`, `SKIP_PHPSTAN`, `SKIP_ESLINT`, `SKIP_STYLELINT`, `SKIP_TWIG_CS_FIXER`, `SKIP_CSPELL`, `SKIP_PHPUNIT` | `"1"` skips the check (and the variants' jobs, for phpstan and phpunit) | [Skipping checks](checks.md#skipping-checks) |
+| `_ALL_VALIDATE_ALLOW_FAILURE`, `_COMPOSER_LINT_ALLOW_FAILURE`, `_PHPCS_ALLOW_FAILURE`, `_PHPSTAN_ALLOW_FAILURE`, `_ESLINT_ALLOW_FAILURE`, `_STYLELINT_ALLOW_FAILURE`, `_TWIG_CS_FIXER_ALLOW_FAILURE`, `_CSPELL_ALLOW_FAILURE` | `"1"` makes failures warnings, `"0"` hard failures | [Warnings and allow_failure](checks.md#warnings-and-allow_failure) |
 | `allow_failure:` on a job (`phpcs:`, `phpunit (next minor):`, `Drupal CMS:`, …) | `true` or `false` for that job | [Warnings and allow_failure](checks.md#warnings-and-allow_failure) |
 | `_PHPUNIT_ALLOW_FAILURE` | deprecated; not a CI variable | [Warnings and allow_failure](checks.md#warnings-and-allow_failure) |
 
@@ -161,7 +161,11 @@ Each command follows a three-level priority for its configuration:
 2. **Drupal core config** — for `eslint` and `stylelint`, if `core/node_modules` is installed, the command uses `core/.eslintrc.passing.json` and `core/.stylelintrc.json` respectively — the same files used in the GitLab CI pipeline.
 3. **Bundled defaults** — if neither of the above is found, the add-on's own default configs in `.ddev/module-developer/config/` are used. These match the [Drupal GitLab Templates](https://www.drupal.org/project/gitlab_templates) defaults.
 
-Three cases differ:
+Four cases differ:
+
+- **twig-cs-fixer** uses Drupal core's `.twig-cs-fixer.php` unless you explicitly supply
+  `-c file` or `--config=file` for standalone lint or fix. A local file never overrides
+  core automatically. Both aggregate commands use core's configuration.
 
 - **phpcs and phpcbf** use your module's own config first, then the project root's, then the templates' default. See [PHP_CodeSniffer's standard](#php_codesniffers-standard).
 - **phpstan** uses a `phpstan.neon`, `phpstan.neon.dist` or `phpstan.dist.neon` in your project root as it is. Without one, it uses your module's own `phpstan.neon`, `phpstan.neon.dist` or `phpstan.dist.neon` when you run it from the module's directory, else the bundled config, with your module's [baseline](#phpstan-baselines). See also [PHPStan extensions your site has but CI doesn't](#phpstan-extensions-your-site-has-but-ci-doesnt).

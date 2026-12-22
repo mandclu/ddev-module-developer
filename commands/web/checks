@@ -174,7 +174,7 @@ _ci_job_var() {
 declare -A SKIP_JOB=(
   [SKIP_COMPOSER_LINT]=composer-lint [SKIP_PHPCS]=phpcs [SKIP_PHPSTAN]=phpstan
   [SKIP_ESLINT]=eslint [SKIP_STYLELINT]=stylelint [SKIP_CSPELL]=cspell
-  [SKIP_PHPUNIT]=phpunit
+  [SKIP_TWIG_CS_FIXER]=twig-cs-fixer [SKIP_PHPUNIT]=phpunit
 )
 
 # Echo "1" when <SKIP_VAR> is "1" for <job> (default: the variable's own
@@ -1341,8 +1341,8 @@ else
   RUN_NOTE=""
 fi
 # Job names and defaults follow includes/include.drupalci.main.yml in Drupal
-# GitLab Templates: phpcs, phpstan (via .phpstan-base), eslint, stylelint and
-# cspell have job-level `allow_failure: true`; composer-lint has none.
+# GitLab Templates: phpcs, phpstan (via .phpstan-base), eslint, stylelint,
+# twig-cs-fixer and cspell have job-level `allow_failure: true`; composer-lint has none.
 #        label             skip variable   job        allow variable            default script
 if [ "$(_is_skip SKIP_PHPCS)" = "1" ]; then
   results+=("  -  PHP CodeSniffer  (skipped — SKIP_PHPCS)")
@@ -1364,6 +1364,9 @@ VARIANT_PHPSTAN_AT="${#results[@]}"
 ci_check "ESLint"         SKIP_ESLINT     eslint     _ESLINT_ALLOW_FAILURE     1       eslint    "${TARGET}"
 ci_check "Stylelint"       SKIP_STYLELINT  stylelint  _STYLELINT_ALLOW_FAILURE  1       stylelint "${TARGET}/**/*.css"
 ci_check "CSpell"          SKIP_CSPELL     cspell     _CSPELL_ALLOW_FAILURE     1       cspell    "${TARGET}"
+if ddev_module_developer_has_twig "${TARGET}"; then
+  ci_check "Twig CS Fixer" SKIP_TWIG_CS_FIXER twig-cs-fixer _TWIG_CS_FIXER_ALLOW_FAILURE 1 twig-cs-fixer "${TARGET}"
+fi
 
 # ---------------------------------------------------------------------------
 # Phase 2: Bonus checks — not part of Drupal GitLab CI, enabled via --bonus

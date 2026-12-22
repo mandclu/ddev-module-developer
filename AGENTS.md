@@ -52,6 +52,7 @@ command running inside the web container.
 | `phpmd`        | PHP Mess Detector                        | PHP       |
 | `rector`       | Drupal Rector                            | PHP       |
 | `phpcompat`    | PHP compatibility checker                | PHP       |
+| `twig-cs-fixer` | Twig CS Fixer with Drupal core rules | Twig |
 | `stylelint`    | Stylelint                                | CSS/SCSS  |
 | `eslint`       | ESLint + Prettier + yml plugin           | JS/YAML   |
 | `cspell`       | CSpell                                   | all       |
@@ -206,7 +207,7 @@ for the module root of the first existing argument. The parts: phpcs and
 phpcbf `php phpcs`; phpstan (`analyse`) `php core`; phpunit `php core db apcu`
 (through `_md_run_watched`; `apcu` is `ddev_module_developer_apcu_lines
 "site|<PHP_CMD or php>"`); parallel-lint and composer-lint `php`
-(composer-lint quiets its parallel-lint); eslint and stylelint `core`;
+(composer-lint quiets its parallel-lint); eslint and stylelint `core`; twig-cs-fixer `php core`;
 rector (`process`, or no arguments) `php core`. `checks` and `checks-fixes`
 export `DDEV_MODULE_DEVELOPER_ENV_QUIET=1` and print their own block once;
 `checks-fixes` prints `php core phpcs` before its summary, with
@@ -282,7 +283,7 @@ codes correctly through the subshell.
 ### Three phases
 
 **Phase 1 — CI checks** (always, in Drupal GitLab Templates job order):
-`composer-lint` ("Composer lint": `composer validate`, then `parallel-lint`) → `phpcs` → `phpstan` → `eslint` → `stylelint` → `cspell`
+`composer-lint` ("Composer lint": `composer validate`, then `parallel-lint`) → `phpcs` → `phpstan` → `eslint` → `stylelint` → `cspell` → `twig-cs-fixer` (when templates exist)
 
 **Phase 2 — Bonus checks** (`--bonus` flag only; not part of Drupal CI):
 `phpmd` → `phpcompat`
@@ -321,6 +322,7 @@ GitLab's `rules: if:` sees job variables), then the top level, expanded
 | `SKIP_PHPCS`          | `phpcs`          |
 | `SKIP_PHPSTAN`        | `phpstan`        |
 | `SKIP_ESLINT`         | `eslint`         |
+| `SKIP_TWIG_CS_FIXER` | `twig-cs-fixer` |
 | `SKIP_STYLELINT`      | `stylelint`      |
 | `SKIP_CSPELL`         | `cspell`         |
 | `SKIP_PHPUNIT`        | `phpunit`        |

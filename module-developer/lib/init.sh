@@ -909,3 +909,10 @@ ddev_module_developer_volume_not_writable() {
 ddev_module_developer_normalize_host_paths "$@"
 set -- "${DDEV_MODULE_DEVELOPER_NORMALIZED_ARGS[@]}"
 unset DDEV_MODULE_DEVELOPER_NORMALIZED_ARGS
+
+# CI only creates the Twig job for repositories matching **/*.twig.
+# Ignore generated dependencies, as for the PHPUnit tests-exist rule.
+ddev_module_developer_has_twig() {
+  [ -n "$(find -H "$1" \( -name .git -o -name vendor -o -name node_modules \) -prune \
+    -o -type f -name '*.twig' -print -quit 2>/dev/null)" ]
+}

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #ddev-generated
 
-## Description: Auto-fix code style violations (phpcbf, eslint --fix, stylelint --fix)
+## Description: Auto-fix code style violations (phpcbf, eslint --fix, stylelint --fix, twig-cs-fixer --fix)
 ## Usage: checks-fixes [--env-warnings|--no-env-warnings] [path]
 ## Example: "ddev checks-fixes" or "ddev checks-fixes web/modules/custom/mymodule"
 ## ExecRaw: true
@@ -68,6 +68,9 @@ printf "Running auto-fixers on: %s\n" "${TARGET}"
 run_fix "PHP Code Beautifier and Fixer" phpcbf    "${TARGET}"
 run_fix "ESLint"                        eslint    --fix "${TARGET}"
 run_fix "Stylelint"                     stylelint --fix "${TARGET}/**/*.css"
+if ddev_module_developer_has_twig "${TARGET}"; then
+  run_fix "Twig CS Fixer" twig-cs-fixer --fix "${TARGET}"
+fi
 
 # ---------------------------------------------------------------------------
 # Environment warnings: where the local PHP, Drupal core and PHP_CodeSniffer

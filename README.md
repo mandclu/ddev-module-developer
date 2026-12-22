@@ -60,7 +60,7 @@ Without this step both commands still work using the bundled fallback configurat
 This add-on provides the following DDEV commands, all running inside the web container.
 
 - `ddev checks` — Run all Drupal GitLab CI checks in sequence and print a summary. See [Running all checks](#running-all-checks) below.
-- `ddev checks-fixes` — Auto-fix code style violations by running `phpcbf`, `eslint --fix`, and `stylelint --fix` in sequence. See [Automatically fix coding standard violations](#automatically-fix-coding-standard-violations) below.
+- `ddev checks-fixes` — Auto-fix code style violations by running `phpcbf`, `eslint --fix`, `stylelint --fix`, and `twig-cs-fixer --fix` in sequence. See [Automatically fix coding standard violations](#automatically-fix-coding-standard-violations) below.
 - `ddev composer-lint` — Run CI's `composer-lint` job: `composer validate` on your module's `composer.json`, then `parallel-lint`. See [Composer lint](docs/checks.md#composer-lint).
 - `ddev parallel-lint` — Run [php-parallel-lint](https://github.com/php-parallel-lint/php-parallel-lint) to check PHP files for syntax errors.
 - `ddev phpcs` — Run [PHP_CodeSniffer](https://github.com/PHPCSStandards/PHP_CodeSniffer) against Drupal coding standards.
@@ -69,6 +69,7 @@ This add-on provides the following DDEV commands, all running inside the web con
 - `ddev phpmd` — Run [PHP Mess Detector](https://phpmd.org) with the bundled Drupal ruleset. Not part of Drupal CI (`ddev checks --bonus` runs it). Takes `[path] [format] [ruleset]`, all optional: `ddev phpmd` from a module directory reports on it as `text`, and `ddev phpmd json` does the same in another format.
 - `ddev rector` — Run [Drupal Rector](https://github.com/palantirnet/drupal-rector) to find and fix deprecated API usage.
 - `ddev phpunit` — Run [PHPUnit](https://phpunit.de) tests.
+- `ddev twig-cs-fixer` — Lint Twig templates with Drupal core’s rules (11.5+). Use `--fix` to apply fixes.
 - `ddev stylelint` — Run [Stylelint](https://stylelint.io) on CSS/SCSS files.
 - `ddev eslint` — Run [ESLint](https://eslint.org) on JavaScript and YAML files, with Prettier formatting checks.
 - `ddev cspell` — Run [CSpell](https://cspell.org) spell-checking across project files. When the module is its own git repository, files ignored by the module's own `.gitignore` are skipped (they never exist in a fresh CI clone). This does not apply to a module without a `.git` of its own, such as one installed by Composer: there, every file is checked and the site's `.gitignore` is never used.
@@ -87,6 +88,7 @@ ddev phpcs web/modules/custom/mymodule
 ddev phpstan analyse web/modules/custom/mymodule
 ddev phpunit web/modules/custom/mymodule
 ddev stylelint 'web/modules/custom/mymodule/**/*.css'
+ddev twig-cs-fixer web/modules/custom/mymodule
 ddev eslint web/modules/custom/mymodule/js
 ddev phpmd web/modules/custom/mymodule
 ```
@@ -146,7 +148,8 @@ under the project root.
 4. **ESLint** — JavaScript and YAML formatting.
 5. **Stylelint** — CSS/SCSS validation.
 6. **CSpell** — spell checking.
-7. **PHPUnit** — unit and functional tests, but only when no preceding check failed hard (warnings don't count) and the Drupal test bootstrap is installed. Automatically skipped otherwise.
+7. **Twig CS Fixer** — Drupal coding standards when the target contains Twig templates.
+8. **PHPUnit** — unit and functional tests, but only when no preceding check failed hard (warnings don't count) and the Drupal test bootstrap is installed. Automatically skipped otherwise.
 
 Each tool prints its normal output inline. At the end, a summary shows the result for every check:
 
@@ -158,9 +161,10 @@ Each tool prints its normal output inline. At the end, a summary shows the resul
   ✓  ESLint
   ✓  Stylelint
   ✓  CSpell
+  ✓  Twig CS Fixer
   -  PHPUnit  (skipped — Drupal test bootstrap not installed)
 
-Result: passed  (1 skipped, 6 passed)
+Result: passed  (1 skipped, 7 passed)
 ```
 
 `ddev checks` exits 0 when every check passes or every failure is a warning (`⚠`), and 1 when any check fails hard (`✗`). As in CI, most lint failures are warnings by default; see [Warnings and allow_failure](docs/checks.md#warnings-and-allow_failure) and `--strict`.
@@ -168,9 +172,20 @@ Result: passed  (1 skipped, 6 passed)
 `ddev checks` has options that change what runs and how it counts, and with CI variants opted into in your `.gitlab-ci.yml` it also runs PHPStan and PHPUnit against local builds of them. See [`ddev checks`](docs/checks.md) and [CI variants and builds](docs/variants.md).
 
 
+## Twig templates
+
+From a module or theme directory, run `ddev twig-cs-fixer` to check the current directory.
+The command uses the project's Composer binary first, then the web container's global
+installation. Both use `core/.twig-cs-fixer.php` from the Drupal docroot, as in GitLab CI.
+To use a module or theme's own rules, run `ddev twig-cs-fixer --config=.twig-cs-fixer.php .`.
+
+Both aggregate commands omit Twig when there are no templates. With templates but no
+core configuration, `checks` reports a warning by default. The standalone command and
+`checks-fixes` report a failure. See [CI settings](docs/checks.md#skipping-checks).
+
 ## Automatically fix coding standard violations
 
-`ddev checks-fixes` runs all three auto-fixers in sequence and prints a summary — the quickest way to clean up a module before running `ddev checks`:
+`ddev checks-fixes` runs the auto-fixers in sequence and prints a summary — the quickest way to clean up a module before running `ddev checks`:
 
 ```sh
 ddev checks-fixes
@@ -183,6 +198,7 @@ The individual fixers can also be run directly:
 
 ```sh
 ddev phpcbf web/modules/custom/mymodule
+ddev twig-cs-fixer --fix web/modules/custom/mymodule
 ddev stylelint --fix
 ddev stylelint --fix 'web/modules/custom/mymodule/**/*.css'
 ddev eslint --fix

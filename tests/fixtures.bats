@@ -45,6 +45,8 @@ setup() {
 }
 
 teardown() {
+  cd "${TESTDIR}"
+  rm -f web/core/.twig-cs-fixer.php web/modules/custom/clean_module/{.twig-cs-fixer.php,example.html.twig}
   rm -f phpcs.xml phpcs.xml.dist .phpcs.xml phpstan.neon phpstan.neon.dist \
         .stylelintrc.json .eslintrc.json rector.php .cspell.json .cspell.json.bak \
         .cspell-project-words.txt .gitlab-ci.yml
@@ -453,4 +455,42 @@ YAML
   run ddev core-js-install
   assert_failure
   assert_output --partial "package.json not found"
+}
+
+@test "twig-cs-fixer: core config, explicit overrides, host paths and automatic fixes" {
+  local module="web/modules/custom/clean_module" config="web/core/.twig-cs-fixer.php"
+  mkdir -p web/core
+  printf '{{name}}\n' > "${module}/example.html.twig"
+  echo '<?php return new TwigCsFixer\Config\Config();' > "${module}/.twig-cs-fixer.php"
+
+  # A module config is only used on request.
+  run ddev twig-cs-fixer "${module}"
+  assert_failure 1
+  assert_output --partial "Drupal core 11.5+"
+  run ddev twig-cs-fixer lint --config="${PWD}/${module}/.twig-cs-fixer.php" "${module}"
+  assert_failure 1
+  assert_output --partial "example.html.twig"
+
+  mv "${module}/.twig-cs-fixer.php" "${config}"
+  run ddev twig-cs-fixer "${PWD}/${module}"
+  assert_failure 1
+  assert_output --partial "example.html.twig"
+  cd "${module}"
+  run ddev twig-cs-fixer --fix
+  assert_success
+  [ "$(cat example.html.twig)" = '{{ name }}' ]
+  run ddev twig-cs-fixer
+  assert_success
+  [ ! -e .twig-cs-fixer.cache ]
+}
+
+@test "checks-fixes: fixes Twig when the target has templates" {
+  local module="web/modules/custom/clean_module"
+  mkdir -p web/core
+  echo '<?php return new TwigCsFixer\Config\Config();' > web/core/.twig-cs-fixer.php
+  printf '{{name}}\n' > "${module}/example.html.twig"
+  run ddev checks-fixes "${module}"
+  assert_success
+  assert_output --partial "✓  Twig CS Fixer"
+  [ "$(cat "${module}/example.html.twig")" = '{{ name }}' ]
 }

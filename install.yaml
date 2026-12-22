@@ -13,6 +13,7 @@ project_files:
   - commands/web/phpmd
   - commands/web/rector
   - commands/web/stylelint
+  - commands/web/twig-cs-fixer
   - commands/web/eslint
   - commands/web/phpunit
   - commands/web/cspell
@@ -69,9 +70,9 @@ post_install_actions:
     echo "The following commands will be available after restart:"
     echo ""
     echo "  ddev checks        Run all Drupal GitLab CI checks (composer-lint, phpcs, phpstan,"
-    echo "                     eslint, stylelint, cspell) then phpunit if all pass."
+    echo "                     eslint, stylelint, cspell, twig-cs-fixer) then phpunit if all pass."
     echo "                     Use --bonus to also run phpmd and phpcompat."
-    echo "  ddev checks-fixes  Auto-fix code style violations (phpcbf, eslint --fix, stylelint --fix)"
+    echo "  ddev checks-fixes  Auto-fix code style violations (phpcbf, eslint --fix, stylelint --fix, twig-cs-fixer --fix)"
     echo "  ddev composer-lint composer validate plus PHP syntax, as CI's composer-lint job"
     echo "  ddev parallel-lint PHP syntax checking (php-parallel-lint)"
     echo "  ddev phpcs         PHP_CodeSniffer (Drupal/DrupalPractice standards)"
@@ -79,6 +80,7 @@ post_install_actions:
     echo "  ddev phpstan       PHPStan static analysis (with Drupal extension)"
     echo "  ddev phpmd         PHP Mess Detector"
     echo "  ddev rector        Drupal Rector (automated deprecation fixes)"
+    echo "  ddev twig-cs-fixer Lint Twig templates with Drupal core rules (--fix to apply fixes)"
     echo "  ddev stylelint     Stylelint (CSS/SCSS, with Prettier)"
     echo "  ddev eslint        ESLint (JavaScript + YAML, with Prettier)"
     echo "  ddev phpunit       PHPUnit (with Drupal bootstrap)"

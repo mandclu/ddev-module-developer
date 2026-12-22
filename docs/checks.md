@@ -67,6 +67,7 @@ Bonus checks run after the CI checks and do not affect the phpunit gate. They ar
 | `SKIP_PHPCS: "1"` | Skips `phpcs` |
 | `SKIP_PHPSTAN: "1"` | Skips `phpstan` |
 | `SKIP_ESLINT: "1"` | Skips `eslint` |
+| `SKIP_TWIG_CS_FIXER: "1"` | Skips `twig-cs-fixer` |
 | `SKIP_STYLELINT: "1"` | Skips `stylelint` |
 | `SKIP_CSPELL: "1"` | Skips `cspell` |
 | `SKIP_PHPUNIT: "1"` | Skips `phpunit` |
@@ -86,23 +87,24 @@ This comes after `OPT_IN_TEST_CURRENT` and `SKIP_PHPUNIT`, as in CI's rules. `dd
 
 `ddev checks` decides whether a failing check is a warning (`⚠`) or a hard failure (`✗`) the same way the Drupal GitLab CI pipeline does. A warning doesn't change the exit code: if every failure was a warning, `ddev checks` exits 0 with `Result: passed with warnings`.
 
-**Defaults.** In the Drupal GitLab Templates, the `phpcs`, `phpstan`, `eslint`, `stylelint` and `cspell` jobs have `allow_failure: true`, so their failures are warnings unless your project says otherwise. `composer-lint` (Composer lint) and `phpunit` don't, so their failures are hard failures.
+**Defaults.** In the Drupal GitLab Templates, the `phpcs`, `phpstan`, `eslint`, `stylelint`, `twig-cs-fixer` and `cspell` jobs have `allow_failure: true`, so their failures are warnings unless your project says otherwise. `composer-lint` (Composer lint) and `phpunit` don't, so their failures are hard failures.
 
 **Variables.** Set these in the `variables:` block of your `.gitlab-ci.yml`. Only `"1"` and `"0"` have an effect, as in CI:
 
 | Variable | Job |
 |---|---|
-| `_ALL_VALIDATE_ALLOW_FAILURE` | All validate jobs: Composer lint, phpcs, phpstan, eslint, stylelint, cspell (not phpunit) |
+| `_ALL_VALIDATE_ALLOW_FAILURE` | All validate jobs: Composer lint, phpcs, phpstan, eslint, stylelint, twig-cs-fixer, cspell (not phpunit) |
 | `_COMPOSER_LINT_ALLOW_FAILURE` | Composer lint (`composer-lint`) |
 | `_PHPCS_ALLOW_FAILURE` | `phpcs` |
 | `_PHPSTAN_ALLOW_FAILURE` | `phpstan` |
 | `_ESLINT_ALLOW_FAILURE` | `eslint` |
+| `_TWIG_CS_FIXER_ALLOW_FAILURE` | `twig-cs-fixer` |
 | `_STYLELINT_ALLOW_FAILURE` | `stylelint` |
 | `_CSPELL_ALLOW_FAILURE` | `cspell` |
 
 `"1"` makes that job's failures warnings; `"0"` makes them hard failures, overriding the default.
 
-**Job-level `allow_failure:`.** You can also set `allow_failure:` on the job itself, in either direction, using the CI job names `composer-lint`, `phpcs`, `phpstan`, `eslint`, `stylelint`, `cspell` and `phpunit`:
+**Job-level `allow_failure:`.** You can also set `allow_failure:` on the job itself, in either direction, using the CI job names `composer-lint`, `phpcs`, `phpstan`, `eslint`, `stylelint`, `twig-cs-fixer`, `cspell` and `phpunit`:
 
 ```yaml
 phpcs:
@@ -213,6 +215,7 @@ A tool run on its own prints the lines that matter to it after its output, on st
 | `ddev phpstan analyse` | PHP, Drupal core |
 | `ddev phpunit` | PHP, Drupal core, database, APCu |
 | `ddev parallel-lint`, `ddev composer-lint` | PHP |
+| `ddev twig-cs-fixer` | PHP and Drupal core |
 | `ddev eslint`, `ddev stylelint` | Drupal core |
 | `ddev rector process` | PHP, Drupal core (CI has no rector job, but what drupal-rector rewrites depends on both) |
 

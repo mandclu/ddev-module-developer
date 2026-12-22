@@ -5,6 +5,14 @@ The add-on's goal is parity with the [Drupal GitLab Templates](https://www.drupa
 The biggest difference is the codebase. By default, the checks run on your site: its PHP, Drupal core, database and tool versions, which CI doesn't use. `ddev checks` warns when they differ (see [Environment warnings](checks.md#environment-warnings)), and [`--fresh-current`](checks.md#a-fresh-current-build---fresh-current) runs the version-sensitive checks against a build made the way CI's `composer` job makes it.
 
 
+## Twig CS Fixer and CI
+
+The [CI job](https://git.drupalcode.org/project/gitlab_templates/-/blob/default-ref/includes/include.drupalci.main.yml)
+produces both a GitLab report and terminal output. Locally the fixer runs once with
+`--no-cache` to avoid writing core's relative cache path inside your module. The global
+fallback can differ from the version CI installs. Use the same Composer dependencies
+as CI for matching results.
+
 ## Stylelint and CI
 
 Two differences from CI's `stylelint` job are known, and kept:
